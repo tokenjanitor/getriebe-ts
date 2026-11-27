@@ -8,12 +8,12 @@ import {
   defineServiceHandler,
   type ServiceHandler,
 } from "../src/index.ts";
-import { durableStorageSuite } from "../test-support/server-fixture.ts";
 import {
   type ClientSession,
   injectCsrf,
   sessionHeaders,
 } from "../test-support/session-client.ts";
+import { durableStorageSuite } from "../test-support/storage-fixture.ts";
 
 const start = '<bpmn:startEvent id="start"/>';
 const end = '<bpmn:endEvent id="end"/>';

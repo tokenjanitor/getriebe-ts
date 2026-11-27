@@ -7,13 +7,12 @@ import {
 import { test } from "vitest";
 import { json, problem } from "../test-support/http-client.ts";
 import { startPoolOrder } from "../test-support/pool-order.ts";
+import { listen, openStorage } from "../test-support/server-fixture.ts";
 import {
   durableStorageSuite,
-  listen,
-  openStorage,
   postgresStorage,
   postgresUrl,
-} from "../test-support/server-fixture.ts";
+} from "../test-support/storage-fixture.ts";
 
 type Fault =
   | "after-write"

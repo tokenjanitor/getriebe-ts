@@ -3,14 +3,32 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "vitest";
-import type { StorageOptions } from "../src/index.ts";
+import type { TestStorage } from "./storage-fixture.ts";
 
-const entry = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const entry =
+  process.env.GETRIEBE_TEST_SERVER_ENTRY ??
+  fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
-export async function launchCli(
+interface ProcessOptions {
+  readonly demo?: boolean;
+  readonly examples?: boolean;
+  readonly secureCookies?: boolean;
+}
+
+const memory = { kind: "sqlite", path: ":memory:" } as const;
+
+export function startCli(
   t: TestContext,
-  storage: StorageOptions,
-  demo = true,
+  storage: TestStorage = memory,
+  options: ProcessOptions = {},
+): Promise<string> {
+  return launchCli(t, storage, { examples: false, ...options }).origin();
+}
+
+export function launchCli(
+  t: TestContext,
+  storage: TestStorage,
+  { demo = true, examples = demo, secureCookies = false }: ProcessOptions = {},
 ) {
   const child = spawn(process.execPath, [entry], {
     env: {
@@ -18,8 +36,8 @@ export async function launchCli(
       GETRIEBE_HOST: "127.0.0.1",
       GETRIEBE_PORT: "0",
       GETRIEBE_DEMO: String(demo),
-      GETRIEBE_EXAMPLES: String(demo),
-      GETRIEBE_SECURE_COOKIES: "false",
+      GETRIEBE_EXAMPLES: String(examples),
+      GETRIEBE_SECURE_COOKIES: String(secureCookies),
       GETRIEBE_ADMIN_USERNAME: "admin",
       GETRIEBE_ADMIN_PASSWORD: "admin",
       GETRIEBE_STORAGE: storage.kind,
@@ -57,16 +75,21 @@ export async function launchCli(
         throw new Error(`${action}: ${output}`);
       }),
     ]);
+  const running = () => child.exitCode === null && child.signalCode === null;
   async function stop() {
-    if (child.exitCode === null && child.signalCode === null)
-      child.kill("SIGTERM");
+    if (running()) child.kill("SIGTERM");
     const result = await within(exited, "Waiting for CLI shutdown");
     assert.deepEqual(result, { code: 0, signal: null }, output);
   }
   t.onTestFinished(async () => {
-    if (child.exitCode === null && child.signalCode === null)
-      child.kill("SIGKILL");
-    await exited;
+    if (running()) {
+      try {
+        await stop();
+      } finally {
+        if (running()) child.kill("SIGKILL");
+        await exited;
+      }
+    }
   });
   return {
     output: () => output,

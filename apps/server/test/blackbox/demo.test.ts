@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "vitest";
-import { createServer } from "../src/index.ts";
-import { launchCli } from "../test-support/cli-fixture.ts";
+import { launchCli, startCli } from "../../test-support/cli-fixture.ts";
 import {
   type HttpClient as Client,
   json,
   signIn,
-} from "../test-support/http-client.ts";
-import { durableStorageSuite, listen } from "../test-support/server-fixture.ts";
+} from "../../test-support/http-client.ts";
+import {
+  durableStorageSuite,
+  sqliteStorage,
+} from "../../test-support/storage-fixture.ts";
 
 type DemoModel = {
   id: string;
@@ -85,18 +84,9 @@ async function complete(
 }
 
 test("demo bootstraps once and a claimed order survives restart, revision, and approval", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "getriebe-order-"));
-  const options = {
-    examples: true,
-    storage: { kind: "sqlite", path: join(directory, "orders.db") },
-  } as const;
-  let app: Awaited<ReturnType<typeof createServer>> | undefined;
-  t.onTestFinished(async () => {
-    await app?.close();
-    await rm(directory, { recursive: true, force: true });
-  });
-  app = await createServer(options);
-  let address = await app.listen({ host: "127.0.0.1", port: 0 });
+  const storage = await sqliteStorage(t);
+  const app = launchCli(t, storage);
+  let address = await app.origin();
   let requester = await signIn(address, "requester");
   let reviewer = await signIn(address, "reviewer");
   const { user } = await json<{ user: { id: string } }>(
@@ -109,9 +99,9 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
   assert.deepEqual(firstReview.currentAttempt.inputs, { amount: "125.5" });
   await claim(reviewer, firstReview);
 
-  await app.close();
-  app = await createServer(options);
-  address = await app.listen({ host: "127.0.0.1", port: 0 });
+  await app.stop();
+  const reopened = launchCli(t, storage);
+  address = await reopened.origin();
   requester = await signIn(address, "requester");
   reviewer = await signIn(address, "reviewer");
   assert.deepEqual(await model(requester, "orderApproval"), version);
@@ -178,7 +168,7 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
 durableStorageSuite("Executable demo", (storage) => {
   test("SIGTERM and CLI restart preserve a claimed order and its audit trail", async (t) => {
     const settings = await storage(t);
-    const first = await launchCli(t, settings);
+    const first = launchCli(t, settings);
     const firstOrigin = await first.origin();
     const requester = await signIn(firstOrigin, "requester");
     const reviewer = await signIn(firstOrigin, "reviewer");
@@ -191,7 +181,7 @@ durableStorageSuite("Executable demo", (storage) => {
     await claim(reviewer, offered);
     await first.stop();
 
-    const second = await launchCli(t, settings);
+    const second = launchCli(t, settings);
     const secondOrigin = await second.origin();
     const currentRequester = await signIn(secondOrigin, "requester");
     const currentReviewer = await signIn(secondOrigin, "reviewer");
@@ -217,10 +207,7 @@ durableStorageSuite("Executable demo", (storage) => {
   });
 
   test("AND sample waits for both a service result and human document review", async (t) => {
-    const { origin: address } = await listen(t, {
-      examples: true,
-      storage: await storage(t),
-    });
+    const address = await startCli(t, await storage(t), { examples: true });
     const requester = await signIn(address, "requester");
     const reviewer = await signIn(address, "reviewer");
     const entry = await model(requester, "parallelReview");

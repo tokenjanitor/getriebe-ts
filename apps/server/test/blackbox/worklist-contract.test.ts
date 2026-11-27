@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { json, request, signIn } from "../test-support/http-client.ts";
+import { startCli } from "../../test-support/cli-fixture.ts";
+import { json, request, signIn } from "../../test-support/http-client.ts";
 import {
   type PoolTask,
   profile,
   startPoolOrder,
-} from "../test-support/pool-order.ts";
-import { durableStorageSuite, listen } from "../test-support/server-fixture.ts";
-import { orderApprovalXml } from "../test-support/workflow-fixtures.ts";
+} from "../../test-support/pool-order.ts";
+import { durableStorageSuite } from "../../test-support/storage-fixture.ts";
+import { orderApprovalXml } from "../../test-support/workflow-fixtures.ts";
 
 durableStorageSuite("HTTP worklist and model contract", (storage) => {
   test("a competing pool claim produces exactly one assignee and audit event", async (t) => {
-    const { origin } = await listen(t, { storage: await storage(t) });
+    const origin = await startCli(t, await storage(t));
     const order = await startPoolOrder(origin);
     await json(
       await order.admin("POST", "/users", {
@@ -42,7 +43,7 @@ durableStorageSuite("HTTP worklist and model contract", (storage) => {
   });
 
   test("a claim concurrent with role removal leaves no unauthorized assignment", async (t) => {
-    const { origin } = await listen(t, { storage: await storage(t) });
+    const origin = await startCli(t, await storage(t));
     const order = await startPoolOrder(origin);
     const { user } = await profile(order.reviewer);
     const rolesPath = `/users/${user.id}/roles`;
@@ -70,7 +71,7 @@ durableStorageSuite("HTTP worklist and model contract", (storage) => {
   });
 
   test("concurrent deployments agree with version history and explicit start selection", async (t) => {
-    const { origin } = await listen(t, { storage: await storage(t) });
+    const origin = await startCli(t, await storage(t));
     const admin = await signIn(origin, "admin");
     const requester = await signIn(origin, "requester");
     type Version = {
@@ -129,9 +130,7 @@ durableStorageSuite("HTTP worklist and model contract", (storage) => {
 });
 
 test("access matrices distinguish participants' historical visibility from mutation permission", async (t) => {
-  const { origin } = await listen(t, {
-    storage: { kind: "sqlite", path: ":memory:" },
-  });
+  const origin = await startCli(t);
   const order = await startPoolOrder(origin);
   await json(
     await order.admin("POST", "/users", {

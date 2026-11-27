@@ -1,4 +1,4 @@
-import { BPMN_NAMESPACE } from "@getriebe/bpmn";
+export const BPMN_NAMESPACE = "http://www.omg.org/spec/BPMN/20100524/MODEL";
 
 export const orderApprovalXml = `<definitions xmlns="${BPMN_NAMESPACE}" xmlns:xs="http://www.w3.org/2001/XMLSchema"
   targetNamespace="urn:approval">

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { csrf, sessionHeaders } from "./session-client.ts";
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type HttpClient = (
@@ -40,15 +39,9 @@ export async function signIn(
   username: string,
   password = username,
 ): Promise<HttpClient> {
-  const initial = await csrf(origin);
-  const response = await request(origin, "/login", {
-    method: "POST",
-    headers: { ...sessionHeaders(initial), "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
-  });
+  const response = await login(origin, username, password);
   assert.equal(response.status, 200, await response.text());
-  const cookie = response.headers.get("Set-Cookie")?.split(";")[0];
-  assert.ok(cookie);
+  const cookie = cookieFrom(response);
   const session = await csrf(origin, cookie);
   return (method, path, payload) => {
     const headers = new Headers(sessionHeaders(session));
@@ -69,4 +62,63 @@ export async function signIn(
           }),
     });
   };
+}
+
+export interface ClientSession {
+  readonly cookie: string;
+  readonly csrfToken: string;
+}
+
+export function sessionHeaders(session: ClientSession): Record<string, string> {
+  return { Cookie: session.cookie, "X-CSRF-Token": session.csrfToken };
+}
+
+export async function csrf(
+  origin: string,
+  cookie?: string,
+): Promise<ClientSession> {
+  const headers = new Headers();
+  if (cookie !== undefined) {
+    headers.set("Cookie", cookie);
+  }
+  const response = await request(origin, "/session/csrf", { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const body: unknown = await response.json();
+  assert.ok(typeof body === "object" && body !== null && "csrfToken" in body);
+  assert.equal(typeof body.csrfToken, "string");
+  const currentCookie =
+    response.headers.get("Set-Cookie")?.split(";")[0] ?? cookie;
+  assert.ok(currentCookie);
+  assert.ok(typeof body.csrfToken === "string" && body.csrfToken.length > 0);
+  return { cookie: currentCookie, csrfToken: body.csrfToken };
+}
+
+export async function login(
+  origin: string,
+  username: string,
+  password: string,
+  headers?: HeadersInit,
+): Promise<Response> {
+  const configured = new Headers(headers);
+  const csrfSession = await csrf(origin, configured.get("Cookie") ?? undefined);
+  for (const [name, value] of Object.entries(sessionHeaders(csrfSession))) {
+    configured.set(name, value);
+  }
+  configured.set("Content-Type", "application/json");
+  return request(origin, "/login", {
+    method: "POST",
+    headers: configured,
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function cookieFrom(response: Response): string {
+  const header = response.headers.get("Set-Cookie");
+  assert.notEqual(header, null);
+  assert.match(header ?? "", /; HttpOnly(?:;|$)/i);
+  assert.match(header ?? "", /; SameSite=Strict(?:;|$)/i);
+  const session = header?.split(";")[0];
+  assert.ok(session);
+  return session;
 }
