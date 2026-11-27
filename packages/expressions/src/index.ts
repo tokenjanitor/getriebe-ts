@@ -1,0 +1,415 @@
+import {
+  calculate,
+  compareNumbers,
+  DECIMAL_SCALE,
+  decodeProcessValue,
+  divideRounded,
+  longValue,
+  type NumericValue,
+  type ProcessData,
+  type ProcessValue,
+  type ValueKind,
+} from "@getriebe/process-values";
+import type { SyntaxNode } from "@lezer/common";
+import { parser } from "lezer-feel";
+
+export const EXPRESSION_LANGUAGE =
+  "https://tokenjanitor.github.io/getriebe/languages/expression/v1";
+
+export type ExpressionErrorCode =
+  | "unsupported_language"
+  | "invalid_syntax"
+  | "unsupported_syntax"
+  | "unknown_field"
+  | "wrong_type"
+  | "missing_value"
+  | "expression_limit";
+
+export class ExpressionError extends Error {
+  readonly code: ExpressionErrorCode;
+  readonly location: Readonly<{ from: number; to: number }> | undefined;
+  constructor(
+    code: ExpressionErrorCode,
+    message: string,
+    location?: { from: number; to: number },
+  ) {
+    super(message);
+    this.name = "ExpressionError";
+    this.code = code;
+    this.location =
+      location === undefined
+        ? undefined
+        : { from: location.from, to: location.to };
+  }
+}
+
+export interface CompiledExpression {
+  readonly kind: ValueKind;
+  evaluate(data: ProcessData): ProcessValue;
+}
+
+const MAX_SOURCE_LENGTH = 4096;
+const MAX_TREE_NODES = 1024;
+const MAX_DEPTH = 64;
+
+function isNumericKind(kind: ValueKind): kind is NumericValue["kind"] {
+  return kind === "long" || kind === "decimal";
+}
+
+function numeric(value: ProcessValue): NumericValue {
+  if (value.kind === "long" || value.kind === "decimal") return value;
+  throw new ExpressionError("wrong_type", "Expected a numeric operand");
+}
+
+function bool(value: ProcessValue): boolean {
+  if (value.kind === "boolean") return value.value;
+  throw new ExpressionError("wrong_type", "Expected a boolean operand");
+}
+
+function boolean(value: boolean): ProcessValue {
+  return { kind: "boolean", value };
+}
+
+function constant(value: ProcessValue): CompiledExpression {
+  return { kind: value.kind, evaluate: () => value };
+}
+
+function childrenOf(node: SyntaxNode): SyntaxNode[] {
+  const nodes: SyntaxNode[] = [];
+  for (let child = node.firstChild; child; child = child.nextSibling)
+    nodes.push(child);
+  return nodes;
+}
+
+function comparison(op: string, order: number): boolean {
+  switch (op) {
+    case "=":
+      return order === 0;
+    case "!=":
+      return order !== 0;
+    case ">":
+      return order > 0;
+    case ">=":
+      return order >= 0;
+    case "<":
+      return order < 0;
+    case "<=":
+      return order <= 0;
+    default:
+      throw new ExpressionError(
+        "unsupported_syntax",
+        "Unsupported comparison operator",
+      );
+  }
+}
+
+export function compileExpression(request: {
+  readonly source: string;
+  readonly language: string | undefined;
+  readonly fields: Readonly<Record<string, ValueKind>>;
+  readonly expectedKind?: ValueKind;
+}): CompiledExpression {
+  const { source, fields } = request;
+  if (request.language !== EXPRESSION_LANGUAGE) {
+    throw new ExpressionError(
+      "unsupported_language",
+      "This expression must declare the Getriebe expression language",
+    );
+  }
+  if (source.length > MAX_SOURCE_LENGTH) {
+    throw new ExpressionError(
+      "expression_limit",
+      "Source length exceeds the supported limit",
+    );
+  }
+  const tree = parser.parse(source);
+  const cursor = tree.cursor();
+  let nodes = 0;
+  do {
+    if (cursor.type.isError) {
+      throw new ExpressionError(
+        "invalid_syntax",
+        "Invalid expression syntax",
+        cursor,
+      );
+    }
+    if (++nodes > MAX_TREE_NODES) {
+      throw new ExpressionError(
+        "expression_limit",
+        "Syntax tree exceeds the supported size",
+      );
+    }
+  } while (cursor.next());
+
+  const text = (node: SyntaxNode) => source.slice(node.from, node.to);
+
+  function compile(node: SyntaxNode, depth: number): CompiledExpression {
+    if (depth > MAX_DEPTH) {
+      throw new ExpressionError(
+        "expression_limit",
+        "Syntax tree exceeds the supported depth",
+        node,
+      );
+    }
+    const rec = (child: SyntaxNode) => compile(child, depth + 1);
+    const children = childrenOf(node);
+    const [first, second, third] = children;
+    switch (node.name) {
+      case "Expression":
+        if (children.length === 1 && first) return rec(first);
+        break;
+      case "ParenthesizedExpression":
+        if (children.length === 3 && second) return rec(second);
+        break;
+      case "NumericLiteral": {
+        const token = text(node);
+        return constant(
+          decodeProcessValue(token.includes(".") ? "decimal" : "long", token),
+        );
+      }
+      case "BooleanLiteral":
+        return constant(boolean(text(node) === "true"));
+      case "StringLiteral": {
+        let value: unknown;
+        try {
+          value = JSON.parse(text(node));
+        } catch {
+          throw new ExpressionError(
+            "unsupported_syntax",
+            "String literals use JSON quoting and escapes",
+            node,
+          );
+        }
+        return constant(decodeProcessValue("string", value));
+      }
+      case "VariableName": {
+        const name = text(node);
+        const kind = Object.hasOwn(fields, name) ? fields[name] : undefined;
+        if (kind === undefined)
+          throw new ExpressionError(
+            "unknown_field",
+            `Undeclared field: ${name}`,
+            node,
+          );
+        return {
+          kind,
+          evaluate(data) {
+            const value = Object.hasOwn(data, name) ? data[name] : undefined;
+            if (value === undefined)
+              throw new ExpressionError(
+                "missing_value",
+                `Field has no value: ${name}`,
+                node,
+              );
+            if (value.kind !== kind)
+              throw new ExpressionError(
+                "wrong_type",
+                `Field has the wrong type: ${name}`,
+                node,
+              );
+            return value;
+          },
+        };
+      }
+      case "Conjunction":
+      case "Disjunction": {
+        if (children.length !== 3 || !first || !third) break;
+        const a = rec(first);
+        const b = rec(third);
+        if (a.kind !== "boolean" || b.kind !== "boolean") {
+          throw new ExpressionError(
+            "wrong_type",
+            "Boolean operators require boolean operands",
+            node,
+          );
+        }
+        const conjunction = node.name === "Conjunction";
+        return {
+          kind: "boolean",
+          evaluate(data) {
+            const left = bool(a.evaluate(data));
+            return boolean(
+              conjunction
+                ? left && bool(b.evaluate(data))
+                : left || bool(b.evaluate(data)),
+            );
+          },
+        };
+      }
+      case "Comparison": {
+        if (children.length !== 3 || !first || !second || !third) break;
+        const a = rec(first);
+        const b = rec(third);
+        const op = text(second);
+        if (!["=", "!=", ">", ">=", "<", "<="].includes(op)) break;
+        const numbers = isNumericKind(a.kind) && isNumericKind(b.kind);
+        if (!numbers && (a.kind !== b.kind || (op !== "=" && op !== "!="))) {
+          throw new ExpressionError(
+            "wrong_type",
+            "Incompatible comparison operands",
+            node,
+          );
+        }
+        return {
+          kind: "boolean",
+          evaluate(data) {
+            const left = a.evaluate(data);
+            const right = b.evaluate(data);
+            return boolean(
+              comparison(
+                op,
+                numbers
+                  ? compareNumbers(numeric(left), numeric(right))
+                  : left.value === right.value
+                    ? 0
+                    : 1,
+              ),
+            );
+          },
+        };
+      }
+      case "ArithmeticExpression": {
+        if (!first || !second) break;
+        if (children.length === 2) {
+          const sign = text(first);
+          if (sign !== "+" && sign !== "-") break;
+          const operand = rec(second);
+          if (!isNumericKind(operand.kind))
+            throw new ExpressionError(
+              "wrong_type",
+              "Expected numeric operand",
+              node,
+            );
+          return sign === "+"
+            ? operand
+            : {
+                kind: operand.kind,
+                evaluate: (data) =>
+                  calculate(
+                    "subtract",
+                    longValue(0n),
+                    numeric(operand.evaluate(data)),
+                  ),
+              };
+        }
+        if (children.length !== 3 || !third) break;
+        const symbol = text(second);
+        const operation =
+          symbol === "+"
+            ? "add"
+            : symbol === "-"
+              ? "subtract"
+              : symbol === "*"
+                ? "multiply"
+                : symbol === "/"
+                  ? "divide"
+                  : undefined;
+        if (operation === undefined) break;
+        const left = rec(first);
+        const right = rec(third);
+        if (!isNumericKind(left.kind) || !isNumericKind(right.kind)) {
+          throw new ExpressionError(
+            "wrong_type",
+            "Arithmetic requires numeric operands",
+            node,
+          );
+        }
+        return {
+          kind:
+            left.kind === "long" && right.kind === "long" ? "long" : "decimal",
+          evaluate: (data) =>
+            calculate(
+              operation,
+              numeric(left.evaluate(data)),
+              numeric(right.evaluate(data)),
+            ),
+        };
+      }
+      case "FunctionInvocation": {
+        if (
+          children.length !== 4 ||
+          !first ||
+          first.name !== "VariableName" ||
+          third?.name !== "PositionalParameters"
+        )
+          break;
+        const name = text(first);
+        const args = childrenOf(third);
+        const [firstArg, secondArg, thirdArg] = args;
+        if (name === "not" && args.length === 1 && firstArg) {
+          const operand = rec(firstArg);
+          if (operand.kind !== "boolean")
+            throw new ExpressionError(
+              "wrong_type",
+              "not requires a boolean",
+              node,
+            );
+          return {
+            kind: "boolean",
+            evaluate: (data) => boolean(!bool(operand.evaluate(data))),
+          };
+        }
+        if (
+          (name !== "round_div_half_up" && name !== "round_div_half_even") ||
+          args.length !== 3 ||
+          !firstArg ||
+          !secondArg ||
+          !thirdArg
+        )
+          break;
+        const a = rec(firstArg);
+        const b = rec(secondArg);
+        const scale = rec(thirdArg);
+        if (
+          !isNumericKind(a.kind) ||
+          !isNumericKind(b.kind) ||
+          scale.kind !== "long"
+        ) {
+          throw new ExpressionError(
+            "wrong_type",
+            "Rounded division requires two numbers and a long scale",
+            node,
+          );
+        }
+        const mode = name === "round_div_half_up" ? "HALF_UP" : "HALF_EVEN";
+        return {
+          kind: "decimal",
+          evaluate(data) {
+            const left = numeric(a.evaluate(data));
+            const right = numeric(b.evaluate(data));
+            const places = scale.evaluate(data);
+            if (
+              places.kind !== "long" ||
+              places.value < 0n ||
+              places.value > BigInt(DECIMAL_SCALE)
+            ) {
+              throw new ExpressionError(
+                "expression_limit",
+                "Rounding scale outside the supported range",
+                node,
+              );
+            }
+            return divideRounded(left, right, Number(places.value), mode);
+          },
+        };
+      }
+    }
+    throw new ExpressionError(
+      "unsupported_syntax",
+      `Unsupported expression construct: ${node.name}`,
+      node,
+    );
+  }
+
+  const result = compile(tree.topNode, 0);
+  if (
+    request.expectedKind !== undefined &&
+    result.kind !== request.expectedKind
+  ) {
+    throw new ExpressionError(
+      "wrong_type",
+      `Expected expression of type ${request.expectedKind}, got ${result.kind}`,
+    );
+  }
+  return result;
+}

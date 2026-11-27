@@ -34,3 +34,7 @@ entry points. Node runs tests with native TypeScript type stripping. Use
 type-only imports where appropriate and include the `.ts` extension for
 relative TypeScript imports. The compiler rewrites those extensions in
 emitted ES modules.
+
+TypeScript checks project source strictly. External declaration files are
+trusted (`skipLibCheck`). The pinned expression parser ships a declaration
+for an unused helper without a parameter type.

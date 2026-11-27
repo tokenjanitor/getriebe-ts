@@ -3,6 +3,7 @@
     "target": "ES2024",
     "module": "NodeNext",
     "strict": true,
+    "skipLibCheck": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
