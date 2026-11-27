@@ -118,7 +118,7 @@ export function registerWorklistRoutes(
       return paginate(
         JSON.stringify(["worklist", roleKey, instanceId]),
         tasks.map((task) => taskSummary(task, actor)),
-        (task) => task.id,
+        ({ createdAt, id }) => `${createdAt}/${id}`,
         request.query,
       );
     }),
@@ -137,6 +137,28 @@ export function registerWorklistRoutes(
         actor,
       );
     }),
+  );
+
+  app.get<{ Params: TaskPath; Querystring: PageQuery }>(
+    "/api/v1/tasks/:taskId/history",
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return persistence.transaction(async (tx) => {
+        const actor = await requireActor(tx, request);
+        const task = await visibleTask(
+          tx,
+          request.params.taskId,
+          actor,
+          services.canViewInstance,
+        );
+        return paginate(
+          `task-history:${task.id}`,
+          task.history,
+          ({ sequence }) => String(sequence).padStart(16, "0"),
+          request.query,
+        );
+      });
+    },
   );
 
   app.post<{ Params: TaskPath }>(

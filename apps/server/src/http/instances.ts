@@ -143,6 +143,7 @@ export function registerInstanceRoutes(
           visible,
           (instance) => `${instance.createdAt}/${instance.id}`,
           request.query,
+          "descending",
         );
         return { ...page, items: page.items.map(viewOf) };
       });

@@ -94,6 +94,8 @@ function client(app: FastifyInstance, session: ClientSession) {
         headers,
         ...(body === undefined ? {} : { payload: body }),
       }),
+    patch: (route: string, payload: object) =>
+      app.inject({ method: "PATCH", url: `/api/v1${route}`, headers, payload }),
     xml: (route: string, payload: string) =>
       app.inject({
         method: "POST",
@@ -110,6 +112,7 @@ interface Attempt {
   readonly state: string;
   readonly inputs: object;
   readonly result?: object;
+  readonly requestedBy?: { readonly id: string; readonly displayName: string };
   readonly diagnostics: readonly { readonly code: string }[];
 }
 interface Execution {
@@ -183,6 +186,10 @@ test("registry checks required schema and explicitly retried failures preserve h
   t.after(() => app.close());
   const admin = client(app, await login(app, "admin"));
   const requester = client(app, await login(app, "requester"));
+  const unrelated = client(app, await login(app, "reviewer"));
+  const originalAdmin = (await admin.get("/profile")).json<{
+    user: { id: string; displayName: string };
+  }>().user;
   const capabilities = (await admin.get("/capabilities")).json<{
     features: { id: string; status: string }[];
   }>();
@@ -219,6 +226,15 @@ test("registry checks required schema and explicitly retried failures preserve h
   const detail = await requester.get(`${path}/attempts/${attempt.id}`);
   assert.equal(detail.statusCode, 200, detail.payload);
   assert.ok(!detail.payload.includes("Hidden handler details"));
+  assert.ok(!detail.payload.includes("capturedVersion"));
+  assert.deepEqual(detail.json<Attempt>().inputs, {
+    amount: "9007199254740993.01",
+  });
+  assert.equal(detail.json<Attempt>().result, undefined);
+  assert.equal(
+    (await unrelated.get(`${path}/attempts/${attempt.id}`)).statusCode,
+    404,
+  );
   assert.ok(
     detail
       .json<Attempt>()
@@ -238,6 +254,14 @@ test("registry checks required schema and explicitly retried failures preserve h
     retry.headers.location,
     `/api/v1${path}/attempts/${retry.json<Attempt>().id}`,
   );
+  assert.deepEqual(retry.json<Attempt>().requestedBy, {
+    id: originalAdmin.id,
+    displayName: originalAdmin.displayName,
+  });
+  const rename = await admin.patch(`/users/${originalAdmin.id}`, {
+    displayName: "Later service administrator",
+  });
+  assert.equal(rename.statusCode, 200, rename.payload);
   const invalid = await withState(requester, instanceId, "failed");
   const invalidId = invalid.attempts[1]?.id;
   assert.ok(invalidId);
@@ -255,11 +279,23 @@ test("registry checks required schema and explicitly retried failures preserve h
   const completed = await withState(requester, instanceId, "completed");
   const completedId = completed.attempts.at(-1)?.id;
   assert.ok(completedId);
-  assert.deepEqual(
-    (await requester.get(`${path}/attempts/${completedId}`)).json<Attempt>()
-      .result,
-    { receipt: "accepted" },
-  );
+  const committed = (
+    await requester.get(`${path}/attempts/${completedId}`)
+  ).json<Attempt>();
+  assert.deepEqual(committed.result, { receipt: "accepted" });
+  assert.deepEqual(committed.inputs, { amount: "9007199254740993.01" });
+  assert.deepEqual(committed.requestedBy, {
+    id: originalAdmin.id,
+    displayName: "Later service administrator",
+  });
+  const historicalRetry = (
+    await requester.get(`${path}/attempts/${retry.json<Attempt>().id}`)
+  ).json<Attempt>();
+  assert.deepEqual(historicalRetry.requestedBy, {
+    id: originalAdmin.id,
+    displayName: originalAdmin.displayName,
+  });
+  assert.equal(historicalRetry.result, undefined);
   assert.deepEqual(
     (await requester.get(`/instances/${instanceId}`)).json<Instance>().data,
     { amount: "9007199254740993.01", receipt: "accepted" },

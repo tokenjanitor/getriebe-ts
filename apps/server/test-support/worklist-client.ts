@@ -27,7 +27,7 @@ export const orderApprovalXml = `<definitions xmlns="${BPMN_NAMESPACE}" xmlns:xs
   </process>
 </definitions>`;
 
-type Method = "GET" | "POST" | "PUT" | "PATCH";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export async function signedClient(
   app: FastifyInstance,

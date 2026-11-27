@@ -14,6 +14,7 @@ export function paginate<T>(
   items: readonly T[],
   key: (item: T) => string,
   { limit, cursor }: PageQuery,
+  order: "ascending" | "descending" = "ascending",
 ): { readonly items: readonly T[]; readonly nextCursor?: string } {
   if (
     limit !== undefined &&
@@ -50,9 +51,14 @@ export function paginate<T>(
       throw invalidCursor();
     }
   }
+  function compare(left: string, right: string): number {
+    const ascending = left < right ? -1 : left > right ? 1 : 0;
+    return order === "ascending" ? ascending : -ascending;
+  }
+
   const entries = items
-    .filter((item) => after === undefined || key(item) > after)
-    .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    .filter((item) => after === undefined || compare(key(item), after) > 0)
+    .sort((a, b) => compare(key(a), key(b)));
   const page = entries.slice(0, count);
   const last = page.at(-1);
   if (last === undefined || entries.length <= page.length)

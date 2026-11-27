@@ -5,7 +5,10 @@ import { canReadProcessInstance } from "../instances/access.ts";
 import { compileVersion } from "../instances/execution.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
-import { serviceExecutionView } from "../services/presentation.ts";
+import {
+  serviceAttemptView,
+  serviceExecutionView,
+} from "../services/presentation.ts";
 import {
   getServiceExecution,
   retryServiceTask,
@@ -76,7 +79,7 @@ export function registerServiceTaskRoutes(
             "service-attempt-not-found",
             "Service attempt not found",
           );
-        return attempt;
+        return serviceAttemptView(attempt);
       });
     },
   );
@@ -129,7 +132,7 @@ export function registerServiceTaskRoutes(
             attempt.id,
           ].join("/"),
         )
-        .send(attempt);
+        .send(serviceAttemptView(attempt));
     },
   );
 }

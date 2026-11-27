@@ -236,3 +236,23 @@ attempt cannot advance the workflow. External effects can still occur after
 shutdown or a failed data commit. The server provides neither general
 cancellation nor exactly-once external execution. The API's technical
 failure states do not represent standardized BPMN Errors or Service Faults.
+
+## Task history
+
+`GET /api/v1/tasks/{taskId}/history` shows the events belonging to a visible
+Task in increasing `sequence` order. Each event records server time and its
+origin. User actions retain the person's ID and display name at that time.
+A release caused by an account or role change records the reason and the
+administrator who caused it. Successful completion records the accepted
+result and its attempt ID. Use the attempt ID to retrieve that attempt's
+frozen inputs and result.
+
+Model versions and Tasks retain the role key and the display name from
+deployment and activation respectively. Historical access follows visibility
+of the process instance. Individual accepted Service Task attempts preserve
+their frozen inputs, result and the identity of an administrator who
+requested a retry.
+
+Lists return a `nextCursor` when more visible items are available. Keep the
+same filters when resuming a list. Instances sort by creation time descending.
+Worklist items sort by creation time ascending. The resource ID breaks ties.

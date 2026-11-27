@@ -1,5 +1,9 @@
 import type { InstanceIssue } from "../instances/repository.ts";
-import { currentAttempt, type ServiceExecution } from "./repository.ts";
+import {
+  currentAttempt,
+  type ServiceAttempt,
+  type ServiceExecution,
+} from "./repository.ts";
 
 export function serviceExecutionView(execution: ServiceExecution) {
   const state = currentAttempt(execution).state;
@@ -20,6 +24,11 @@ export function serviceExecutionView(execution: ServiceExecution) {
       }),
     ),
   };
+}
+
+export function serviceAttemptView(attempt: ServiceAttempt) {
+  const { capturedVersion: _internalVersion, ...view } = attempt;
+  return view;
 }
 
 export function serviceIssue(
