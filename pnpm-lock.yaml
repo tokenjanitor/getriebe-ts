@@ -215,6 +215,12 @@ importers:
       '@fastify/session':
         specifier: 11.2.1
         version: 11.2.1
+      '@getriebe/bpmn':
+        specifier: workspace:*
+        version: link:../../packages/bpmn
+      '@getriebe/model-check':
+        specifier: workspace:*
+        version: link:../../packages/model-check
       '@getriebe/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence

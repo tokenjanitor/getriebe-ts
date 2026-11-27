@@ -3,6 +3,7 @@ export type {
   AdministratorOptions,
   BootstrapOptions,
 } from "./auth/bootstrap.ts";
+export type { ModelRegistryOptions } from "./http/models.ts";
 export type {
   ServerOptions,
   ServerServices,

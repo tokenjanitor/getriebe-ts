@@ -20,6 +20,14 @@ export function unauthorized(): HttpProblem {
   );
 }
 
+export function problemDetails(status: number, kind: string, title: string) {
+  return {
+    type: `https://tokenjanitor.github.io/getriebe/problems/${kind}`,
+    title,
+    status,
+  };
+}
+
 function send(
   reply: FastifyReply,
   status: number,
@@ -29,11 +37,7 @@ function send(
   void reply
     .code(status)
     .type("application/problem+json")
-    .send({
-      type: `https://tokenjanitor.github.io/getriebe/problems/${kind}`,
-      title,
-      status,
-    });
+    .send(problemDetails(status, kind, title));
 }
 
 export function registerProblems(app: FastifyInstance): void {

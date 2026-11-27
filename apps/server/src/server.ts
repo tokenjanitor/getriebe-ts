@@ -24,6 +24,12 @@ import {
   sessionDurationMs,
 } from "./http/auth.ts";
 import { registerBrowserSession } from "./http/browser-session.ts";
+import {
+  configureModelRegistry,
+  type ModelRegistryConfiguration,
+  type ModelRegistryOptions,
+  registerModelRoutes,
+} from "./http/models.ts";
 import { registerProblems } from "./http/problems.ts";
 
 export type StorageOptions =
@@ -33,6 +39,7 @@ export type StorageOptions =
 export interface ServerServices {
   readonly persistence: Persistence;
   readonly requireActor: typeof requireActor;
+  readonly modelRegistry: ModelRegistryConfiguration;
 }
 
 export interface ServerOptions {
@@ -40,6 +47,7 @@ export interface ServerOptions {
   readonly persistence?: Persistence;
   readonly bootstrap?: BootstrapOptions;
   readonly secureCookies?: boolean;
+  readonly modelRegistry?: ModelRegistryOptions;
   readonly registerRoutes?: (
     app: FastifyInstance,
     services: ServerServices,
@@ -123,6 +131,10 @@ export async function createServer(
 
     registerAuthRoutes(app, persistence);
     registerAdminRoutes(app, persistence);
+    const modelRegistry = configureModelRegistry(options.modelRegistry);
+    await app.register(async (scope) =>
+      registerModelRoutes(scope, persistence, modelRegistry),
+    );
     app.get("/api/v1/health/ready", async (_request, reply) => {
       let ready: boolean;
       try {
@@ -135,7 +147,11 @@ export async function createServer(
       return { ready };
     });
 
-    await options.registerRoutes?.(app, { persistence, requireActor });
+    await options.registerRoutes?.(app, {
+      persistence,
+      requireActor,
+      modelRegistry,
+    });
     await app.ready();
     return app;
   } catch (error) {

@@ -19,6 +19,8 @@
     "@fastify/session": "11.2.1",
     "@getriebe/persistence": "workspace:*",
     "fastify": "5.12.8",
-    "@fastify/csrf-protection": "8.0.2"
+    "@fastify/csrf-protection": "8.0.2",
+    "@getriebe/bpmn": "workspace:*",
+    "@getriebe/model-check": "workspace:*"
   }
 }

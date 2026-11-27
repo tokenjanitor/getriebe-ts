@@ -92,3 +92,53 @@ workflow history, and users referenced by process history, cannot be deleted.
 At least one active administrator remains available. User and role lists
 allow a 1–100 item page size, defaulting to 25. Follow the opaque
 `nextCursor` on the same list endpoint.
+
+## Models and deployments
+
+Model mutations require the `model_manage` permission, including for
+administrators. They use the same authenticated session and CSRF headers as
+other protected writes. Send one UTF-8 BPMN document as `application/xml`.
+The [BPMN import profile](../../packages/bpmn/README.md) defines the accepted
+subset and compatibility rules.
+
+| Request under `/api/v1`                                                                      | Result                                                                                                           |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `POST /model-validations`                                                                    | A validation report without changes to stored models.                                                            |
+| `POST /deployments`                                                                          | New deployment and model version on success, with status 201 and its `Location`.                                 |
+| `GET /deployments/{deploymentId}`                                                            | Deployment metadata and the saved report.                                                                        |
+| `GET /models` and `GET /models/{modelId}`                                                    | Visible models and their latest startable versions, if any.                                                      |
+| `GET /models/{modelId}/versions`                                                             | Visible versions in deployment order. Use `includeArchived=true` to include archived versions in scope.          |
+| `GET /model-versions/{versionId}`                                                            | Version metadata and role bindings as captured at deployment.                                                    |
+| `GET /model-versions/{versionId}/bpmn`                                                       | Original submitted XML.                                                                                          |
+| `GET /model-versions/{versionId}/start-data-schema`                                          | JSON Schema with `x-getriebe-type` and the version's declared fields.                                            |
+| `POST /model-versions/{versionId}/archive` and `POST /model-versions/{versionId}/reactivate` | Change availability for new starts. Both return 204 and take no body. Repeating the current state adds no event. |
+| `GET /models/{modelId}/history`                                                              | Deployment, archive and reactivation events.                                                                     |
+| `GET /capabilities`                                                                          | The configured server's model capabilities.                                                                      |
+
+Reports carry the structural result, diagnostics, the behavior checker
+version and property results with applicable bounds. A well-formed model
+with blocking findings gives a 200 report for preflight and a 422
+`invalid-model` problem with the same report for deployment. Malformed XML
+is a 400 error and an unsupported media type is 415. Unknown behavioral
+results are warnings. Missing runtime capabilities and unknown referenced
+roles or handlers block deployment.
+
+A successful write creates a distinct version even for identical XML. The
+identity is the pair of BPMN target namespace and Process ID. Each model's
+version numbers increase with successful deployment, and archive and
+reactivation preserve that order and the stored XML. The successful write
+also records the actor and the then-current names of bound server roles.
+A referenced role cannot be deleted. Deployment metadata and full model
+history are available to administrators and model managers. Start
+permission gives access to startable versions. Runtime composition can grant
+access to another exact version when the user can access an instance on that
+version.
+
+List cursors apply to the same endpoint and filters. Models sort by model ID,
+versions by version number and history by server time with an event-ID
+tie breaker. Each request checks current permissions.
+
+Long and decimal start data use strings, with the field type identified by
+`x-getriebe-type`. Process fields in this import profile can be left unset at
+start. Task input availability is a separate execution rule. JSON Schema
+alone does not enforce the numeric ranges and exact decimal constraints.
