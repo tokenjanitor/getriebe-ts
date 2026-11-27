@@ -14,6 +14,8 @@
   ],
   "scripts": {
     "build": "tsc --project tsconfig.json",
-    "verify:firing": "pnpm build && node verification/check-firing.ts"
+    "verify:firing": "pnpm build && node verification/check-firing.ts",
+    "verify:veil": "pnpm build && node verification/check-veil.ts",
+    "verify:lemma": "node verification/check-lemma.ts"
   }
 }

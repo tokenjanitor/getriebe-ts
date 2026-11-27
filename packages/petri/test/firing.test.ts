@@ -165,3 +165,21 @@ test("rejects malformed definitions, foreign markings and exhausted allocation",
   });
   assert.equal(exhausted.nextTokenId, Number.MAX_SAFE_INTEGER);
 });
+
+test("the allocation limit allows the final safe counter advance and then rejects production", () => {
+  const empty = net.initialMarking().snapshot();
+  const before = net.restoreMarking({
+    ...empty,
+    nextTokenId: Number.MAX_SAFE_INTEGER - 1,
+  });
+  const result = net.fire(before, "source");
+  assert.equal(result.status, "fired");
+  assert.deepEqual(result.produced, [
+    { place: "incoming", tokens: [Number.MAX_SAFE_INTEGER - 1] },
+  ]);
+  assert.equal(result.marking.nextTokenId, Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(net.fire(result.marking, "source"), {
+    status: "rejected",
+    reason: "capacity",
+  });
+});

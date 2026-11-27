@@ -1,3 +1,5 @@
+import { planTokenAllocation } from "./token-allocation.js";
+
 export type PlaceId = string;
 export type TransitionId = string;
 export type TokenId = number;
@@ -319,17 +321,19 @@ export class PetriNet {
 
     const nextSize =
       marking.size - transition.inputCount + transition.outputCount;
-    if (
-      nextSize > maxLiveTokens ||
-      !Number.isSafeInteger(marking.nextTokenId + transition.outputCount)
-    ) {
+    const allocation = planTokenAllocation(
+      BigInt(marking.nextTokenId),
+      BigInt(transition.outputCount),
+      BigInt(Number.MAX_SAFE_INTEGER),
+    );
+    if (nextSize > maxLiveTokens || !allocation.accepted) {
       return { status: "rejected", reason: "capacity" };
     }
 
-    let nextTokenId = marking.nextTokenId;
+    let first = marking.nextTokenId;
     const produced = transition.outputs.map(({ place, weight }) => {
-      const tokens = allocate(nextTokenId, weight);
-      nextTokenId += weight;
+      const tokens = allocate(first, weight);
+      first += weight;
       return { place, tokens };
     });
     const removals = new Map(
@@ -349,7 +353,10 @@ export class PetriNet {
     }));
     return {
       status: "fired",
-      marking: new Marking(this, { places, nextTokenId }),
+      marking: new Marking(this, {
+        places,
+        nextTokenId: Number(allocation.next),
+      }),
       consumed,
       produced,
     };
