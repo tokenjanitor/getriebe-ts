@@ -9,7 +9,7 @@ import { csrf, sessionHeaders } from "../../server-test/support/http-client.ts";
 import { Routes } from "../src/http/transport.ts";
 
 test("listener shutdown interrupts an unfinished upload before its handler starts", async (t) => {
-  const routes = new Routes(false, () => {});
+  const routes = new Routes(false, Effect.void);
   let handled = false;
   routes.get("/api/v1/session/csrf", ({ session }) => ({
     csrfToken: session.csrf(),

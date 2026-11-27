@@ -231,11 +231,12 @@ export function ended(
   attempt: ServiceAttempt,
   state: "failed" | "conflict" | "unknown",
   diagnostic: ServiceDiagnostic,
+  endedAt: string,
 ): ServiceAttempt {
   return {
     ...attempt,
     state,
-    endedAt: new Date().toISOString(),
+    endedAt,
     diagnostics: [...attempt.diagnostics, diagnostic],
   };
 }

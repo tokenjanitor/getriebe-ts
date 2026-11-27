@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Persistence } from "@getriebe/persistence";
+import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import { test } from "vitest";
 import {
   type HttpClient,
@@ -8,7 +10,23 @@ import {
   signIn,
 } from "../../server-test/support/http-client.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
-import { createServer, defineServiceHandler } from "../src/index.ts";
+import { findAccountByUsername } from "../src/auth/accounts.ts";
+import {
+  createServer,
+  defineEffectServiceHandler,
+  defineServiceHandler,
+} from "../src/index.ts";
+import {
+  driveInstance,
+  initializeInstance,
+} from "../src/instances/execution.ts";
+import { saveProcessInstance } from "../src/instances/repository.ts";
+import { listModels, listModelVersions } from "../src/models/versions.ts";
+import {
+  currentAttempt,
+  listServiceExecutions,
+} from "../src/services/repository.ts";
+import { makeServiceRunner } from "../src/services/runner.ts";
 import { openStorage } from "./fixture.ts";
 
 interface Execution {
@@ -64,13 +82,15 @@ durableStorageSuite("Effect scope and service dispatch", (storage) => {
     const occupied = Promise.withResolvers<void>();
     const late = Promise.withResolvers<void>();
     const calls: string[] = [];
+    const blockingSignals: AbortSignal[] = [];
     let lateCalls = 0;
     const handler = defineServiceHandler(
       { inputs: { amount: "decimal" }, outputs: { eligible: "boolean" } },
-      async ({ amount }) => {
+      async ({ amount }, _context, signal) => {
         calls.push(amount.value);
         if (calls.length === 4) occupied.resolve();
         if (calls.length <= 4) {
+          blockingSignals.push(signal);
           await blocked.promise;
           lateCalls++;
           if (lateCalls === 4) late.resolve();
@@ -105,7 +125,10 @@ durableStorageSuite("Effect scope and service dispatch", (storage) => {
     const pending = await start(admin, model, "44");
     await state(admin, pending.id, "waiting");
     assert.deepEqual(calls, ["40", "41", "42", "43"]);
+    assert.ok(blockingSignals.every((signal) => !signal.aborted));
     await app.close();
+    assert.equal(blockingSignals.length, 4);
+    assert.ok(blockingSignals.every((signal) => signal.aborted));
 
     const reopened = await createServer(options);
     t.onTestFinished(() => reopened.close());
@@ -173,12 +196,12 @@ durableStorageSuite("Effect scope and service dispatch", (storage) => {
         );
       },
     };
-    const handler = defineServiceHandler(
+    const handler = defineEffectServiceHandler(
       { inputs: { amount: "decimal" }, outputs: { eligible: "boolean" } },
-      async () => {
-        await handling.promise;
-        return { eligible: { kind: "boolean", value: true } };
-      },
+      () =>
+        Effect.promise(() => handling.promise).pipe(
+          Effect.as({ eligible: { kind: "boolean", value: true } } as const),
+        ),
     );
     const app = await createServer({
       persistence,
@@ -248,4 +271,73 @@ durableStorageSuite("Effect scope and service dispatch", (storage) => {
       { amount: "40", eligible: true },
     );
   });
+});
+
+test("worker scope uses the Effect clock to bound external invocation grace", async (t) => {
+  const persistence = await openStorage({ kind: "sqlite", path: ":memory:" });
+  t.onTestFinished(() => persistence.close());
+  const bootstrap = await createServer({ persistence, examples: true });
+  await bootstrap.close();
+
+  await persistence.transaction(async (tx) => {
+    const admin = await findAccountByUsername(tx, "admin");
+    const model = (await listModels(tx)).find(
+      ({ bpmnIdentity }) => bpmnIdentity.processId === "parallelReview",
+    );
+    assert.ok(admin && model);
+    const [version] = await listModelVersions(tx, model);
+    assert.ok(version);
+    const instance = initializeInstance(version, admin.id, { amount: "40" });
+    await saveProcessInstance(tx, await driveInstance(tx, instance, version));
+  });
+
+  const startTime = 1_800_000_000_000;
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(startTime);
+      const invoked = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const handler = defineEffectServiceHandler(
+        { inputs: { amount: "decimal" }, outputs: { eligible: "boolean" } },
+        () =>
+          Effect.andThen(
+            Deferred.succeed(invoked, undefined),
+            Effect.never,
+          ).pipe(
+            Effect.onInterrupt(() =>
+              Effect.asVoid(Deferred.succeed(interrupted, undefined)),
+            ),
+          ),
+      );
+      const workerScope = yield* Scope.fork(yield* Effect.scope, "sequential");
+      const runner = yield* Scope.provide(
+        makeServiceRunner({
+          persistence,
+          handlers: new Map([["check-amount", handler]]),
+        }),
+        workerScope,
+      );
+      yield* runner.wake;
+      yield* Deferred.await(invoked);
+
+      const closing = yield* Effect.forkChild(
+        Scope.close(workerScope, Exit.void),
+        {
+          startImmediately: true,
+        },
+      );
+      yield* TestClock.adjust(499);
+      assert.equal(yield* Deferred.isDone(interrupted), false);
+      yield* TestClock.adjust(1);
+      yield* Fiber.join(closing);
+      assert.equal(yield* Deferred.isDone(interrupted), true);
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  );
+
+  const [execution] = await persistence.transaction(listServiceExecutions);
+  assert.ok(execution);
+  const attempt = currentAttempt(execution);
+  assert.equal(attempt.state, "unknown");
+  assert.equal(attempt.startedAt, new Date(startTime).toISOString());
+  assert.equal(attempt.endedAt, new Date(startTime + 500).toISOString());
 });

@@ -84,6 +84,11 @@ type Handler<G extends Input> = (
   reply: Reply,
 ) => unknown | Promise<unknown>;
 
+type EffectHandler<G extends Input> = (
+  request: RequestContext<G>,
+  reply: Reply,
+) => Effect.Effect<unknown, HttpProblem>;
+
 interface RouteOptions<G extends Input> {
   readonly bodyLimit?: number;
   readonly input?: "xml";
@@ -217,17 +222,25 @@ export class Routes {
   readonly #routes: HttpRoute[] = [];
   readonly #sessions: ReturnType<typeof browserSessions>;
   readonly #secure: boolean;
-  readonly #wake: () => void;
+  readonly #wake: Effect.Effect<void>;
   readonly get: Register = this.#register("GET");
   readonly post: Register = this.#register("POST");
   readonly patch: Register = this.#register("PATCH");
   readonly put: Register = this.#register("PUT");
   readonly delete: Register = this.#register("DELETE");
 
-  constructor(secure: boolean, wake: () => void) {
+  constructor(secure: boolean, wake: Effect.Effect<void>) {
     this.#secure = secure;
     this.#sessions = browserSessions(secure);
     this.#wake = wake;
+  }
+
+  postEffect<G extends Input>(
+    path: HttpRouter.PathInput,
+    options: RouteOptions<G>,
+    handler: EffectHandler<G>,
+  ): void {
+    this.#add("POST", path, options, handler);
   }
 
   get layer() {
@@ -247,96 +260,110 @@ export class Routes {
           ? optionsOrHandler
           : explicitHandler;
       if (handler === undefined) throw new TypeError("Missing route handler");
-      const decode =
-        options.schema &&
-        Schema.decodeUnknownEffect(options.schema, {
-          onExcessProperty: "error",
-        });
-      const quota = options.requestsPerMinute;
-      const counts = new Map<string, number>();
-      let windowEnd = 0;
-      const run = (incoming: HttpServerRequest.HttpServerRequest) =>
-        Effect.gen({ self: this }, function* () {
-          const params = yield* HttpRouter.params;
-          const query = yield* HttpServerRequest.ParsedSearchParams;
-          const session = this.#sessions.open(incoming.cookies[cookieName]);
-          yield* Effect.try({
-            try: () => {
-              verifyBrowserWrite(
-                incoming.method,
-                path === "/api/v1/login",
-                incoming.headers,
-                requestOrigin(incoming, this.#secure),
-                session,
-              );
-              if (quota !== undefined) {
-                const now = Date.now();
-                if (now >= windowEnd) {
-                  counts.clear();
-                  windowEnd = now + 60_000;
-                }
-                const ip =
-                  Option.getOrUndefined(incoming.peerAddress) ?? "unknown";
-                const attempts = (counts.get(ip) ?? 0) + 1;
-                counts.set(ip, attempts);
-                if (attempts > quota)
-                  throw new HttpProblem(
-                    429,
-                    "too-many-requests",
-                    "Too many requests",
-                  );
-              }
-            },
-            catch: toProblem,
-          });
-          const raw = yield* readInput(
-            incoming,
-            options.bodyLimit ?? 1_000_000,
-            options.input,
-          );
-          const context = {
-            params,
-            query,
-            body: raw,
-            headers: incoming.headers,
-            session,
-          } as RequestContext<G>;
-          yield* Effect.tryPromise({
-            try: async () => options.preValidation?.(context),
-            catch: toProblem,
-          });
-          const body =
-            decode === undefined
-              ? raw
-              : yield* decode(raw).pipe(Effect.mapError(invalidRequest));
-          const request = { ...context, body } as RequestContext<G>;
-          const reply = new Reply();
-          reply.header("Cache-Control", "no-store");
-          // Before the handler starts, a stalled upload can be interrupted.
-          // Once started, the transaction and dispatch wake must settle together.
-          return yield* Effect.uninterruptible(
-            Effect.gen({ self: this }, function* () {
-              const result = yield* Effect.tryPromise({
-                try: async () => handler(request, reply),
-                catch: toProblem,
-              });
-              const response = yield* Effect.try({
-                try: () => reply.response(result, session.cookie),
-                catch: toProblem,
-              });
-              if (
-                method === "POST" &&
-                response.status >= 200 &&
-                response.status < 400
-              )
-                this.#wake();
-              return response;
-            }),
-          );
-        }).pipe(
-          Effect.catch((error) => Effect.succeed(problemResponse(error))),
-        );
-      this.#routes.push(HttpRouter.route(method, path, run));
+      this.#add(method, path, options, (request, reply) =>
+        Effect.tryPromise({
+          try: async () => handler(request, reply),
+          catch: toProblem,
+        }),
+      );
     };
+  }
+
+  #add<G extends Input>(
+    method: Method,
+    path: HttpRouter.PathInput,
+    options: RouteOptions<G>,
+    handler: EffectHandler<G>,
+  ): void {
+    const decode =
+      options.schema &&
+      Schema.decodeUnknownEffect(options.schema, {
+        onExcessProperty: "error",
+      });
+    const quota = options.requestsPerMinute;
+    const counts = new Map<string, number>();
+    let windowEnd = 0;
+    const run = (incoming: HttpServerRequest.HttpServerRequest) =>
+      Effect.gen({ self: this }, function* () {
+        const params = yield* HttpRouter.params;
+        const query = yield* HttpServerRequest.ParsedSearchParams;
+        const session = this.#sessions.open(incoming.cookies[cookieName]);
+        yield* Effect.try({
+          try: () => {
+            verifyBrowserWrite(
+              incoming.method,
+              path === "/api/v1/login",
+              incoming.headers,
+              requestOrigin(incoming, this.#secure),
+              session,
+            );
+            if (quota !== undefined) {
+              const now = Date.now();
+              if (now >= windowEnd) {
+                counts.clear();
+                windowEnd = now + 60_000;
+              }
+              const ip =
+                Option.getOrUndefined(incoming.peerAddress) ?? "unknown";
+              const attempts = (counts.get(ip) ?? 0) + 1;
+              counts.set(ip, attempts);
+              if (attempts > quota)
+                throw new HttpProblem(
+                  429,
+                  "too-many-requests",
+                  "Too many requests",
+                );
+            }
+          },
+          catch: toProblem,
+        });
+        const raw = yield* readInput(
+          incoming,
+          options.bodyLimit ?? 1_000_000,
+          options.input,
+        );
+        const context = {
+          params,
+          query,
+          body: raw,
+          headers: incoming.headers,
+          session,
+        } as RequestContext<G>;
+        yield* Effect.tryPromise({
+          try: async () => options.preValidation?.(context),
+          catch: toProblem,
+        });
+        const body =
+          decode === undefined
+            ? raw
+            : yield* decode(raw).pipe(Effect.mapError(invalidRequest));
+        const request = { ...context, body } as RequestContext<G>;
+        const reply = new Reply();
+        reply.header("Cache-Control", "no-store");
+        // Before the handler starts, a stalled upload can be interrupted.
+        // Once started, the transaction and dispatch wake must settle together.
+        return yield* Effect.uninterruptible(
+          Effect.gen({ self: this }, function* () {
+            const result = yield* handler(request, reply);
+            const response = yield* Effect.try({
+              try: () => reply.response(result, session.cookie),
+              catch: toProblem,
+            });
+            if (
+              method === "POST" &&
+              response.status >= 200 &&
+              response.status < 400
+            )
+              yield* this.#wake;
+            return response;
+          }),
+        );
+      }).pipe(
+        Effect.catch((error) => Effect.succeed(problemResponse(error))),
+        Effect.catchDefect((defect) =>
+          Effect.succeed(problemResponse(toProblem(defect))),
+        ),
+      );
+    this.#routes.push(HttpRouter.route(method, path, run));
   }
 }

@@ -1,26 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { StorageTransaction } from "@getriebe/persistence";
-import { ValueError } from "@getriebe/process-values";
 import type { Account } from "../auth/accounts.ts";
 import { HttpProblem } from "../http/problems.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
-import {
-  clearAssignmentIssue,
-  recordAssignmentIssue,
-} from "../instances/assignment-issues.ts";
-import {
-  applyResult,
-  captureDataVersion,
-  frozenInputs,
-  validateResult,
-} from "../instances/data.ts";
-import { compileVersion, driveInstance } from "../instances/execution.ts";
-import {
-  getProcessInstance,
-  saveProcessInstance,
-} from "../instances/repository.ts";
+import { captureDataVersion, frozenInputs } from "../instances/data.ts";
+import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
-import { RecipientResolutionError } from "./recipient.ts";
 import {
   actorSnapshot,
   recordEvent,
@@ -40,16 +25,6 @@ export async function canViewInstance(
   );
 }
 
-export interface TaskCompletionRequest {
-  readonly attemptId: string;
-  readonly result: unknown;
-}
-
-export type Completion =
-  | { readonly status: "accepted"; readonly task: UserTask }
-  | { readonly status: "data-conflict" }
-  | { readonly status: "invalid-task-recipient" };
-
 function currentAttempt(task: UserTask): TaskAttempt {
   const attempt = task.attempts.find(({ state }) => state === "current");
   if (attempt === undefined) {
@@ -62,7 +37,7 @@ function currentAttempt(task: UserTask): TaskAttempt {
   return attempt;
 }
 
-async function executionContext(tx: StorageTransaction, task: UserTask) {
+export async function executionContext(tx: StorageTransaction, task: UserTask) {
   const instance = await getProcessInstance(tx, task.instanceId);
   const version = await getModelVersion(tx, task.versionId);
   if (
@@ -73,111 +48,6 @@ async function executionContext(tx: StorageTransaction, task: UserTask) {
     throw new TypeError("Task has no compatible workflow instance");
   }
   return { instance, version };
-}
-
-export async function completeUserTask(
-  tx: StorageTransaction,
-  task: UserTask,
-  actor: Account,
-  request: TaskCompletionRequest,
-): Promise<Completion> {
-  const attempt = currentAttempt(task);
-  if (attempt.id !== request.attemptId) {
-    throw new HttpProblem(
-      409,
-      "task-attempt-not-current",
-      "Attempt is no longer current",
-    );
-  }
-  const { instance, version } = await executionContext(tx, task);
-  if (task.conflictedAttemptId === attempt.id)
-    return { status: "data-conflict" };
-  if (
-    attempt.datasetVersion !== undefined &&
-    attempt.datasetVersion !== instance.dataVersion
-  ) {
-    await recordEvent(
-      tx,
-      { ...task, conflictedAttemptId: attempt.id },
-      {
-        event: "data_conflict",
-        origin: "user",
-        actor: actorSnapshot(actor),
-        attemptId: attempt.id,
-      },
-    );
-    return { status: "data-conflict" };
-  }
-
-  let result: ReturnType<typeof validateResult>;
-  try {
-    result = validateResult(task.outputs, request.result);
-  } catch (cause) {
-    if (cause instanceof ValueError) {
-      throw new HttpProblem(
-        422,
-        "invalid-data",
-        "Task result does not match its schema",
-      );
-    }
-    throw cause;
-  }
-  const workflow = compileVersion(version);
-  const before = workflow.restore(instance.workflowSnapshot);
-  const completed = workflow.completeActivity(before, task.activityId);
-  if (completed.executedNodeId !== task.bpmnElementId) {
-    throw new HttpProblem(
-      409,
-      "task-completion-rejected",
-      "Workflow did not accept the activity result",
-    );
-  }
-  const changed = applyResult(instance, task.outputs, result);
-  let progressed: typeof instance;
-  try {
-    progressed = await driveInstance(
-      tx,
-      {
-        ...changed,
-        workflowSnapshot: completed.instance.snapshot(),
-      },
-      version,
-    );
-  } catch (error) {
-    if (!(error instanceof RecipientResolutionError)) throw error;
-    await recordAssignmentIssue(
-      tx,
-      instance.id,
-      { kind: "user-task", id: task.id },
-      error.bpmnElementId,
-    );
-    return { status: "invalid-task-recipient" };
-  }
-  const updated = await recordEvent(
-    tx,
-    {
-      ...task,
-      state: "completed",
-      attempts: task.attempts.map((previous) =>
-        previous.id === attempt.id
-          ? { ...previous, state: "completed", result }
-          : previous,
-      ),
-    },
-    {
-      event: "completed",
-      origin: "user",
-      actor: actorSnapshot(actor),
-      attemptId: attempt.id,
-      result,
-    },
-  );
-  await saveProcessInstance(tx, progressed);
-  await clearAssignmentIssue(tx, instance.id, {
-    kind: "user-task",
-    id: task.id,
-  });
-  return { status: "accepted", task: updated };
 }
 
 export async function startTaskAttempt(

@@ -31,13 +31,10 @@ import { registerServiceTaskRoutes } from "./http/service-tasks.ts";
 import { problemResponse, Routes } from "./http/transport.ts";
 import { registerWorklistRoutes } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
+import { makeTransactions, Transactions } from "./persistence/transactions.ts";
 import type { ServiceHandler } from "./services/handlers.ts";
-import { ServiceRunner } from "./services/runner.ts";
-import {
-  canViewInstance,
-  completeUserTask,
-  startTaskAttempt,
-} from "./worklist/service.ts";
+import { makeServiceRunner, type ServiceRunner } from "./services/runner.ts";
+import { canViewInstance, startTaskAttempt } from "./worklist/service.ts";
 
 export type StorageOptions =
   | { readonly kind: "sqlite"; readonly path?: string }
@@ -132,34 +129,37 @@ export async function createServer(
         options.persistence === undefined
           ? Effect.promise(() => persistence.close())
           : Effect.void,
+    ).pipe(
+      Effect.tap((persistence) =>
+        Effect.tryPromise({
+          try: () => bootstrapAccounts(persistence, options.bootstrap ?? {}),
+          catch: (cause) => cause,
+        }),
+      ),
     ),
+  );
+  const transactions = Layer.effect(
+    Transactions,
+    Effect.map(Storage, makeTransactions),
   );
   const dispatch = Layer.effect(
     Dispatch,
     Effect.gen(function* () {
       const persistence = yield* Storage;
-      return yield* Effect.acquireRelease(
-        Effect.sync(
-          () =>
-            new ServiceRunner({
-              persistence,
-              handlers,
-              reportError: () =>
-                console.error("Service task state could not be saved"),
-            }),
-        ),
-        (runner) => Effect.promise(() => runner.close()),
+      return yield* makeServiceRunner({ persistence, handlers }).pipe(
+        Effect.mapError((error) => error.cause),
       );
     }),
-  ).pipe(Layer.provideMerge(storage));
+  );
+  const resources = Layer.merge(transactions, dispatch).pipe(
+    Layer.provideMerge(storage),
+  );
 
   try {
-    const services = await run(Layer.buildWithScope(dispatch, scope));
+    const services = await run(Layer.buildWithScope(resources, scope));
     const persistence = Context.get(services, Storage);
     const runner = Context.get(services, Dispatch);
-    await bootstrapAccounts(persistence, options.bootstrap ?? {});
-    await runner.recoverInterrupted();
-    const app = new Routes(options.secureCookies ?? false, () => runner.wake());
+    const app = new Routes(options.secureCookies ?? false, runner.wake);
     app.get("/api/v1/session/csrf", { requestsPerMinute: 60 }, (request) => ({
       csrfToken: request.session.csrf(),
     }));
@@ -183,11 +183,15 @@ export async function createServer(
     registerModelRoutes(app, persistence, modelRegistry);
     registerInstanceRoutes(app, persistence, modelRegistry);
     registerServiceTaskRoutes(app, persistence);
-    registerWorklistRoutes(app, persistence, {
-      canViewInstance,
-      complete: completeUserTask,
-      startAttempt: startTaskAttempt,
-    });
+    registerWorklistRoutes(
+      app,
+      persistence,
+      {
+        canViewInstance,
+        startAttempt: startTaskAttempt,
+      },
+      Context.get(services, Transactions),
+    );
     const routes = Layer.merge(app.layer, healthRoutes(persistence)).pipe(
       Layer.provide(NodeHttpServer.layerHttpServices),
     );
@@ -225,7 +229,7 @@ export async function createServer(
                 }),
               ),
             );
-            runner.wake();
+            yield* runner.wake;
             if (server.address._tag === "UnixPathAddress") {
               return yield* Effect.fail(
                 new StartupConfigurationError("Expected a TCP listener"),

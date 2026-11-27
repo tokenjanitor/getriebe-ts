@@ -16,10 +16,15 @@ import { listen, openStorage } from "./fixture.ts";
 
 type Fault =
   | "after-write"
+  | "retry-known-conflict"
   | "commit-lost-after-rollback"
   | "commit-lost-after-commit";
 
 function faultInjection(store: Persistence) {
+  const conflicted = new PersistenceError(
+    "conflict",
+    "known serialization abort",
+  );
   const aborted = new PersistenceError("storage", "aborted fixture mutation");
   const uncertain = new PersistenceError(
     "commit-unknown",
@@ -58,6 +63,8 @@ function faultInjection(store: Persistence) {
             },
           });
           if (writing && fault === "commit-lost-after-rollback") throw aborted;
+          if (writing && fault === "retry-known-conflict" && attempts === 1)
+            throw conflicted;
           return result;
         });
         if (writing && fault === "commit-lost-after-commit") throw uncertain;
@@ -102,6 +109,20 @@ durableStorageSuite("HTTP transaction rollback", (storage) => {
     await problem(await order.complete(), 500, "internal-error");
     assert.equal(faults.disarm(), 1);
     assert.deepEqual(await snapshot(order), before);
+  });
+  test("a known abort replays once and commits a single completion event", async (t) => {
+    const faults = faultInjection(await openStorage(await storage(t)));
+    t.onTestFinished(() => faults.store.close());
+    const { origin } = await listen(t, { persistence: faults.store });
+    const order = await startPoolOrder(origin);
+    await json(await order.claim());
+    faults.arm("retry-known-conflict", order.task.id);
+    await json(await order.complete());
+    assert.equal(faults.disarm(), 2);
+    assert.deepEqual(
+      (await order.history()).map(({ event }) => event),
+      ["created", "claimed", "completed"],
+    );
   });
 });
 

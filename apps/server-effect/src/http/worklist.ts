@@ -1,16 +1,14 @@
-import {
-  type Persistence,
-  PersistenceError,
-  type StorageTransaction,
-} from "@getriebe/persistence";
+import type { Persistence, StorageTransaction } from "@getriebe/persistence";
 import {
   AssignmentError,
   assertCanAct,
   seesWorkItem,
   type TaskAction,
 } from "@getriebe/resource";
-import { Schema } from "effect";
+import { type Context, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
+import { Transactions } from "../persistence/transactions.ts";
+import { completeTask, TaskCompletionBody } from "../worklist/complete-task.ts";
 import {
   attemptView,
   taskDetail,
@@ -25,10 +23,14 @@ import {
   taskActor,
   type UserTask,
 } from "../worklist/repository.ts";
-import type { Completion, TaskCompletionRequest } from "../worklist/service.ts";
 import { requireActor } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem, problemDetails } from "./problems.ts";
+import {
+  HttpProblem,
+  problemDetails,
+  toProblem,
+  unauthorized,
+} from "./problems.ts";
 import type { Routes } from "./transport.ts";
 
 type TaskPath = { taskId: string };
@@ -40,12 +42,6 @@ export interface WorklistServices {
     instanceId: string,
     actor: Account,
   ): Promise<boolean>;
-  complete(
-    tx: StorageTransaction,
-    task: UserTask,
-    actor: Account,
-    request: TaskCompletionRequest,
-  ): Promise<Completion>;
   startAttempt(
     tx: StorageTransaction,
     task: UserTask,
@@ -93,10 +89,53 @@ export function assertAssignment(
   }
 }
 
+function completionProblem(
+  error: Effect.Error<ReturnType<typeof completeTask>>,
+) {
+  switch (error._tag) {
+    case "AuthenticationRequired":
+      return unauthorized();
+    case "TaskNotFound":
+      return notFound();
+    case "CompletionNotAllowed":
+      return new HttpProblem(
+        error.reason.code === "forbidden" ? 403 : 409,
+        error.reason.code,
+        error.reason.message,
+      );
+    case "AttemptNotCurrent":
+      return new HttpProblem(
+        409,
+        "task-attempt-not-current",
+        error.reason === "missing"
+          ? "No current attempt"
+          : "Attempt is no longer current",
+      );
+    case "InvalidTaskResult":
+      return new HttpProblem(
+        422,
+        "invalid-data",
+        "Task result does not match its schema",
+      );
+    case "CompletionRejected":
+      return new HttpProblem(
+        409,
+        "task-completion-rejected",
+        "Workflow did not accept the activity result",
+      );
+    case "StorageConflict":
+    case "CommitUnknown":
+    case "StorageUnavailable":
+    case "StorageFault":
+      return toProblem(error.cause);
+  }
+}
+
 export function registerWorklistRoutes(
   app: Routes,
   persistence: Persistence,
   services: WorklistServices,
+  transactions: Context.Service.Shape<typeof Transactions>,
 ): void {
   app.get<{ Querystring: WorklistQuery }>("/api/v1/worklist", async (request) =>
     persistence.transaction(async (tx) => {
@@ -210,70 +249,47 @@ export function registerWorklistRoutes(
       }),
   );
 
-  app.post<{ Params: TaskPath; Body: TaskCompletionRequest }>(
+  app.postEffect<{ Params: TaskPath; Body: typeof TaskCompletionBody.Type }>(
     "/api/v1/tasks/:taskId/complete",
-    {
-      schema: Schema.Struct({
-        attemptId: Schema.String.check(Schema.isMinLength(1)),
-        result: Schema.Record(Schema.String, Schema.Unknown),
+    { schema: TaskCompletionBody },
+    (request, reply) =>
+      Effect.gen(function* () {
+        const detail = yield* completeTask(
+          request.params.taskId,
+          request.session.actor,
+          request.body,
+        ).pipe(
+          Effect.provideService(Transactions, transactions),
+          Effect.mapError(completionProblem),
+        );
+        if (detail.status === "invalid-task-recipient") {
+          return reply
+            .code(422)
+            .type("application/problem+json")
+            .send(
+              problemDetails(
+                422,
+                "invalid-task-recipient",
+                "A task recipient could not be resolved",
+              ),
+            );
+        }
+        if (detail.status === "data-conflict") {
+          return reply
+            .code(409)
+            .type("application/problem+json")
+            .send({
+              ...problemDetails(
+                409,
+                "data-conflict",
+                "Process data changed after this attempt started",
+              ),
+              taskId: request.params.taskId,
+              attemptId: request.body.attemptId,
+            });
+        }
+        return taskDetail(detail.task, detail.actor);
       }),
-    },
-    async (request, reply) => {
-      const run = () =>
-        persistence.transaction(async (tx) => {
-          const actor = await requireActor(tx, request);
-          const task = await visibleTask(
-            tx,
-            request.params.taskId,
-            actor,
-            services.canViewInstance,
-          );
-          assertAssignment(task, actor, "complete");
-          const result = await services.complete(tx, task, actor, request.body);
-          return result.status === "accepted"
-            ? {
-                status: "accepted" as const,
-                detail: taskDetail(result.task, actor),
-              }
-            : result;
-        });
-      let detail: Awaited<ReturnType<typeof run>>;
-      try {
-        detail = await run();
-      } catch (error) {
-        if (!(error instanceof PersistenceError) || error.code !== "conflict")
-          throw error;
-        // A known serialization abort has no external effects and can be checked again.
-        detail = await run();
-      }
-      if (detail.status === "invalid-task-recipient") {
-        return reply
-          .code(422)
-          .type("application/problem+json")
-          .send(
-            problemDetails(
-              422,
-              "invalid-task-recipient",
-              "A task recipient could not be resolved",
-            ),
-          );
-      }
-      if (detail.status === "data-conflict") {
-        return reply
-          .code(409)
-          .type("application/problem+json")
-          .send({
-            ...problemDetails(
-              409,
-              "data-conflict",
-              "Process data changed after this attempt started",
-            ),
-            taskId: request.params.taskId,
-            attemptId: request.body.attemptId,
-          });
-      }
-      return detail.detail;
-    },
   );
 
   app.post<{ Params: TaskPath }>(

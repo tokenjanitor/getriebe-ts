@@ -12,7 +12,9 @@ export type {
 } from "./server.ts";
 export { createServer } from "./server.ts";
 export {
+  defineEffectServiceHandler,
   defineServiceHandler,
   type ServiceContext,
   type ServiceHandler,
+  ServiceInvocationError,
 } from "./services/handlers.ts";

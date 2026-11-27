@@ -5,6 +5,8 @@ Effect v4 for HTTP routing, request decoding, dependency layers, scoped resource
 and typed HTTP failures. User-task operations, model management, and service
 dispatch use the same workflow engine packages as the other server apps.
 The application maintains its own HTTP routes, session store, and host lifecycle.
+The [Effect application design](docs/effect-design.md) describes the typed task
+completion command, transaction adapter, and scoped service dispatcher.
 
 ## Run locally
 
