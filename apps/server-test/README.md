@@ -3,8 +3,7 @@
 Run from the workspace root.
 
 ```sh
-pnpm build
-pnpm exec vitest run apps/server-test
+pnpm test:contract
 ```
 
 The suite starts the built server as a separate process.
@@ -21,8 +20,9 @@ storage records or mocked clocks.
 | [Runtime](runtime-contract.test.ts)              | Administrator bootstrap, persistent and in-memory storage, startup diagnostics and a real workflow problem in the admin overview  |
 
 By default the suite launches the Effect server at `apps/server/dist/cli.js`. To compare another
-implementation, set `GETRIEBE_TEST_SERVER_ENTRY` to the absolute path of its
-built Node entry point or a CLI wrapper. The entry point uses the [server configuration](../server/README.md), accepts port `0`, prints `Getriebe listening at
+implementation, build it separately and set `GETRIEBE_TEST_SERVER_ENTRY` to the
+absolute path of its built Node entry point or a CLI wrapper before running
+`pnpm test:contract`. The entry point uses the [server configuration](../server/README.md), accepts port `0`, prints `Getriebe listening at
 http://127.0.0.1:<port>` on startup, and handles SIGTERM. Any framework can
 provide this launch interface. REST paths, demo BPMN and expected results are
 the same for each target.

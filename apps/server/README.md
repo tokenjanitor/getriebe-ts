@@ -9,7 +9,7 @@ Build and run the local server from the repository root.
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
-node apps/server/dist/cli.js
+pnpm start
 ```
 
 The defaults are `http://127.0.0.1:3000` and SQLite at `./getriebe.sqlite`
@@ -301,7 +301,7 @@ tasks. The saved original XML includes model diagrams.
 | [Order approval](examples/order-approval.bpmn)   | A requester submits an amount, and a reviewer decides. After rejection, the requester may revise the amount and resubmit, or withdraw the order. |
 | [Parallel review](examples/parallel-review.bpmn) | A reviewer checks documents while the registered `check-amount` handler evaluates the amount. The process completes after both branches finish.  |
 
-1. Start the server with `node apps/server/dist/cli.js` after building
+1. Start the server with `pnpm start` after building
    the workspace. Call `GET /api/v1/health/ready` to check startup.
 2. Use the [session and CSRF flow](#verify-over-http) to log in as
    `requester` with password `requester`. List models at `GET /api/v1/models`
@@ -358,12 +358,12 @@ that the retry's result advances the workflow.
 From the repository root:
 
 ```sh
-pnpm build
-pnpm exec vitest run apps/server/test apps/server-test
+pnpm --filter @getriebe/server test
+pnpm test:contract
 ```
 
-Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable PostgreSQL database to include
-PostgreSQL cases. The server tests cover model lifecycle, user tasks,
+Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable database and run
+`pnpm test:postgres` to include PostgreSQL cases. The server tests cover model lifecycle, user tasks,
 service dispatch, transaction rollback and unknown commit outcomes,
 and compatibility with the shared record format. The
 [HTTP contract suite](../server-test/README.md) exercises the built CLI.

@@ -17,7 +17,7 @@ Use Node.js 26.13.1 and pnpm 12.23.0. From the repository root:
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
-node apps/server/dist/cli.js
+pnpm start
 ```
 
 The demo starts on `http://127.0.0.1:3000` with SQLite, an administrator,
@@ -51,10 +51,19 @@ Build them explicitly with
 Set `GETRIEBE_TEST_ARCHIVED_SERVERS=true` when invoking Vitest to include their
 test suites.
 
-Use `pnpm format` to apply formatting, `pnpm lint` for a lint-only pass, and
-`pnpm build`, `pnpm typecheck` or `pnpm test` to run individual checks.
-`typecheck` and `test` build the packages first so entry points resolve from
-a fresh install.
+| Command                               | Runs                                                                                                      |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `pnpm build`                          | Build the active apps and libraries.                                                                      |
+| `pnpm start`                          | Launch the built Effect server from the repository root.                                                  |
+| `pnpm test`                           | Build the active workspace and run its tests once.                                                        |
+| `pnpm test:watch`                     | Build once and run Vitest in watch mode. Rebuild linked libraries or the CLI after changing their source. |
+| `pnpm --filter @getriebe/server test` | Build the server and its dependencies and run the server's own tests.                                     |
+| `pnpm --filter @getriebe/petri test`  | Run one library's tests. Use the same pattern for the other libraries.                                    |
+| `pnpm test:contract`                  | Build the server, then run the shared HTTP tests against its CLI.                                         |
+| `pnpm test:postgres`                  | Run the active suite with PostgreSQL cases enabled. Requires a test database URL.                         |
+| `pnpm typecheck`                      | Build the active packages and type-check authored TypeScript.                                             |
+| `pnpm lint`                           | Check lint rules with Biome.                                                                              |
+| `pnpm format`                         | Apply Biome formatting.                                                                                   |
 
 Use explicit package dependencies with `workspace:*` and import their public
 entry points. Vitest transforms test TypeScript; `tsc` separately checks the
@@ -69,10 +78,15 @@ for an unused helper without a parameter type.
 
 ### PostgreSQL test coverage
 
-Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable PostgreSQL database to
-include the active adapter, server and HTTP contract tests. The fixtures
-create and remove isolated schemas and require permission to terminate their
-own sessions. See the
-[persistence guide](packages/persistence/README.md#verify-locally)
-for a local database example. Formal verification commands remain separate;
-see the [Petri guide](packages/petri/README.md#local-evidence).
+Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable database and run
+`pnpm test:postgres`. The fixtures create and remove isolated schemas and
+require permission to terminate their own sessions. Tests for an unknown
+commit outcome require a loopback database. See the
+[persistence guide](packages/persistence/README.md#verify-locally) for a local
+example.
+
+Run the formalisations separately with
+`pnpm --filter @getriebe/server verify:dispatch` or
+`pnpm --filter @getriebe/petri verify:firing`, `verify:veil` or `verify:lemma`.
+The [server guide](apps/server/README.md#service-dispatch-verification) and the
+[Petri guide](packages/petri/README.md#local-evidence) describe their toolchains.

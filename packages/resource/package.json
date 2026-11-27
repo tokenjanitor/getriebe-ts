@@ -13,6 +13,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.json"
+    "build": "tsc --project tsconfig.json",
+    "test": "pnpm -r --filter @getriebe/resource... build && pnpm -w exec vitest run packages/resource"
   }
 }

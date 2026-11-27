@@ -74,7 +74,7 @@ create schemas and terminate their own sessions.
 
 ```sh
 docker compose up -d --wait postgres
-GETRIEBE_TEST_POSTGRES_URL=postgresql://postgres:postgres@127.0.0.1:55432/getriebe pnpm check
+GETRIEBE_TEST_POSTGRES_URL=postgresql://postgres:postgres@127.0.0.1:55432/getriebe pnpm test:postgres
 docker compose stop postgres
 ```
 

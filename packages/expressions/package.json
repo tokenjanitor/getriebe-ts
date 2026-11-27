@@ -13,7 +13,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.json"
+    "build": "tsc --project tsconfig.json",
+    "test": "pnpm -r --filter @getriebe/expressions... build && pnpm -w exec vitest run packages/expressions"
   },
   "dependencies": {
     "@getriebe/process-values": "workspace:*",

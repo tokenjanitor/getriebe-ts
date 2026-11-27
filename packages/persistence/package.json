@@ -13,7 +13,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.json"
+    "build": "tsc --project tsconfig.json",
+    "test": "pnpm -r --filter @getriebe/persistence... build && pnpm -w exec vitest run packages/persistence"
   },
   "dependencies": {
     "pg": "8.23.1"

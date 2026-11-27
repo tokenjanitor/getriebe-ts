@@ -13,7 +13,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.json"
+    "build": "tsc --project tsconfig.json",
+    "test": "pnpm -r --filter @getriebe/process-values... build && pnpm -w exec vitest run packages/process-values"
   },
   "dependencies": {
     "big.js": "7.0.1"

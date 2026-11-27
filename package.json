@@ -11,7 +11,11 @@
     "check": "biome check --error-on-warnings . && pnpm typecheck && vitest run",
     "format": "biome format --write .",
     "lint": "biome lint --error-on-warnings .",
+    "start": "node apps/server/dist/cli.js",
     "test": "pnpm build && vitest run",
+    "test:contract": "pnpm -r --filter @getriebe/server... build && vitest run apps/server-test",
+    "test:postgres": "pnpm build && vitest run --config vitest.postgres.config.ts",
+    "test:watch": "pnpm build && vitest watch",
     "typecheck": "pnpm build && tsc --noEmit"
   },
   "devDependencies": {

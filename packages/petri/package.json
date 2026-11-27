@@ -14,8 +14,9 @@
   ],
   "scripts": {
     "build": "tsc --project tsconfig.json",
+    "test": "pnpm -r --filter @getriebe/petri... build && pnpm -w exec vitest run packages/petri",
     "verify:firing": "pnpm build && node verification/check-firing.ts",
-    "verify:veil": "pnpm build && node verification/check-veil.ts",
-    "verify:lemma": "node verification/check-lemma.ts"
+    "verify:lemma": "node verification/check-lemma.ts",
+    "verify:veil": "pnpm build && node verification/check-veil.ts"
   }
 }
