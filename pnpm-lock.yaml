@@ -237,6 +237,12 @@ importers:
         specifier: 7.0.0
         version: 7.0.0
 
+  packages/workflow:
+    dependencies:
+      '@getriebe/petri':
+        specifier: workspace:*
+        version: link:../petri
+
 packages:
 
   '@biomejs/biome@2.6.9':
