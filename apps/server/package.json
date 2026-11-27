@@ -21,6 +21,8 @@
     "fastify": "5.12.8",
     "@fastify/csrf-protection": "8.0.2",
     "@getriebe/bpmn": "workspace:*",
-    "@getriebe/model-check": "workspace:*"
+    "@getriebe/model-check": "workspace:*",
+    "@getriebe/process-values": "workspace:*",
+    "@getriebe/workflow": "workspace:*"
   }
 }

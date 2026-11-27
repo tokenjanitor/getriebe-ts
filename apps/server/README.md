@@ -142,3 +142,27 @@ Long and decimal start data use strings, with the field type identified by
 `x-getriebe-type`. Process fields in this import profile can be left unset at
 start. Task input availability is a separate execution rule. JSON Schema
 alone does not enforce the numeric ranges and exact decimal constraints.
+
+## Process instances
+
+A caller with process start permission sends
+`POST /api/v1/models/{modelId}/instances` with a session and CSRF token.
+The optional `versionId` pins the start to that version's schema, even when
+a newer version exists. Without it the server selects the latest startable
+version. An archived version cannot start a new instance. Existing instances
+retain their original version, including after an ordered restart.
+
+Supply starting fields in `data`. Booleans use JSON booleans. Decimal and
+long values use exact strings. An omitted `data` object means empty start
+data and explicit null is rejected. A 201 response includes the instance's URI
+in `Location`. A process route that encounters an execution issue remains
+active and exposes the issue in the instance detail.
+
+Use `GET /api/v1/instances` to list visible instances and
+`GET /api/v1/instances/{instanceId}` to read the instance and its data.
+The list supports `modelId` and `status` filters plus `limit` and `cursor`.
+
+For the optional PostgreSQL start-versus-archive test, set
+`GETRIEBE_TEST_PROCESS_START_POSTGRES_URL` to the URL of a disposable
+PostgreSQL database when running `pnpm check`. The test creates and archives
+a uniquely named model and can leave a committed test instance.

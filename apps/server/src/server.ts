@@ -24,6 +24,7 @@ import {
   sessionDurationMs,
 } from "./http/auth.ts";
 import { registerBrowserSession } from "./http/browser-session.ts";
+import { registerInstanceRoutes } from "./http/instances.ts";
 import {
   configureModelRegistry,
   type ModelRegistryConfiguration,
@@ -31,6 +32,7 @@ import {
   registerModelRoutes,
 } from "./http/models.ts";
 import { registerProblems } from "./http/problems.ts";
+import { authorizedProcessVersionIds } from "./instances/access.ts";
 
 export type StorageOptions =
   | { readonly kind: "sqlite"; readonly path?: string }
@@ -131,10 +133,21 @@ export async function createServer(
 
     registerAuthRoutes(app, persistence);
     registerAdminRoutes(app, persistence);
-    const modelRegistry = configureModelRegistry(options.modelRegistry);
+    const modelRegistry = configureModelRegistry({
+      ...options.modelRegistry,
+      authorizedVersionIds: async (tx, actor) => {
+        const instanceVersions = await authorizedProcessVersionIds(tx, actor);
+        const additionalVersions =
+          await options.modelRegistry?.authorizedVersionIds?.(tx, actor);
+        return additionalVersions === undefined
+          ? instanceVersions
+          : new Set([...instanceVersions, ...additionalVersions]);
+      },
+    });
     await app.register(async (scope) =>
       registerModelRoutes(scope, persistence, modelRegistry),
     );
+    registerInstanceRoutes(app, persistence, modelRegistry);
     app.get("/api/v1/health/ready", async (_request, reply) => {
       let ready: boolean;
       try {

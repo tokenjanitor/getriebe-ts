@@ -55,3 +55,22 @@ export async function injectCsrf(
   assert.ok(csrfToken);
   return { cookie: currentCookie, csrfToken };
 }
+
+export async function loginSession(
+  app: FastifyInstance,
+  username: string,
+  password = username,
+): Promise<ClientSession> {
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/login",
+    headers: sessionHeaders(await injectCsrf(app)),
+    payload: { username, password },
+  });
+  assert.equal(response.statusCode, 200, response.payload);
+  const cookie = response.cookies.find(
+    ({ name }) => name === "getriebe_session",
+  );
+  assert.ok(cookie);
+  return injectCsrf(app, `${cookie.name}=${cookie.value}`);
+}

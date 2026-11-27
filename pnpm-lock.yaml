@@ -224,6 +224,12 @@ importers:
       '@getriebe/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
+      '@getriebe/process-values':
+        specifier: workspace:*
+        version: link:../../packages/process-values
+      '@getriebe/workflow':
+        specifier: workspace:*
+        version: link:../../packages/workflow
       fastify:
         specifier: 5.12.8
         version: 5.12.8
