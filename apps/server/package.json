@@ -10,6 +10,14 @@
     }
   },
   "scripts": {
-    "build": "tsc --project tsconfig.json"
+    "build": "tsc --project tsconfig.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@fastify/rate-limit": "11.3.0",
+    "@fastify/session": "11.2.1",
+    "@getriebe/persistence": "workspace:*",
+    "fastify": "5.12.8"
   }
 }
