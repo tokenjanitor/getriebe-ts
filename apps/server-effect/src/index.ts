@@ -9,6 +9,7 @@ export {
   type LoginIdentity,
   type LoginIdentityProvider,
 } from "./auth/identity.ts";
+export { getriebeApi, getriebeOpenApi } from "./http/api.ts";
 export type { ModelRegistryOptions } from "./http/models.ts";
 export {
   CommitUnknown,

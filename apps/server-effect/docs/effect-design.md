@@ -22,9 +22,10 @@ source and declarations.
   track up to four jobs, coalesce wake signals and control shutdown timing.
 - [HttpApiBuilder](https://effect.website/docs/v4/api/effect/http-api/HttpApiBuilder)
   and [HttpApiMiddleware](https://effect.website/docs/v4/api/effect/http-api/HttpApiMiddleware)
-  declare readiness and browser-session contracts. The session API is
-  exercised through the generated [HttpApiClient](https://effect.website/docs/v4/api/effect/http-api/HttpApiClient)
-  and can generate an OpenAPI document.
+  declare all HTTP operations. Tests use the generated
+  [HttpApiClient](https://effect.website/docs/v4/api/effect/http-api/HttpApiClient)
+  for session and role management and verify that OpenAPI covers the
+  entire route surface.
 - [SqliteClient](https://effect.website/docs/v4/api/sql-sqlite-node/SqliteClient)
   and [PgPool](https://effect.website/docs/v4/api/sql-pg/PgPool) provide
   scoped SQLite and PostgreSQL connections. The PostgreSQL adapter classifies
@@ -33,17 +34,22 @@ source and declarations.
 
 ## HTTP and application operations
 
-Readiness and the four browser-session operations are declared with
-`HttpApi`. The login endpoint uses `handleRaw` because the automatic parser
-sends a plain 415 or a bare 413 in Effect 4.1.6. The handler reads a bounded
-UTF-8 body and decodes it with [Schema](https://effect.website/docs/v4/api/effect/Schema),
-so all input failures use the shared Problem Details representation.
+The [API definition](../src/http/api.ts) combines readiness, browser sessions,
+administration, models, instances, service tasks, and the worklist into one
+`HttpApi`. Handlers return values that the declared schemas encode to HTTP
+success responses, including 201 responses with `Location`, empty 204
+responses and BPMN XML with its security headers. The same declarations
+drive the generated client and OpenAPI document.
 
-Model preflight and deployment, model queries and lifecycle changes, instance
-start and access, worklist actions, account and role management, and service task
-queries and retry run on [HttpRouter](https://effect.website/docs/v4/api/effect/http/HttpRouter).
-Handlers return [HttpServerResponse](https://effect.website/docs/v4/api/effect/http/HttpServerResponse).
-Expected storage and domain failures map to Problem Details at the transport.
+The automatic body parser in Effect 4.1.6 sends its own 413 and 415 responses.
+Mutations use `handleRaw` with bounded UTF-8 input and
+[Schema](https://effect.website/docs/v4/api/effect/Schema) to preserve the
+established Problem Details responses. For query parameters, the transport
+preserves repeated values until the operation can authorize the user and
+return the existing filter or pagination error. Some responses, including
+validation reports for rejected deployments and details of committed task
+conflicts, carry extra fields that are declared in their endpoint schemas.
+
 The browser middleware uses [Cookies](https://effect.website/docs/v4/api/effect/http/Cookies)
 for session cookie transport and the scoped in-memory
 [RateLimiter](https://effect.website/docs/v4/api/effect/persistence/RateLimiter)

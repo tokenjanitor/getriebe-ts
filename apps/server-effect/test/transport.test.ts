@@ -2,11 +2,36 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { type ClientRequest, createServer, request } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Effect, Exit, Scope } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { Effect, Exit, Layer, Schema, Scope } from "effect";
+import { HttpRouter } from "effect/http";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import { test } from "vitest";
 import { csrf, sessionHeaders } from "../../server-test/support/http-client.ts";
-import { makeRoutes } from "../src/http/transport.ts";
+import {
+  BrowserGuard,
+  browserGuard,
+  browserHandler,
+} from "../src/http/api-support.ts";
+import { makeBrowserTransport } from "../src/http/transport.ts";
+
+const api = HttpApi.make("upload-test").add(
+  HttpApiGroup.make("test")
+    .add(
+      HttpApiEndpoint.get("csrf", "/api/v1/session/csrf", {
+        success: Schema.Struct({ csrfToken: Schema.String }),
+      }),
+      HttpApiEndpoint.post("upload", "/api/v1/test", {
+        success: HttpApiSchema.NoContent,
+      }),
+    )
+    .middleware(BrowserGuard),
+);
 
 test("listener shutdown interrupts an unfinished upload before its handler starts", async (t) => {
   let handled = false;
@@ -20,24 +45,38 @@ test("listener shutdown interrupts an unfinished upload before its handler start
     await close();
   });
   const scoped = Effect.gen(function* () {
-    const routes = yield* makeRoutes(false, Effect.void);
-    routes.get("/api/v1/session/csrf", ({ session }) =>
-      Effect.sync(() => {
-        session.signIn({
-          userId: "test",
-          sessionVersion: "test",
-          expiresAt: Date.now() + 10_000,
-        });
-        return HttpServerResponse.jsonUnsafe({ csrfToken: session.csrf() });
-      }),
+    const browser = yield* makeBrowserTransport(false, Effect.void);
+    const handlers = HttpApiBuilder.group(api, "test", (group) =>
+      group
+        .handle(
+          "csrf",
+          browserHandler(({ session }) =>
+            Effect.sync(() => {
+              session.signIn({
+                userId: "test",
+                sessionVersion: "test",
+                expiresAt: Date.now() + 10_000,
+              });
+              return { csrfToken: session.csrf() };
+            }),
+          ),
+        )
+        .handleRaw(
+          "upload",
+          browserHandler(() =>
+            Effect.sync(() => {
+              handled = true;
+            }),
+          ),
+        ),
     );
-    routes.post("/api/v1/test", () =>
-      Effect.sync(() => {
-        handled = true;
-        return HttpServerResponse.empty();
-      }),
+    const app = yield* HttpRouter.toHttpEffect(
+      HttpApiBuilder.layer(api).pipe(
+        Layer.provide(handlers),
+        Layer.provide(browserGuard(browser)),
+        Layer.provide(NodeHttpServer.layerHttpServices),
+      ),
     );
-    const app = yield* HttpRouter.toHttpEffect(routes.layer);
     const server = yield* NodeHttpServer.make(createServer, {
       host: "127.0.0.1",
       port: 0,

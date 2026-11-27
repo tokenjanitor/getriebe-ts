@@ -1,5 +1,12 @@
 import { AssignmentError, seesWorkItem } from "@getriebe/resource";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import {
   type StorageFailure,
@@ -23,6 +30,17 @@ import {
   TaskNotFound,
   visibleTask,
 } from "../worklist/service.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  pageOf,
+  pageQuery,
+  problem,
+  problemWith,
+  queryParameter,
+} from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import {
@@ -32,10 +50,88 @@ import {
   problemDetails,
   unauthorized,
 } from "./problems.ts";
-import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
+import {
+  TaskAttemptBody,
+  TaskDetailBody,
+  TaskEventBody,
+  TaskSummaryBody,
+} from "./task-schemas.ts";
+import { jsonResponse, type RequestContext } from "./transport.ts";
 
 type TaskPath = { taskId: string };
 type WorklistQuery = PageQuery & { roleKey?: string; instanceId?: string };
+
+const taskPath = "/api/v1/tasks/:taskId";
+const taskParams = { taskId: Schema.String };
+const taskAttemptParams = { ...taskParams, attemptId: Schema.String };
+const taskAttemptCreated = HttpApiSchema.WithHeaders(
+  jsonSuccess(TaskAttemptBody, 201),
+  { location: Schema.String },
+);
+
+export const worklistGroup = HttpApiGroup.make("worklist")
+  .add(
+    HttpApiEndpoint.get("list", "/api/v1/worklist", {
+      query: {
+        ...pageQuery,
+        roleKey: queryParameter,
+        instanceId: queryParameter,
+      },
+      success: jsonSuccess(pageOf(TaskSummaryBody)),
+      error: [problem(401), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.get("get", taskPath, {
+      params: taskParams,
+      success: jsonSuccess(TaskDetailBody),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.get("history", `${taskPath}/history`, {
+      params: taskParams,
+      query: pageQuery,
+      success: jsonSuccess(pageOf(TaskEventBody)),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.post("claim", `${taskPath}/claim`, {
+      params: taskParams,
+      success: jsonSuccess(TaskDetailBody),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.post("release", `${taskPath}/release`, {
+      params: taskParams,
+      success: jsonSuccess(TaskDetailBody),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.post("complete", `${taskPath}/complete`, {
+      params: taskParams,
+      payload: TaskCompletionBody,
+      success: jsonSuccess(TaskDetailBody),
+      // Match the data-conflict variant before the plain 409 schema.
+      error: [
+        problem(401),
+        problem(404),
+        problemWith(409, {
+          taskId: Schema.String,
+          attemptId: Schema.String,
+        }),
+        problem(409),
+        problem(422),
+        problem(503),
+      ],
+    }),
+    HttpApiEndpoint.post("startAttempt", `${taskPath}/attempts`, {
+      params: taskParams,
+      success: taskAttemptCreated,
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.get("getAttempt", `${taskPath}/attempts/:attemptId`, {
+      params: taskAttemptParams,
+      success: jsonSuccess(TaskAttemptBody),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const api = HttpApi.make(apiIdentifier).add(worklistGroup);
 
 type WorklistFailure =
   | HttpProblem
@@ -103,10 +199,7 @@ function completionProblem(
   }
 }
 
-export function registerWorklistRoutes(
-  app: Routes,
-  transactions: TransactionService,
-): void {
+export function worklistHandlers(transactions: TransactionService) {
   const withActor = <A, E extends WorklistFailure>(
     request: RequestContext,
     run: (tx: StorageTransaction, actor: Account) => Effect.Effect<A, E>,
@@ -133,146 +226,176 @@ export function registerWorklistRoutes(
       ),
     );
 
-  app.get<{ Querystring: WorklistQuery }>("/api/v1/worklist", (request) =>
-    withActor(request, (tx, actor) =>
-      Effect.gen(function* () {
-        const { roleKey, instanceId } = request.query;
-        if (
-          (roleKey !== undefined && typeof roleKey !== "string") ||
-          (instanceId !== undefined && typeof instanceId !== "string")
-        ) {
-          return yield* Effect.fail(
-            new HttpProblem(400, "invalid-filter", "Invalid worklist filter"),
-          );
-        }
-        const resourceActor = taskActor(actor);
-        const tasks = (yield* listTasks(tx)).filter(
-          (task) =>
-            seesWorkItem(task, resourceActor) &&
-            (roleKey === undefined || task.role?.key === roleKey) &&
-            (instanceId === undefined || task.instanceId === instanceId),
-        );
-        return yield* httpEffect(() =>
-          paginate(
-            JSON.stringify(["worklist", roleKey, instanceId]),
-            tasks.map((task) => taskSummary(task, actor)),
-            ({ createdAt, id }) => `${createdAt}/${id}`,
-            request.query,
-          ),
-        );
-      }),
-    ).pipe(Effect.flatMap(jsonResponse)),
-  );
+  const changeAssignment = (action: "claim" | "release") =>
+    browserHandler((request: RequestContext<{ Params: TaskPath }>) =>
+      withTask(request, (tx, task, actor) =>
+        changeTaskAssignment(tx, task, actor, action).pipe(
+          Effect.map((updated) => taskDetail(updated, actor)),
+        ),
+      ),
+    );
 
-  app.get<{ Params: TaskPath }>("/api/v1/tasks/:taskId", (request) =>
-    withTask(request, (_tx, task, actor) =>
-      Effect.sync(() => taskDetail(task, actor)),
-    ).pipe(Effect.flatMap(jsonResponse)),
-  );
-
-  app.get<{ Params: TaskPath; Querystring: PageQuery }>(
-    "/api/v1/tasks/:taskId/history",
-    (request) =>
-      withTask(request, (_tx, task) =>
-        httpEffect(() =>
-          paginate(
-            `task-history:${task.id}`,
-            task.history,
-            ({ sequence }) => String(sequence).padStart(16, "0"),
-            request.query,
+  return HttpApiBuilder.group(api, "worklist", (group) =>
+    group
+      .handle(
+        "list",
+        browserHandler(
+          (request: RequestContext<{ Querystring: WorklistQuery }>) =>
+            withActor(request, (tx, actor) =>
+              Effect.gen(function* () {
+                const { roleKey, instanceId } = request.query;
+                if (
+                  (roleKey !== undefined && typeof roleKey !== "string") ||
+                  (instanceId !== undefined && typeof instanceId !== "string")
+                ) {
+                  return yield* Effect.fail(
+                    new HttpProblem(
+                      400,
+                      "invalid-filter",
+                      "Invalid worklist filter",
+                    ),
+                  );
+                }
+                const resourceActor = taskActor(actor);
+                const tasks = (yield* listTasks(tx)).filter(
+                  (task) =>
+                    seesWorkItem(task, resourceActor) &&
+                    (roleKey === undefined || task.role?.key === roleKey) &&
+                    (instanceId === undefined ||
+                      task.instanceId === instanceId),
+                );
+                return yield* httpEffect(() =>
+                  paginate(
+                    JSON.stringify(["worklist", roleKey, instanceId]),
+                    tasks.map((task) => taskSummary(task, actor)),
+                    ({ createdAt, id }) => `${createdAt}/${id}`,
+                    request.query,
+                  ),
+                );
+              }),
+            ),
+        ),
+      )
+      .handle(
+        "get",
+        browserHandler((request: RequestContext<{ Params: TaskPath }>) =>
+          withTask(request, (_tx, task, actor) =>
+            Effect.sync(() => taskDetail(task, actor)),
           ),
         ),
-      ).pipe(Effect.flatMap(jsonResponse)),
-  );
-
-  for (const action of ["claim", "release"] as const) {
-    app.post<{ Params: TaskPath }>(
-      `/api/v1/tasks/:taskId/${action}`,
-      (request) =>
-        withTask(request, (tx, task, actor) =>
-          changeTaskAssignment(tx, task, actor, action).pipe(
-            Effect.map((updated) => taskDetail(updated, actor)),
-          ),
-        ).pipe(Effect.flatMap(jsonResponse)),
-    );
-  }
-
-  app.post<{ Params: TaskPath; Body: typeof TaskCompletionBody.Type }>(
-    "/api/v1/tasks/:taskId/complete",
-    { schema: TaskCompletionBody },
-    (request) =>
-      Effect.gen(function* () {
-        const detail = yield* completeTask(
-          request.params.taskId,
-          request.session.actor,
-          request.body,
-        ).pipe(
-          Effect.provideService(Transactions, transactions),
-          Effect.mapError(completionProblem),
-        );
-        if (detail.status === "invalid-task-recipient") {
-          return yield* jsonResponse(
-            problemDetails(
-              422,
-              "invalid-task-recipient",
-              "A task recipient could not be resolved",
+      )
+      .handle(
+        "history",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: TaskPath;
+              Querystring: PageQuery;
+            }>,
+          ) =>
+            withTask(request, (_tx, task) =>
+              httpEffect(() =>
+                paginate(
+                  `task-history:${task.id}`,
+                  task.history,
+                  ({ sequence }) => String(sequence).padStart(16, "0"),
+                  request.query,
+                ),
+              ),
             ),
-            { status: 422, contentType: "application/problem+json" },
-          );
-        }
-        if (detail.status === "data-conflict") {
-          return yield* jsonResponse(
-            {
-              ...problemDetails(
-                409,
-                "data-conflict",
-                "Process data changed after this attempt started",
+        ),
+      )
+      .handleRaw("claim", changeAssignment("claim"))
+      .handleRaw("release", changeAssignment("release"))
+      .handleRaw(
+        "complete",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: TaskPath;
+              Body: typeof TaskCompletionBody.Type;
+            }>,
+          ) =>
+            Effect.gen(function* () {
+              const detail = yield* completeTask(
+                request.params.taskId,
+                request.session.actor,
+                request.body,
+              ).pipe(
+                Effect.provideService(Transactions, transactions),
+                Effect.mapError(completionProblem),
+              );
+              if (detail.status === "invalid-task-recipient") {
+                return yield* jsonResponse(
+                  problemDetails(
+                    422,
+                    "invalid-task-recipient",
+                    "A task recipient could not be resolved",
+                  ),
+                  { status: 422, contentType: "application/problem+json" },
+                );
+              }
+              if (detail.status === "data-conflict") {
+                return yield* jsonResponse(
+                  {
+                    ...problemDetails(
+                      409,
+                      "data-conflict",
+                      "Process data changed after this attempt started",
+                    ),
+                    taskId: request.params.taskId,
+                    attemptId: request.body.attemptId,
+                  },
+                  { status: 409, contentType: "application/problem+json" },
+                );
+              }
+              return taskDetail(detail.task, detail.actor);
+            }),
+          { schema: TaskCompletionBody },
+        ),
+      )
+      .handleRaw(
+        "startAttempt",
+        browserHandler((request: RequestContext<{ Params: TaskPath }>) =>
+          withTask(request, (tx, task, actor) =>
+            startTaskAttempt(tx, task, actor).pipe(
+              Effect.map((attempt) =>
+                HttpApiSchema.withHeaders({
+                  body: attemptView(task, attempt),
+                  headers: {
+                    location: `/api/v1/tasks/${task.id}/attempts/${attempt.id}`,
+                  },
+                }),
               ),
-              taskId: request.params.taskId,
-              attemptId: request.body.attemptId,
-            },
-            { status: 409, contentType: "application/problem+json" },
-          );
-        }
-        return yield* jsonResponse(taskDetail(detail.task, detail.actor));
-      }),
-  );
-
-  app.post<{ Params: TaskPath }>("/api/v1/tasks/:taskId/attempts", (request) =>
-    withTask(request, (tx, task, actor) =>
-      startTaskAttempt(tx, task, actor).pipe(
-        Effect.map((attempt) => ({ task, attempt })),
+            ),
+          ),
+        ),
+      )
+      .handle(
+        "getAttempt",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: TaskPath & { attemptId: string };
+            }>,
+          ) =>
+            withTask(request, (_tx, task) =>
+              Effect.gen(function* () {
+                const attempt = task.attempts.find(
+                  ({ id }) => id === request.params.attemptId,
+                );
+                if (attempt === undefined)
+                  return yield* Effect.fail(
+                    new HttpProblem(
+                      404,
+                      "attempt-not-found",
+                      "Task attempt not found",
+                    ),
+                  );
+                return attemptView(task, attempt);
+              }),
+            ),
+        ),
       ),
-    ).pipe(
-      Effect.flatMap(({ task, attempt }) =>
-        jsonResponse(attemptView(task, attempt), {
-          status: 201,
-          headers: {
-            location: `/api/v1/tasks/${task.id}/attempts/${attempt.id}`,
-          },
-        }),
-      ),
-    ),
-  );
-
-  app.get<{ Params: TaskPath & { attemptId: string } }>(
-    "/api/v1/tasks/:taskId/attempts/:attemptId",
-    (request) =>
-      withTask(request, (_tx, task) =>
-        Effect.gen(function* () {
-          const attempt = task.attempts.find(
-            ({ id }) => id === request.params.attemptId,
-          );
-          if (attempt === undefined)
-            return yield* Effect.fail(
-              new HttpProblem(
-                404,
-                "attempt-not-found",
-                "Task attempt not found",
-              ),
-            );
-          return attemptView(task, attempt);
-        }),
-      ).pipe(Effect.flatMap(jsonResponse)),
   );
 }

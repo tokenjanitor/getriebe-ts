@@ -4,26 +4,29 @@ import { NodeFileSystem, NodeHttpServer } from "@effect/platform-node";
 import { PersistenceError } from "@getriebe/persistence";
 import { Context, Effect, FileSystem, Layer, Scope } from "effect";
 import { HttpRouter, HttpServerError } from "effect/http";
+import { HttpApiBuilder } from "effect/http-api";
 import {
   type BootstrapOptions,
   bootstrapAccounts,
   StartupConfigurationError,
 } from "./auth/bootstrap.ts";
 import { bootstrapDemoModels, demoServiceHandlers } from "./demo.ts";
-import { registerAdminRoutes } from "./http/admin.ts";
-import { registerAdminProblemRoutes } from "./http/admin-problems.ts";
-import { authRoutes, type LoginIdentityProvider } from "./http/auth.ts";
-import { healthRoutes } from "./http/health.ts";
-import { registerInstanceRoutes } from "./http/instances.ts";
+import { adminHandlers } from "./http/admin.ts";
+import { adminProblemHandlers } from "./http/admin-problems.ts";
+import { getriebeApi } from "./http/api.ts";
+import { browserGuard } from "./http/api-support.ts";
+import { authHandlers, type LoginIdentityProvider } from "./http/auth.ts";
+import { healthHandlers } from "./http/health.ts";
+import { instanceHandlers } from "./http/instances.ts";
 import {
   configureModelRegistry,
   type ModelRegistryOptions,
-  registerModelRoutes,
+  modelHandlers,
 } from "./http/models.ts";
 import { HttpProblem, toProblem } from "./http/problems.ts";
-import { registerServiceTaskRoutes } from "./http/service-tasks.ts";
-import { makeRoutes, problemResponse } from "./http/transport.ts";
-import { registerWorklistRoutes } from "./http/worklist.ts";
+import { serviceTaskHandlers } from "./http/service-tasks.ts";
+import { makeBrowserTransport, problemResponse } from "./http/transport.ts";
+import { worklistHandlers } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
 import { openPostgres } from "./persistence/postgres.ts";
 import { openSqlite } from "./persistence/sqlite.ts";
@@ -117,9 +120,10 @@ export const makeServer = Effect.fn("Server.make")(function* (
 
   yield* bootstrapAccounts(transactions, options.bootstrap ?? {});
   const runner = yield* makeServiceRunner({ transactions, handlers });
-  const app = yield* makeRoutes(options.secureCookies ?? false, runner.wake);
-  registerAdminRoutes(app, transactions);
-  registerAdminProblemRoutes(app, transactions);
+  const browser = yield* makeBrowserTransport(
+    options.secureCookies ?? false,
+    runner.wake,
+  );
   const modelRegistry = configureModelRegistry(
     { ...options.modelRegistry, serviceHandlerContracts: handlers },
     authorizedProcessVersionIds,
@@ -128,15 +132,20 @@ export const makeServer = Effect.fn("Server.make")(function* (
     yield* bootstrapDemoModels(transactions, modelRegistry).pipe(
       Effect.provide(NodeFileSystem.layer),
     );
-  registerModelRoutes(app, transactions, modelRegistry);
-  registerInstanceRoutes(app, transactions, modelRegistry);
-  registerServiceTaskRoutes(app, transactions);
-  registerWorklistRoutes(app, transactions);
-  const routes = Layer.mergeAll(
-    app.layer,
-    healthRoutes(transactions),
-    authRoutes(transactions, app.browser, options.loginIdentityProvider),
-  ).pipe(Layer.provide(NodeHttpServer.layerHttpServices));
+  const handlersLayer = Layer.mergeAll(
+    healthHandlers(transactions),
+    authHandlers(transactions, browser, options.loginIdentityProvider),
+    adminHandlers(transactions),
+    adminProblemHandlers(transactions),
+    modelHandlers(transactions, modelRegistry),
+    instanceHandlers(transactions, modelRegistry),
+    serviceTaskHandlers(transactions),
+    worklistHandlers(transactions),
+  ).pipe(Layer.provide(browserGuard(browser)));
+  const routes = HttpApiBuilder.layer(getriebeApi).pipe(
+    Layer.provide(handlersLayer),
+    Layer.provide(NodeHttpServer.layerHttpServices),
+  );
   let started = false;
   const listen = Effect.fn("Server.listen")(function* (address: {
     readonly host: string;

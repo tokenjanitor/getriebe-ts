@@ -1,4 +1,11 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import type {
   StorageFailure,
@@ -16,13 +23,49 @@ import {
   ServiceExecutionNotFound,
   ServiceRetryForbidden,
 } from "../services/task-operations.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  problem,
+} from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
 import { HttpProblem, httpFailure } from "./problems.ts";
-import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
+import { ServiceAttemptBody, ServiceExecutionBody } from "./task-schemas.ts";
+import type { RequestContext } from "./transport.ts";
 
 interface ExecutionParams {
   readonly executionId: string;
 }
+
+const path = "/api/v1/service-tasks/:executionId";
+const executionParams = { executionId: Schema.String };
+const attemptParams = { ...executionParams, attemptId: Schema.String };
+
+export const serviceTaskGroup = HttpApiGroup.make("serviceTasks")
+  .add(
+    HttpApiEndpoint.get("get", path, {
+      params: executionParams,
+      success: jsonSuccess(ServiceExecutionBody),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.get("getAttempt", `${path}/attempts/:attemptId`, {
+      params: attemptParams,
+      success: jsonSuccess(ServiceAttemptBody),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+    HttpApiEndpoint.post("retry", `${path}/attempts`, {
+      params: executionParams,
+      success: HttpApiSchema.WithHeaders(jsonSuccess(ServiceAttemptBody, 201), {
+        location: Schema.String,
+      }),
+      error: [problem(401), problem(404), problem(409), problem(503)],
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const api = HttpApi.make(apiIdentifier).add(serviceTaskGroup);
 
 type ServiceFailure =
   | HttpProblem
@@ -60,10 +103,7 @@ function serviceProblem(error: ServiceFailure): HttpProblem {
   return httpFailure(error);
 }
 
-export function registerServiceTaskRoutes(
-  app: Routes,
-  transactions: TransactionService,
-): void {
+export function serviceTaskHandlers(transactions: TransactionService) {
   const withActor = <A, E extends ServiceFailure>(
     request: RequestContext,
     run: (tx: StorageTransaction, actor: Account) => Effect.Effect<A, E>,
@@ -76,68 +116,80 @@ export function registerServiceTaskRoutes(
       )
       .pipe(Effect.mapError(serviceProblem));
 
-  const path = "/api/v1/service-tasks/:executionId";
-  app.get<{ Params: ExecutionParams }>(path, (request) =>
-    withActor(request, (tx, actor) =>
-      readableExecution(tx, request.params.executionId, actor).pipe(
-        Effect.map(({ execution }) => serviceExecutionView(execution)),
-      ),
-    ).pipe(Effect.flatMap(jsonResponse)),
-  );
-
-  app.get<{ Params: ExecutionParams & { readonly attemptId: string } }>(
-    `${path}/attempts/:attemptId`,
-    (request) =>
-      withActor(request, (tx, actor) =>
-        Effect.gen(function* () {
-          const { execution } = yield* readableExecution(
-            tx,
-            request.params.executionId,
-            actor,
-          );
-          const attempt = execution.attempts.find(
-            ({ id }) => id === request.params.attemptId,
-          );
-          if (!attempt)
-            return yield* Effect.fail(
-              new HttpProblem(
-                404,
-                "service-attempt-not-found",
-                "Service attempt not found",
-              ),
-            );
-          return serviceAttemptView(
-            attempt,
-            actor.permissions.includes("admin"),
-          );
-        }),
-      ).pipe(Effect.flatMap(jsonResponse)),
-  );
-
-  app.post<{ Params: ExecutionParams }>(`${path}/attempts`, (request) =>
-    Effect.gen(function* () {
-      if (request.body !== undefined)
-        return yield* Effect.fail(
-          new HttpProblem(
-            400,
-            "unexpected-body",
-            "This operation takes no request body",
+  return HttpApiBuilder.group(api, "serviceTasks", (group) =>
+    group
+      .handle(
+        "get",
+        browserHandler((request: RequestContext<{ Params: ExecutionParams }>) =>
+          withActor(request, (tx, actor) =>
+            readableExecution(tx, request.params.executionId, actor).pipe(
+              Effect.map(({ execution }) => serviceExecutionView(execution)),
+            ),
           ),
-        );
-      const attempt = yield* withActor(request, (tx, actor) =>
-        retryServiceExecution(tx, request.params.executionId, actor),
-      );
-      return yield* jsonResponse(serviceAttemptView(attempt), {
-        status: 201,
-        headers: {
-          location: [
-            "/api/v1/service-tasks",
-            attempt.executionId,
-            "attempts",
-            attempt.id,
-          ].join("/"),
-        },
-      });
-    }),
+        ),
+      )
+      .handle(
+        "getAttempt",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: ExecutionParams & { readonly attemptId: string };
+            }>,
+          ) =>
+            withActor(request, (tx, actor) =>
+              Effect.gen(function* () {
+                const { execution } = yield* readableExecution(
+                  tx,
+                  request.params.executionId,
+                  actor,
+                );
+                const attempt = execution.attempts.find(
+                  ({ id }) => id === request.params.attemptId,
+                );
+                if (!attempt)
+                  return yield* Effect.fail(
+                    new HttpProblem(
+                      404,
+                      "service-attempt-not-found",
+                      "Service attempt not found",
+                    ),
+                  );
+                return serviceAttemptView(
+                  attempt,
+                  actor.permissions.includes("admin"),
+                );
+              }),
+            ),
+        ),
+      )
+      .handleRaw(
+        "retry",
+        browserHandler((request: RequestContext<{ Params: ExecutionParams }>) =>
+          Effect.gen(function* () {
+            if (request.body !== undefined)
+              return yield* Effect.fail(
+                new HttpProblem(
+                  400,
+                  "unexpected-body",
+                  "This operation takes no request body",
+                ),
+              );
+            const attempt = yield* withActor(request, (tx, actor) =>
+              retryServiceExecution(tx, request.params.executionId, actor),
+            );
+            return HttpApiSchema.withHeaders({
+              body: serviceAttemptView(attempt),
+              headers: {
+                location: [
+                  "/api/v1/service-tasks",
+                  attempt.executionId,
+                  "attempts",
+                  attempt.id,
+                ].join("/"),
+              },
+            });
+          }),
+        ),
+      ),
   );
 }

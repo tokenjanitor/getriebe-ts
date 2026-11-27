@@ -1,5 +1,11 @@
 import { Effect, Schema } from "effect";
-import { HttpServerResponse } from "effect/http";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import {
   type AdministrationRejected,
@@ -15,6 +21,15 @@ import type {
   StorageFailure,
   TransactionService,
 } from "../persistence/transactions.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  pageOf,
+  pageQuery,
+  problem,
+} from "./api-support.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import {
   HttpProblem,
@@ -23,7 +38,7 @@ import {
   toProblem,
   unauthorized,
 } from "./problems.ts";
-import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
+import type { RequestContext } from "./transport.ts";
 
 type UserPath = { userId: string };
 type RolePath = { roleKey: string };
@@ -49,6 +64,134 @@ const userFields = {
   administrator: Schema.optionalKey(Schema.Boolean),
   permissions: Schema.optionalKey(permissions),
 };
+
+const createUserBody = Schema.Struct({
+  ...userFields,
+  username: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxUsernameLength),
+  ),
+  password,
+  roles: Schema.optionalKey(roles),
+});
+const updateUserBody = Schema.Struct({
+  ...userFields,
+  active: Schema.optionalKey(Schema.Boolean),
+}).check(Schema.isMinProperties(1));
+const replaceRolesBody = Schema.Struct({ roles });
+const changePasswordBody = Schema.Struct({
+  currentPassword: password,
+  newPassword: password,
+});
+const resetPasswordBody = Schema.Struct({ newPassword: password });
+const createRoleBody = Schema.Struct({ key, name });
+const renameRoleBody = Schema.Struct({ name });
+
+const user = Schema.Struct({
+  id: Schema.String,
+  username: Schema.String,
+  displayName: Schema.String,
+  active: Schema.Boolean,
+  roles: Schema.Array(Schema.String),
+  permissions: Schema.Array(
+    Schema.Literals(["admin", "model_manage", "process_start"]),
+  ),
+  administrator: Schema.Boolean,
+});
+const role = Schema.Struct({ key: Schema.String, name: Schema.String });
+const users = jsonSuccess(pageOf(user));
+const roleList = jsonSuccess(pageOf(role));
+const userResponse = jsonSuccess(user);
+const roleResponse = jsonSuccess(role);
+const createdUser = HttpApiSchema.WithHeaders(jsonSuccess(user, 201), {
+  location: Schema.String,
+});
+const createdRole = HttpApiSchema.WithHeaders(jsonSuccess(role, 201), {
+  location: Schema.String,
+});
+const userPath = { userId: Schema.String };
+const rolePath = { roleKey: Schema.String };
+
+const prefix = "/api/v1";
+const authenticatedErrors = [problem(401), problem(409), problem(503)] as const;
+const errorsWithNotFound = [...authenticatedErrors, problem(404)] as const;
+
+export const adminGroup = HttpApiGroup.make("administration")
+  .add(
+    HttpApiEndpoint.get("listUsers", "/users", {
+      error: authenticatedErrors,
+      query: pageQuery,
+      success: users,
+    }),
+    HttpApiEndpoint.post("createUser", "/users", {
+      error: errorsWithNotFound,
+      payload: createUserBody,
+      success: createdUser,
+    }),
+    HttpApiEndpoint.get("getUser", "/users/:userId", {
+      error: errorsWithNotFound,
+      params: userPath,
+      success: userResponse,
+    }),
+    HttpApiEndpoint.patch("updateUser", "/users/:userId", {
+      error: errorsWithNotFound,
+      params: userPath,
+      payload: updateUserBody,
+      success: userResponse,
+    }),
+    HttpApiEndpoint.delete("deleteUser", "/users/:userId", {
+      error: errorsWithNotFound,
+      params: userPath,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.put("replaceRoles", "/users/:userId/roles", {
+      error: errorsWithNotFound,
+      params: userPath,
+      payload: replaceRolesBody,
+      success: userResponse,
+    }),
+    HttpApiEndpoint.post("changePassword", "/profile/password", {
+      error: authenticatedErrors,
+      payload: changePasswordBody,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.post("resetPassword", "/users/:userId/password", {
+      error: errorsWithNotFound,
+      params: userPath,
+      payload: resetPasswordBody,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.get("listRoles", "/roles", {
+      error: authenticatedErrors,
+      query: pageQuery,
+      success: roleList,
+    }),
+    HttpApiEndpoint.get("getRole", "/roles/:roleKey", {
+      error: errorsWithNotFound,
+      params: rolePath,
+      success: roleResponse,
+    }),
+    HttpApiEndpoint.post("createRole", "/roles", {
+      error: authenticatedErrors,
+      payload: createRoleBody,
+      success: createdRole,
+    }),
+    HttpApiEndpoint.patch("renameRole", "/roles/:roleKey", {
+      error: errorsWithNotFound,
+      params: rolePath,
+      payload: renameRoleBody,
+      success: roleResponse,
+    }),
+    HttpApiEndpoint.delete("deleteRole", "/roles/:roleKey", {
+      error: errorsWithNotFound,
+      params: rolePath,
+      success: HttpApiSchema.NoContent,
+    }),
+  )
+  .prefix(prefix)
+  .middleware(BrowserGuard);
+
+const api = HttpApi.make(apiIdentifier).add(adminGroup);
 
 const problems = {
   "administrator-required": [
@@ -122,194 +265,185 @@ function session(request: RequestContext) {
   return Effect.sync(() => request.session.actor);
 }
 
-export function registerAdminRoutes(
-  app: Routes,
-  transactions: TransactionService,
-): void {
-  const prefix = "/api/v1";
+export function adminHandlers(transactions: TransactionService) {
   const admin = makeAdministration(transactions);
-
-  app.get<{ Querystring: PageQuery }>(`${prefix}/users`, (request) =>
-    admin.listUsers(session(request)).pipe(
-      Effect.mapError(adminProblem),
-      Effect.flatMap((accounts) =>
-        httpEffect(() =>
-          paginate(
-            "users",
-            accounts.map(userView),
-            ({ id }) => id,
-            request.query,
+  return HttpApiBuilder.group(api, "administration", (group) =>
+    group
+      .handle(
+        "listUsers",
+        browserHandler((request: RequestContext<{ Querystring: PageQuery }>) =>
+          admin.listUsers(session(request)).pipe(
+            Effect.mapError(adminProblem),
+            Effect.flatMap((accounts) =>
+              httpEffect(() =>
+                paginate(
+                  "users",
+                  accounts.map(userView),
+                  ({ id }) => id,
+                  request.query,
+                ),
+              ),
+            ),
           ),
         ),
-      ),
-      Effect.flatMap(jsonResponse),
-    ),
-  );
-
-  app.post<{ Body: CreateUser }>(
-    `${prefix}/users`,
-    {
-      schema: Schema.Struct({
-        ...userFields,
-        username: Schema.String.check(
-          Schema.isMinLength(1),
-          Schema.isMaxLength(maxUsernameLength),
+      )
+      .handleRaw(
+        "createUser",
+        browserHandler(
+          (request: RequestContext<{ Body: CreateUser }>) =>
+            admin.createUser(session(request), request.body).pipe(
+              Effect.mapError(adminProblem),
+              Effect.map((account) =>
+                HttpApiSchema.withHeaders({
+                  body: userView(account),
+                  headers: { location: `${prefix}/users/${account.id}` },
+                }),
+              ),
+            ),
+          { schema: createUserBody },
         ),
-        password,
-        roles: Schema.optionalKey(roles),
-      }),
-    },
-    (request) =>
-      admin.createUser(session(request), request.body).pipe(
-        Effect.mapError(adminProblem),
-        Effect.flatMap((account) =>
-          jsonResponse(userView(account), {
-            status: 201,
-            headers: { Location: `${prefix}/users/${account.id}` },
-          }),
+      )
+      .handle(
+        "getUser",
+        browserHandler((request: RequestContext<{ Params: UserPath }>) =>
+          admin
+            .getUser(session(request), request.params.userId)
+            .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
         ),
-      ),
-  );
-
-  app.get<{ Params: UserPath }>(`${prefix}/users/:userId`, (request) =>
-    admin
-      .getUser(session(request), request.params.userId)
-      .pipe(
-        Effect.mapError(adminProblem),
-        Effect.map(userView),
-        Effect.flatMap(jsonResponse),
-      ),
-  );
-
-  app.patch<{ Params: UserPath; Body: UpdateUser }>(
-    `${prefix}/users/:userId`,
-    {
-      schema: Schema.Struct({
-        ...userFields,
-        active: Schema.optionalKey(Schema.Boolean),
-      }).check(Schema.isMinProperties(1)),
-    },
-    (request) =>
-      admin
-        .updateUser(session(request), request.params.userId, request.body)
-        .pipe(
-          Effect.mapError(adminProblem),
-          Effect.map(userView),
-          Effect.flatMap(jsonResponse),
+      )
+      .handleRaw(
+        "updateUser",
+        browserHandler(
+          (request: RequestContext<{ Params: UserPath; Body: UpdateUser }>) =>
+            admin
+              .updateUser(session(request), request.params.userId, request.body)
+              .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+          { schema: updateUserBody },
         ),
-  );
-
-  app.delete<{ Params: UserPath }>(`${prefix}/users/:userId`, (request) =>
-    admin
-      .deleteUser(session(request), request.params.userId)
-      .pipe(
-        Effect.mapError(adminProblem),
-        Effect.as(HttpServerResponse.empty({ status: 204 })),
-      ),
-  );
-
-  app.put<{ Params: UserPath; Body: { roles: readonly string[] } }>(
-    `${prefix}/users/:userId/roles`,
-    { schema: Schema.Struct({ roles }) },
-    (request) =>
-      admin
-        .replaceRoles(
-          session(request),
-          request.params.userId,
-          request.body.roles,
-        )
-        .pipe(
-          Effect.mapError(adminProblem),
-          Effect.map(userView),
-          Effect.flatMap(jsonResponse),
+      )
+      .handleRaw(
+        "deleteUser",
+        browserHandler((request: RequestContext<{ Params: UserPath }>) =>
+          admin
+            .deleteUser(session(request), request.params.userId)
+            .pipe(Effect.mapError(adminProblem)),
         ),
-  );
-
-  app.post<{ Body: { currentPassword: string; newPassword: string } }>(
-    `${prefix}/profile/password`,
-    {
-      schema: Schema.Struct({
-        currentPassword: password,
-        newPassword: password,
-      }),
-    },
-    (request) =>
-      admin
-        .changePassword(
-          session(request),
-          request.body.currentPassword,
-          request.body.newPassword,
-        )
-        .pipe(
-          Effect.mapError(adminProblem),
-          Effect.as(HttpServerResponse.empty({ status: 204 })),
+      )
+      .handleRaw(
+        "replaceRoles",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: UserPath;
+              Body: typeof replaceRolesBody.Type;
+            }>,
+          ) =>
+            admin
+              .replaceRoles(
+                session(request),
+                request.params.userId,
+                request.body.roles,
+              )
+              .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+          { schema: replaceRolesBody },
         ),
-  );
-
-  app.post<{ Params: UserPath; Body: { newPassword: string } }>(
-    `${prefix}/users/:userId/password`,
-    { schema: Schema.Struct({ newPassword: password }) },
-    (request) =>
-      admin
-        .resetPassword(
-          session(request),
-          request.params.userId,
-          request.body.newPassword,
-        )
-        .pipe(
-          Effect.mapError(adminProblem),
-          Effect.as(HttpServerResponse.empty({ status: 204 })),
+      )
+      .handleRaw(
+        "changePassword",
+        browserHandler(
+          (request: RequestContext<{ Body: typeof changePasswordBody.Type }>) =>
+            admin
+              .changePassword(
+                session(request),
+                request.body.currentPassword,
+                request.body.newPassword,
+              )
+              .pipe(Effect.mapError(adminProblem)),
+          { schema: changePasswordBody },
         ),
-  );
-
-  app.get<{ Querystring: PageQuery }>(`${prefix}/roles`, (request) =>
-    admin.listRoles(session(request)).pipe(
-      Effect.mapError(adminProblem),
-      Effect.flatMap((roles) =>
-        httpEffect(() =>
-          paginate("roles", roles, ({ key }) => key, request.query),
+      )
+      .handleRaw(
+        "resetPassword",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: UserPath;
+              Body: typeof resetPasswordBody.Type;
+            }>,
+          ) =>
+            admin
+              .resetPassword(
+                session(request),
+                request.params.userId,
+                request.body.newPassword,
+              )
+              .pipe(Effect.mapError(adminProblem)),
+          { schema: resetPasswordBody },
         ),
-      ),
-      Effect.flatMap(jsonResponse),
-    ),
-  );
-
-  app.get<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, (request) =>
-    admin
-      .getRole(session(request), request.params.roleKey)
-      .pipe(Effect.mapError(adminProblem), Effect.flatMap(jsonResponse)),
-  );
-
-  app.post<{ Body: Role }>(
-    `${prefix}/roles`,
-    { schema: Schema.Struct({ key, name }) },
-    (request) =>
-      admin.createRole(session(request), request.body).pipe(
-        Effect.mapError(adminProblem),
-        Effect.flatMap((role) =>
-          jsonResponse(role, {
-            status: 201,
-            headers: { Location: `${prefix}/roles/${role.key}` },
-          }),
+      )
+      .handle(
+        "listRoles",
+        browserHandler((request: RequestContext<{ Querystring: PageQuery }>) =>
+          admin.listRoles(session(request)).pipe(
+            Effect.mapError(adminProblem),
+            Effect.flatMap((roles) =>
+              httpEffect(() =>
+                paginate("roles", roles, ({ key }) => key, request.query),
+              ),
+            ),
+          ),
         ),
-      ),
-  );
-
-  app.patch<{ Params: RolePath; Body: { name: string } }>(
-    `${prefix}/roles/:roleKey`,
-    { schema: Schema.Struct({ name }) },
-    (request) =>
-      admin
-        .renameRole(session(request), request.params.roleKey, request.body.name)
-        .pipe(Effect.mapError(adminProblem), Effect.flatMap(jsonResponse)),
-  );
-
-  app.delete<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, (request) =>
-    admin
-      .deleteRole(session(request), request.params.roleKey)
-      .pipe(
-        Effect.mapError(adminProblem),
-        Effect.as(HttpServerResponse.empty({ status: 204 })),
+      )
+      .handle(
+        "getRole",
+        browserHandler((request: RequestContext<{ Params: RolePath }>) =>
+          admin
+            .getRole(session(request), request.params.roleKey)
+            .pipe(Effect.mapError(adminProblem)),
+        ),
+      )
+      .handleRaw(
+        "createRole",
+        browserHandler(
+          (request: RequestContext<{ Body: Role }>) =>
+            admin.createRole(session(request), request.body).pipe(
+              Effect.mapError(adminProblem),
+              Effect.map((role) =>
+                HttpApiSchema.withHeaders({
+                  body: role,
+                  headers: { location: `${prefix}/roles/${role.key}` },
+                }),
+              ),
+            ),
+          { schema: createRoleBody },
+        ),
+      )
+      .handleRaw(
+        "renameRole",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: RolePath;
+              Body: typeof renameRoleBody.Type;
+            }>,
+          ) =>
+            admin
+              .renameRole(
+                session(request),
+                request.params.roleKey,
+                request.body.name,
+              )
+              .pipe(Effect.mapError(adminProblem)),
+          { schema: renameRoleBody },
+        ),
+      )
+      .handleRaw(
+        "deleteRole",
+        browserHandler((request: RequestContext<{ Params: RolePath }>) =>
+          admin
+            .deleteRole(session(request), request.params.roleKey)
+            .pipe(Effect.mapError(adminProblem)),
+        ),
       ),
   );
 }

@@ -30,14 +30,12 @@ database for this app. If no URL is set, the CLI uses database
 
 ## Decisions
 
-- Effect `NodeHttpServer` serves the application. Readiness, CSRF, login,
-  profile, and logout are declared with `HttpApi`. The workflow and account
-  administration endpoints use Effect `HttpRouter` and return
-  `HttpServerResponse` directly. In Effect 4.1.6, automatic payload decoding
-  sends its own 413 and 415 responses. The login endpoint uses `handleRaw`
-  with bounded input and Schema decoding to keep the shared Problem Details
-  responses. The BPMN routes preserve the original XML from bounded UTF-8
-  input.
+- Effect `NodeHttpServer` serves one `HttpApi` contract for all 46
+  operations under `/api/v1`. Endpoints declare request bodies, path and
+  query parameters, success responses, and Problem Details errors. Mutations
+  that use `handleRaw` keep Getriebe's bounded UTF-8 parser and exact
+  Problem Details for invalid bodies. This also preserves the original XML
+  submitted to the BPMN routes.
 - The transport translates typed request, authorization and persistence failures
   into the shared Problem Details contract. The browser contract uses signed
   random session IDs with server-side expiry, CSRF tokens, origin checks, and rate
@@ -57,13 +55,20 @@ database for this app. If no URL is set, the CLI uses database
   PostgreSQL uses the standard TLS handshake. URLs with
   `sslnegotiation=direct` are rejected.
   See the [storage design](docs/effect-design.md#native-storage).
-- OpenAPI describes the declared readiness and browser-session endpoints.
-  The storage service uses the common record schema and its schema version
+- The storage service uses the common record schema and its schema version
   check. Filtering and pagination follow the reference storage interface and
   run over namespace records. Sessions and rate limits are process local.
   Rate limits are keyed by the socket peer, so clients sharing a reverse proxy
   share its quota. After an orderly restart, authenticate again to access
   persisted state.
+
+## HTTP contract
+
+The app exports `getriebeApi` for `HttpApiClient.make` and
+`getriebeOpenApi()` for an OpenAPI 3.1 document. The document describes the
+session cookie and CSRF header, including the anonymous CSRF handshake.
+An HTTP client manages its session cookie and supplies a matching CSRF token
+on writes. OpenAPI is available through the package export.
 
 ## Verify
 

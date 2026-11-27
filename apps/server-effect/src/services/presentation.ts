@@ -26,7 +26,7 @@ export function serviceExecutionView(execution: ServiceExecution) {
     versionId: execution.versionId,
     bpmnElementId: execution.bpmnElementId,
     handler: execution.handler,
-    state: state === "pending" ? "waiting" : state,
+    state: state === "pending" ? ("waiting" as const) : state,
     attempts: execution.attempts.map(
       ({ id, state, createdAt, startedAt, endedAt }) => ({
         id,

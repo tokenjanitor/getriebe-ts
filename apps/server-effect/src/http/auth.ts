@@ -20,6 +20,7 @@ import type {
   StorageTransaction,
   TransactionService,
 } from "../persistence/transactions.ts";
+import { apiIdentifier } from "./api-support.ts";
 import { type BrowserSession, sessionDurationMs } from "./browser-session.ts";
 import {
   HttpProblem,
@@ -112,31 +113,28 @@ class BrowserGuard extends HttpApiMiddleware.Service<
   }
 >()("getriebe/BrowserGuard", { error: errors }) {}
 
-export const browserSessionApi = HttpApi.make("getriebe-browser-session").add(
-  HttpApiGroup.make("session")
-    .add(
-      HttpApiEndpoint.get("csrf", "/api/v1/session/csrf", {
-        success: HttpApiSchema.WithHeaders(
-          Schema.Struct({ csrfToken: Schema.String }),
-          cacheControl,
-        ),
-      }),
-      HttpApiEndpoint.post("login", "/api/v1/login", {
-        payload: credentials,
-        success: HttpApiSchema.WithHeaders(profile, cacheControl),
-      }),
-      HttpApiEndpoint.get("profile", "/api/v1/profile", {
-        success: HttpApiSchema.WithHeaders(profile, cacheControl),
-      }),
-      HttpApiEndpoint.post("logout", "/api/v1/logout", {
-        success: HttpApiSchema.WithHeaders(
-          HttpApiSchema.NoContent,
-          cacheControl,
-        ),
-      }),
-    )
-    .middleware(BrowserGuard),
-);
+export const browserSessionGroup = HttpApiGroup.make("session")
+  .add(
+    HttpApiEndpoint.get("csrf", "/api/v1/session/csrf", {
+      success: HttpApiSchema.WithHeaders(
+        Schema.Struct({ csrfToken: Schema.String }),
+        cacheControl,
+      ),
+    }),
+    HttpApiEndpoint.post("login", "/api/v1/login", {
+      payload: credentials,
+      success: HttpApiSchema.WithHeaders(profile, cacheControl),
+    }),
+    HttpApiEndpoint.get("profile", "/api/v1/profile", {
+      success: HttpApiSchema.WithHeaders(profile, cacheControl),
+    }),
+    HttpApiEndpoint.post("logout", "/api/v1/logout", {
+      success: HttpApiSchema.WithHeaders(HttpApiSchema.NoContent, cacheControl),
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const browserSessionApi = HttpApi.make(apiIdentifier).add(browserSessionGroup);
 
 function browserGuard(browser: BrowserTransport) {
   return Layer.succeed(BrowserGuard, (handler, { endpoint }) =>
@@ -191,7 +189,7 @@ function browserGuard(browser: BrowserTransport) {
   );
 }
 
-export function authRoutes(
+export function authHandlers(
   transactions: TransactionService,
   browser: BrowserTransport,
   authenticate?: LoginIdentityProvider,
@@ -270,5 +268,5 @@ export function authRoutes(
         }),
       ),
   ).pipe(Layer.provide(browserGuard(browser)));
-  return HttpApiBuilder.layer(browserSessionApi).pipe(Layer.provide(handlers));
+  return handlers;
 }

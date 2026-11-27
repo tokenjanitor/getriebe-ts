@@ -1,4 +1,11 @@
 import { Effect, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import { canReadProcessInstance } from "../instances/access.ts";
 import { assignmentIssues } from "../instances/assignment-issues.ts";
 import { publicIssue } from "../instances/issue-view.ts";
@@ -18,18 +25,72 @@ import { listServiceExecutions } from "../services/repository.ts";
 import { taskSummary } from "../worklist/presentation.ts";
 import { RecipientResolutionError } from "../worklist/recipient.ts";
 import { listTasks } from "../worklist/repository.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  pageOf,
+  pageQuery,
+  problem,
+  queryParameter,
+} from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
+import {
+  instanceDetailBody,
+  instanceSummaryBody,
+  processData,
+} from "./instance-schema.ts";
 import { modelHttpFailure } from "./models.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, httpEffect, httpFailure } from "./problems.ts";
-import { jsonResponse, type Routes } from "./transport.ts";
+import type { RequestContext } from "./transport.ts";
+
+const versionId = Schema.optionalKey(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+);
 
 const StartRequest = Schema.Struct({
-  versionId: Schema.optionalKey(
-    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-  ),
+  versionId,
+  data: Schema.optionalKey(processData),
+});
+
+const StartBody = Schema.Struct({
+  versionId,
+  // The selected model determines valid data. Keep domain invalid-data
+  // responses (422) for invalid values instead of rejecting the envelope.
   data: Schema.optionalKey(Schema.Unknown),
 });
+
+const errors = [problem(401), problem(409), problem(503)] as const;
+
+export const instanceGroup = HttpApiGroup.make("instances")
+  .add(
+    HttpApiEndpoint.post("start", "/api/v1/models/:modelId/instances", {
+      params: { modelId: Schema.String },
+      payload: StartRequest,
+      success: HttpApiSchema.WithHeaders(
+        jsonSuccess(instanceSummaryBody, 201),
+        {
+          location: Schema.String,
+        },
+      ),
+      error: [...errors, problem(404), problem(422)],
+    }),
+    HttpApiEndpoint.get("list", "/api/v1/instances", {
+      query: { ...pageQuery, modelId: queryParameter, status: queryParameter },
+      success: jsonSuccess(pageOf(instanceSummaryBody)),
+      error: errors,
+    }),
+    HttpApiEndpoint.get("get", "/api/v1/instances/:instanceId", {
+      params: { instanceId: Schema.String },
+      success: jsonSuccess(instanceDetailBody),
+      error: [...errors, problem(404)],
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const instanceApi = HttpApi.make(apiIdentifier).add(instanceGroup);
 
 interface InstanceQuery extends PageQuery {
   readonly modelId?: string;
@@ -65,15 +126,17 @@ function startProblem(
   }
 }
 
-export function registerInstanceRoutes(
-  app: Routes,
+export function instanceHandlers(
   transactions: TransactionService,
   modelRegistry: ModelRegistryConfiguration,
-): void {
-  app.post<{ Params: { modelId: string }; Body: typeof StartRequest.Type }>(
-    "/api/v1/models/:modelId/instances",
-    { schema: StartRequest },
-    (request) =>
+) {
+  const startInstance = browserHandler(
+    (
+      request: RequestContext<{
+        Params: { modelId: string };
+        Body: typeof StartBody.Type;
+      }>,
+    ) =>
       Effect.gen(function* () {
         const { modelId } = request.params;
         const { versionId, data = {} } = request.body ?? {};
@@ -95,78 +158,83 @@ export function registerInstanceRoutes(
             ),
           )
           .pipe(Effect.mapError(startProblem));
-        return yield* jsonResponse(viewOf(instance), {
-          status: 201,
+        return HttpApiSchema.withHeaders({
+          body: viewOf(instance),
           headers: { location: `/api/v1/instances/${instance.id}` },
         });
       }),
+    { schema: StartBody },
   );
 
-  app.get<{ Querystring: InstanceQuery }>("/api/v1/instances", (request) =>
-    Effect.gen(function* () {
-      const { modelId, status } = request.query;
-      if (
-        modelId !== undefined &&
-        (typeof modelId !== "string" ||
-          modelId.length === 0 ||
-          modelId.length > 128)
-      ) {
-        return yield* Effect.fail(
-          new HttpProblem(
-            400,
-            "invalid-model-filter",
-            "Model ID filter must be a nonempty identifier",
-          ),
-        );
-      }
-      if (
-        status !== undefined &&
-        status !== "active" &&
-        status !== "completed"
-      ) {
-        return yield* Effect.fail(
-          new HttpProblem(
-            400,
-            "invalid-status-filter",
-            "Instance status must be active or completed",
-          ),
-        );
-      }
+  const list = browserHandler(
+    (request: RequestContext<{ Querystring: InstanceQuery }>) =>
+      Effect.gen(function* () {
+        const { modelId, status } = request.query;
+        if (
+          modelId !== undefined &&
+          (typeof modelId !== "string" ||
+            modelId.length === 0 ||
+            modelId.length > 128)
+        ) {
+          return yield* Effect.fail(
+            new HttpProblem(
+              400,
+              "invalid-model-filter",
+              "Model ID filter must be a nonempty identifier",
+            ),
+          );
+        }
+        if (
+          status !== undefined &&
+          status !== "active" &&
+          status !== "completed"
+        ) {
+          return yield* Effect.fail(
+            new HttpProblem(
+              400,
+              "invalid-status-filter",
+              "Instance status must be active or completed",
+            ),
+          );
+        }
 
-      return yield* transactions
-        .run((tx) =>
-          Effect.gen(function* () {
-            const actor = yield* requireActorEffect(tx, request);
-            const instances = yield* listProcessInstances(tx);
-            const visible: ProcessInstance[] = [];
-            for (const instance of instances) {
-              if (
-                (modelId === undefined || instance.modelId === modelId) &&
-                (status === undefined || instance.status === status) &&
-                (yield* canReadProcessInstance(tx, actor, instance))
-              ) {
-                visible.push(instance);
+        return yield* transactions
+          .run((tx) =>
+            Effect.gen(function* () {
+              const actor = yield* requireActorEffect(tx, request);
+              const instances = yield* listProcessInstances(tx);
+              const visible: ProcessInstance[] = [];
+              for (const instance of instances) {
+                if (
+                  (modelId === undefined || instance.modelId === modelId) &&
+                  (status === undefined || instance.status === status) &&
+                  (yield* canReadProcessInstance(tx, actor, instance))
+                ) {
+                  visible.push(instance);
+                }
               }
-            }
-            const page = yield* httpEffect(() =>
-              paginate(
-                JSON.stringify(["instances", modelId ?? null, status ?? null]),
-                visible,
-                (instance) => `${instance.createdAt}/${instance.id}`,
-                request.query,
-                "descending",
-              ),
-            );
-            return { ...page, items: page.items.map(viewOf) };
-          }),
-        )
-        .pipe(Effect.mapError(httpFailure), Effect.flatMap(jsonResponse));
-    }),
+              const page = yield* httpEffect(() =>
+                paginate(
+                  JSON.stringify([
+                    "instances",
+                    modelId ?? null,
+                    status ?? null,
+                  ]),
+                  visible,
+                  (instance) => `${instance.createdAt}/${instance.id}`,
+                  request.query,
+                  "descending",
+                ),
+              );
+              return { ...page, items: page.items.map(viewOf) };
+            }),
+          )
+          .pipe(Effect.mapError(httpFailure));
+      }),
   );
 
-  app.get<{ Params: { instanceId: string } }>(
-    "/api/v1/instances/:instanceId",
-    (request) =>
+  const get = browserHandler(
+    (request: RequestContext<{ Params: { instanceId: string } }>) =>
       Effect.gen(function* () {
         return yield* transactions
           .run((tx) =>
@@ -226,7 +294,14 @@ export function registerInstanceRoutes(
               };
             }),
           )
-          .pipe(Effect.mapError(httpFailure), Effect.flatMap(jsonResponse));
+          .pipe(Effect.mapError(httpFailure));
       }),
+  );
+
+  return HttpApiBuilder.group(instanceApi, "instances", (handlers) =>
+    handlers
+      .handleRaw("start", startInstance)
+      .handle("list", list)
+      .handle("get", get),
   );
 }
