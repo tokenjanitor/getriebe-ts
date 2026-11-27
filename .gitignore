@@ -2,3 +2,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 coverage/
+getriebe.sqlite
+getriebe.sqlite-journal
+getriebe.sqlite-wal
+getriebe.sqlite-shm
