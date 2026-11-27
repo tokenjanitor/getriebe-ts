@@ -182,3 +182,57 @@ that version. A stale completion returns `409 data-conflict` and keeps its
 assignment, inputs, and workflow position. The assignee can start a fresh
 attempt with a bodyless `POST /api/v1/tasks/{taskId}/attempts` and decide again
 from the new inputs. Attempt resources remain available by their IDs.
+
+## Service tasks
+
+Register synchronous or asynchronous handlers when composing the server.
+A handler receives typed inputs and an execution context containing its
+instance, version, execution and attempt IDs. Use the attempt ID to
+correlate calls to external systems.
+
+```ts
+import { createServer, defineServiceHandler } from "@getriebe/server";
+
+const makeReceipt = defineServiceHandler(
+  { inputs: { amount: "decimal" }, outputs: { receipt: "string" } },
+  ({ amount }) => ({ receipt: { kind: "string", value: amount.value } }),
+);
+
+const server = await createServer({
+  serviceHandlers: new Map([["receipt", makeReceipt]]),
+});
+```
+
+The BPMN service binding names the handler and supplies matching input and
+output ports. Deployment checks the names and declared types. An activity
+with unset required inputs waits before creating a runnable attempt. A
+pending attempt appears as a waiting service execution. Each actual
+activation has its own execution ID, including activations on separate
+loop iterations.
+
+The server freezes inputs and their data version, claims a pending attempt
+in storage and calls the handler outside that transaction. It accepts captured
+results, mapped data and workflow progression in one short transaction.
+The completed attempt records the successful result and its timestamps
+as part of that commit. A technical failure, invalid result or data
+conflict holds the activity and does not write a successful result.
+
+Authenticated users who can see the process instance can fetch
+`GET /api/v1/service-tasks/{executionId}` and
+`GET /api/v1/service-tasks/{executionId}/attempts/{attemptId}`. The latter
+contains the frozen inputs, diagnostics and, after acceptance, the original
+result. An administrator can explicitly start a new attempt with
+`POST /api/v1/service-tasks/{executionId}/attempts`. It returns 201 with a
+`Location` and a warning that a previous call may have had external effects.
+An active attempt or a completed execution cannot be retried.
+
+The local composition assumes one server owns dispatch for its datastore.
+It allows up to four concurrent handler calls. On orderly shutdown the
+server gives active calls up to 500 ms to finish. It records remaining
+running attempts as unknown and leaves pending, unclaimed attempts for
+startup dispatch. A server reopening the store never automatically invokes
+an interrupted running attempt again. A late response from an unknown
+attempt cannot advance the workflow. External effects can still occur after
+shutdown or a failed data commit. The server provides neither general
+cancellation nor exactly-once external execution. The API's technical
+failure states do not represent standardized BPMN Errors or Service Faults.

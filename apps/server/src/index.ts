@@ -10,3 +10,8 @@ export type {
   StorageOptions,
 } from "./server.ts";
 export { createServer } from "./server.ts";
+export {
+  defineServiceHandler,
+  type ServiceContext,
+  type ServiceHandler,
+} from "./services/handlers.ts";

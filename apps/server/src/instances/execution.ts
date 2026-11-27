@@ -13,6 +13,7 @@ import {
 } from "@getriebe/workflow";
 import { HttpProblem } from "../http/problems.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
+import { openServiceTask } from "../services/repository.ts";
 import { openUserTask } from "../worklist/activation.ts";
 import type {
   InstanceData,
@@ -122,14 +123,6 @@ export async function driveInstance(
     );
   }
 
-  if (version.definition.nodes.some(({ kind }) => kind === "serviceTask")) {
-    throw new HttpProblem(
-      409,
-      "runtime-capability-unavailable",
-      "The model requires task execution capabilities that are not available",
-    );
-  }
-
   const workflow = compileVersion(version);
   const data = decodeProcessData(version.definition.fields, record.data);
   let instance = workflow.restore(record.workflowSnapshot);
@@ -141,6 +134,8 @@ export async function driveInstance(
   for (const activity of instance.activities) {
     if (activity.kind === "userTask")
       await openUserTask(tx, record, version, activity);
+    else if (activity.kind === "serviceTask")
+      await openServiceTask(tx, record, version, activity);
   }
 
   return {

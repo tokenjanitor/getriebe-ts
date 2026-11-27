@@ -10,6 +10,11 @@ import {
   saveProcessInstance,
 } from "../instances/repository.ts";
 import { selectStartableVersion } from "../models/versions.ts";
+import {
+  serviceExecutionView,
+  serviceIssue,
+} from "../services/presentation.ts";
+import { listServiceExecutions } from "../services/repository.ts";
 import { taskSummary } from "../worklist/presentation.ts";
 import { listTasks } from "../worklist/repository.ts";
 import { requireActor } from "./auth.ts";
@@ -157,16 +162,22 @@ export function registerInstanceRoutes(
         ) {
           throw instanceNotFound();
         }
+        const services = (await listServiceExecutions(tx)).filter(
+          ({ instanceId }) => instanceId === record.id,
+        );
+        const serviceIssues = services
+          .map(serviceIssue)
+          .filter((entry) => entry !== undefined);
         return {
           ...viewOf(record),
           data: record.data,
-          issues: record.issues,
+          issues: [...record.issues, ...serviceIssues],
           userTasks: (await listTasks(tx))
             .filter(
               (task) => task.instanceId === record.id && task.state === "open",
             )
             .map((task) => taskSummary(task, actor)),
-          serviceTasks: [],
+          serviceTasks: services.map(serviceExecutionView),
         };
       });
     },

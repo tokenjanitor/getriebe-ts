@@ -32,8 +32,11 @@ import {
   registerModelRoutes,
 } from "./http/models.ts";
 import { registerProblems } from "./http/problems.ts";
+import { registerServiceTaskRoutes } from "./http/service-tasks.ts";
 import { registerWorklistRoutes } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
+import type { ServiceHandler } from "./services/handlers.ts";
+import { ServiceRunner } from "./services/runner.ts";
 import {
   canViewInstance,
   completeUserTask,
@@ -56,6 +59,7 @@ export interface ServerOptions {
   readonly bootstrap?: BootstrapOptions;
   readonly secureCookies?: boolean;
   readonly modelRegistry?: ModelRegistryOptions;
+  readonly serviceHandlers?: ReadonlyMap<string, ServiceHandler>;
   readonly registerRoutes?: (
     app: FastifyInstance,
     services: ServerServices,
@@ -112,12 +116,23 @@ export async function createServer(
 
   const persistence =
     options.persistence ?? (await openStorage(options.storage));
-  if (options.persistence === undefined) {
-    app.addHook("onClose", () => persistence.close());
-  }
+  const handlers = new Map(options.serviceHandlers);
+  const runner = new ServiceRunner({
+    persistence,
+    handlers,
+    reportError: () => app.log.error("Service task state could not be saved"),
+  });
+  app.addHook("onClose", async () => {
+    try {
+      await runner.close();
+    } finally {
+      if (options.persistence === undefined) await persistence.close();
+    }
+  });
 
   try {
     await bootstrapAccounts(persistence, options.bootstrap ?? {});
+    await runner.recoverInterrupted();
     registerProblems(app);
 
     await app.register(cookie);
@@ -141,6 +156,7 @@ export async function createServer(
     registerAdminRoutes(app, persistence);
     const modelRegistry = configureModelRegistry({
       ...options.modelRegistry,
+      serviceHandlerContracts: handlers,
       authorizedVersionIds: async (tx, actor) => {
         const instanceVersions = await authorizedProcessVersionIds(tx, actor);
         const additionalVersions =
@@ -154,6 +170,16 @@ export async function createServer(
       registerModelRoutes(scope, persistence, modelRegistry),
     );
     registerInstanceRoutes(app, persistence, modelRegistry);
+    registerServiceTaskRoutes(app, persistence);
+    app.addHook("onResponse", (request, reply, done) => {
+      if (
+        request.method === "POST" &&
+        reply.statusCode < 400 &&
+        reply.statusCode >= 200
+      )
+        runner.wake();
+      done();
+    });
     registerWorklistRoutes(app, persistence, {
       canViewInstance,
       complete: completeUserTask,
@@ -177,6 +203,7 @@ export async function createServer(
       modelRegistry,
     });
     await app.ready();
+    runner.wake();
     return app;
   } catch (error) {
     await app.close();

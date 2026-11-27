@@ -1,0 +1,390 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "@getriebe/bpmn";
+import type { FastifyInstance } from "fastify";
+import {
+  createServer,
+  defineServiceHandler,
+  type ServiceHandler,
+} from "../src/index.ts";
+import {
+  type ClientSession,
+  injectCsrf,
+  sessionHeaders,
+} from "../test-support/session-client.ts";
+
+const start = '<bpmn:startEvent id="start"/>';
+const end = '<bpmn:endEvent id="end"/>';
+const task = `<bpmn:serviceTask id="service" getriebe:handler="receipt">
+  <bpmn:ioSpecification>
+    <bpmn:dataInput id="input" name="amount" itemSubjectRef="Decimal"/>
+    <bpmn:dataOutput id="output" name="receipt" itemSubjectRef="Text"/>
+    <bpmn:inputSet><bpmn:dataInputRefs>input</bpmn:dataInputRefs></bpmn:inputSet>
+    <bpmn:outputSet><bpmn:dataOutputRefs>output</bpmn:dataOutputRefs></bpmn:outputSet>
+  </bpmn:ioSpecification>
+  <bpmn:dataInputAssociation><bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>input</bpmn:targetRef></bpmn:dataInputAssociation>
+  <bpmn:dataOutputAssociation><bpmn:sourceRef>output</bpmn:sourceRef><bpmn:targetRef>receipt</bpmn:targetRef></bpmn:dataOutputAssociation>
+</bpmn:serviceTask>`;
+const userTask = `<bpmn:userTask id="edit">
+  <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+  <bpmn:ioSpecification>
+    <bpmn:dataOutput id="editOutput" name="changedAmount" itemSubjectRef="Decimal"/>
+    <bpmn:inputSet/>
+    <bpmn:outputSet><bpmn:dataOutputRefs>editOutput</bpmn:dataOutputRefs></bpmn:outputSet>
+  </bpmn:ioSpecification>
+  <bpmn:dataOutputAssociation><bpmn:sourceRef>editOutput</bpmn:sourceRef><bpmn:targetRef>amount</bpmn:targetRef></bpmn:dataOutputAssociation>
+</bpmn:userTask>`;
+
+function flow(id: string, source: string, target: string): string {
+  return `<bpmn:sequenceFlow id="${id}" sourceRef="${source}" targetRef="${target}"/>`;
+}
+
+function model(parallel = false): string {
+  const body = parallel
+    ? '<bpmn:parallelGateway id="split"/><bpmn:parallelGateway id="join"/>' +
+      userTask +
+      flow("toSplit", "start", "split") +
+      flow("toService", "split", "service") +
+      flow("toEdit", "split", "edit") +
+      flow("serviceJoin", "service", "join") +
+      flow("editJoin", "edit", "join") +
+      flow("toEnd", "join", "end")
+    : flow("toService", "start", "service") + flow("toEnd", "service", "end");
+  return `<bpmn:definitions xmlns:bpmn="${BPMN_NAMESPACE}" xmlns:getriebe="${EXTENSION_NAMESPACE}"
+        xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:service-example">
+      <bpmn:itemDefinition id="Decimal" structureRef="xsd:decimal"/>
+      <bpmn:itemDefinition id="Text" structureRef="xsd:string"/>
+      <bpmn:resource id="reviewer"/>
+      <bpmn:process id="orders" isExecutable="true">
+        <bpmn:dataObject id="amount" itemSubjectRef="Decimal"/>
+        <bpmn:dataObject id="receipt" itemSubjectRef="Text"/>
+        ${start}${end}${task}${body}
+      </bpmn:process>
+    </bpmn:definitions>`;
+}
+
+async function login(app: FastifyInstance, user: string) {
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/login",
+    headers: sessionHeaders(await injectCsrf(app)),
+    payload: { username: user, password: user },
+  });
+  assert.equal(response.statusCode, 200, response.payload);
+  const cookie = response.cookies.find(
+    ({ name }) => name === "getriebe_session",
+  );
+  assert.ok(cookie);
+  return injectCsrf(app, `${cookie.name}=${cookie.value}`);
+}
+
+function client(app: FastifyInstance, session: ClientSession) {
+  const headers = sessionHeaders(session);
+  return {
+    get: (route: string) =>
+      app.inject({ method: "GET", url: `/api/v1${route}`, headers }),
+    post: (route: string, body?: object) =>
+      app.inject({
+        method: "POST",
+        url: `/api/v1${route}`,
+        headers,
+        ...(body === undefined ? {} : { payload: body }),
+      }),
+    xml: (route: string, payload: string) =>
+      app.inject({
+        method: "POST",
+        url: `/api/v1${route}`,
+        headers: { ...headers, "content-type": "application/xml" },
+        payload,
+      }),
+  };
+}
+
+type Client = ReturnType<typeof client>;
+interface Attempt {
+  readonly id: string;
+  readonly state: string;
+  readonly inputs: object;
+  readonly result?: object;
+  readonly diagnostics: readonly { readonly code: string }[];
+}
+interface Execution {
+  readonly id: string;
+  readonly state: string;
+  readonly attempts: readonly Attempt[];
+}
+interface Instance {
+  readonly id: string;
+  readonly status: string;
+  readonly data: object;
+  readonly serviceTasks: readonly Execution[];
+  readonly issues: readonly { readonly serviceExecutionId?: string }[];
+}
+
+async function deploy(admin: Client, xml = model()): Promise<string> {
+  const response = await admin.xml("/deployments", xml);
+  assert.equal(response.statusCode, 201, response.payload);
+  return response.json<{ modelId: string }>().modelId;
+}
+
+async function started(
+  client: Client,
+  modelId: string,
+  data: object,
+): Promise<string> {
+  const response = await client.post(`/models/${modelId}/instances`, { data });
+  assert.equal(response.statusCode, 201, response.payload);
+  return response.json<{ id: string }>().id;
+}
+
+async function withState(
+  admin: Client,
+  id: string,
+  state: string,
+): Promise<Execution> {
+  let last: string | undefined;
+  for (let i = 0; i < 150; i++) {
+    const response = await admin.get(`/instances/${id}`);
+    assert.equal(response.statusCode, 200, response.payload);
+    const execution = response.json<Instance>().serviceTasks[0];
+    if (execution?.state === state) return execution;
+    last = execution?.state;
+    await setTimeout(10);
+  }
+  throw new Error(`Expected service state ${state}, observed ${last}`);
+}
+
+const ports = {
+  inputs: { amount: "decimal" },
+  outputs: { receipt: "string" },
+} as const;
+const handlers = (handler: ServiceHandler) => new Map([["receipt", handler]]);
+
+test("registry checks required schema and explicitly retried failures preserve historical attempts", async (t) => {
+  let calls = 0;
+  const handler: ServiceHandler = {
+    ...ports,
+    invoke(input) {
+      ++calls;
+      if (calls === 1) throw new Error("Hidden handler details");
+      if (calls === 2) return { receipt: { kind: "boolean", value: false } };
+      assert.equal(input.amount?.value, "9007199254740993.01");
+      return { receipt: { kind: "string", value: "accepted" } };
+    },
+  };
+  const app = await createServer({
+    storage: { kind: "sqlite", path: ":memory:" },
+    serviceHandlers: handlers(handler),
+  });
+  t.after(() => app.close());
+  const admin = client(app, await login(app, "admin"));
+  const requester = client(app, await login(app, "requester"));
+  const capabilities = (await admin.get("/capabilities")).json<{
+    features: { id: string; status: string }[];
+  }>();
+  assert.equal(
+    capabilities.features.find(({ id }) => id === "service-task")?.status,
+    "supported",
+  );
+  const mismatch = await admin.xml(
+    "/model-validations",
+    model().replace('name="receipt"', 'name="unexpected"'),
+  );
+  assert.ok(
+    mismatch
+      .json<{ diagnostics: { code: string }[] }>()
+      .diagnostics.some(
+        ({ code }) => code === "service-handler-contract-mismatch",
+      ),
+  );
+  const modelId = await deploy(admin);
+  const waiting = await started(requester, modelId, {});
+  assert.deepEqual(
+    (await requester.get(`/instances/${waiting}`)).json<Instance>()
+      .serviceTasks,
+    [],
+  );
+  assert.equal(calls, 0);
+  const instanceId = await started(requester, modelId, {
+    amount: "9007199254740993.01",
+  });
+  const failed = await withState(requester, instanceId, "failed");
+  const path = `/service-tasks/${failed.id}`;
+  const attempt = failed.attempts[0];
+  assert.ok(attempt);
+  const detail = await requester.get(`${path}/attempts/${attempt.id}`);
+  assert.equal(detail.statusCode, 200, detail.payload);
+  assert.ok(!detail.payload.includes("Hidden handler details"));
+  assert.ok(
+    detail
+      .json<Attempt>()
+      .diagnostics.some(({ code }) => code === "service-handler-failed"),
+  );
+  assert.equal((await requester.post(`${path}/attempts`)).statusCode, 403);
+  assert.equal(calls, 1);
+
+  const retry = await admin.post(`${path}/attempts`);
+  assert.equal(retry.statusCode, 201, retry.payload);
+  assert.ok(
+    retry
+      .json<Attempt>()
+      .diagnostics.some(({ code }) => code === "external-effect-possible"),
+  );
+  assert.equal(
+    retry.headers.location,
+    `/api/v1${path}/attempts/${retry.json<Attempt>().id}`,
+  );
+  const invalid = await withState(requester, instanceId, "failed");
+  const invalidId = invalid.attempts[1]?.id;
+  assert.ok(invalidId);
+  assert.ok(
+    (await requester.get(`${path}/attempts/${invalidId}`))
+      .json<Attempt>()
+      .diagnostics.some(({ code }) => code === "invalid-service-result"),
+  );
+  const instance = (
+    await requester.get(`/instances/${instanceId}`)
+  ).json<Instance>();
+  assert.equal(instance.status, "active");
+  assert.equal(instance.issues[0]?.serviceExecutionId, failed.id);
+  assert.equal((await admin.post(`${path}/attempts`)).statusCode, 201);
+  const completed = await withState(requester, instanceId, "completed");
+  const completedId = completed.attempts.at(-1)?.id;
+  assert.ok(completedId);
+  assert.deepEqual(
+    (await requester.get(`${path}/attempts/${completedId}`)).json<Attempt>()
+      .result,
+    { receipt: "accepted" },
+  );
+  assert.deepEqual(
+    (await requester.get(`/instances/${instanceId}`)).json<Instance>().data,
+    { amount: "9007199254740993.01", receipt: "accepted" },
+  );
+  assert.equal((await admin.post(`${path}/attempts`)).statusCode, 409);
+  assert.equal(calls, 3);
+});
+
+test("an asynchronous result does not commit when a parallel user task changes the captured data", async (t) => {
+  const blocked = Promise.withResolvers<void>();
+  let calls = 0;
+  const handler = defineServiceHandler(ports, async ({ amount }) => {
+    ++calls;
+    if (calls === 1) await blocked.promise;
+    return { receipt: { kind: "string", value: amount.value } };
+  });
+  const app = await createServer({
+    storage: { kind: "sqlite", path: ":memory:" },
+    serviceHandlers: handlers(handler),
+  });
+  t.after(() => app.close());
+  const admin = client(app, await login(app, "admin"));
+  const requester = client(app, await login(app, "requester"));
+  const reviewer = client(app, await login(app, "reviewer"));
+  const instanceId = await started(
+    requester,
+    await deploy(admin, model(true)),
+    { amount: "1" },
+  );
+  const running = await withState(requester, instanceId, "running");
+  const path = `/service-tasks/${running.id}`;
+  assert.equal((await admin.post(`${path}/attempts`)).statusCode, 409);
+  assert.equal(calls, 1);
+
+  const work = (await reviewer.get("/worklist")).json<{
+    items: { id: string }[];
+  }>();
+  const user = work.items[0];
+  assert.ok(user);
+  assert.equal(
+    (await reviewer.post(`/tasks/${user.id}/claim`)).statusCode,
+    200,
+  );
+  const detail = (await reviewer.get(`/tasks/${user.id}`)).json<{
+    currentAttempt: { id: string };
+  }>();
+  const complete = await reviewer.post(`/tasks/${user.id}/complete`, {
+    attemptId: detail.currentAttempt.id,
+    result: { changedAmount: "2" },
+  });
+  assert.equal(complete.statusCode, 200, complete.payload);
+  blocked.resolve();
+  const conflicted = await withState(requester, instanceId, "conflict");
+  const oldId = conflicted.attempts[0]?.id;
+  assert.ok(oldId);
+  const attempt = (
+    await requester.get(`${path}/attempts/${oldId}`)
+  ).json<Attempt>();
+  assert.deepEqual(attempt.inputs, { amount: "1" });
+  assert.equal(attempt.result, undefined);
+  const unchanged = (
+    await requester.get(`/instances/${instanceId}`)
+  ).json<Instance>();
+  assert.equal(unchanged.status, "active");
+  assert.deepEqual(unchanged.data, { amount: "2" });
+  assert.equal(calls, 1);
+
+  const retry = await admin.post(`${path}/attempts`);
+  assert.equal(retry.statusCode, 201, retry.payload);
+  assert.deepEqual(retry.json<Attempt>().inputs, { amount: "2" });
+  await withState(requester, instanceId, "completed");
+  const completed = (
+    await requester.get(`/instances/${instanceId}`)
+  ).json<Instance>();
+  assert.equal(completed.status, "completed");
+  assert.deepEqual(completed.data, { amount: "2", receipt: "2" });
+  assert.equal(calls, 2);
+});
+
+test("shutdown records an unfinished external attempt as unknown and reopening does not rerun it", async (t) => {
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const handler = defineServiceHandler(ports, async ({ amount }) => {
+    ++calls;
+    if (calls === 1) await gate.promise;
+    return { receipt: { kind: "string", value: amount.value } };
+  });
+  const dir = await mkdtemp(join(tmpdir(), "getriebe-service-restart-"));
+  const path = join(dir, "state.sqlite");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storage = { kind: "sqlite", path } as const;
+  const serviceHandlers = handlers(handler);
+  const app = await createServer({ storage, serviceHandlers });
+  let instanceId: string;
+  let execution: Execution;
+  try {
+    const admin = client(app, await login(app, "admin"));
+    instanceId = await started(admin, await deploy(admin), { amount: "10" });
+    execution = await withState(admin, instanceId, "running");
+  } finally {
+    await app.close();
+  }
+
+  const restarted = await createServer({ storage, serviceHandlers });
+  try {
+    const admin = client(restarted, await login(restarted, "admin"));
+    const observed = await withState(admin, instanceId, "unknown");
+    assert.equal(observed.id, execution.id);
+    assert.equal(observed.attempts.length, 1);
+    assert.equal(calls, 1);
+    const route = `/service-tasks/${execution.id}`;
+    const retry = await admin.post(`${route}/attempts`);
+    assert.equal(retry.statusCode, 201, retry.payload);
+    await withState(admin, instanceId, "completed");
+    gate.resolve();
+    const previousId = execution.attempts[0]?.id;
+    assert.ok(previousId);
+    const oldAttempt = (
+      await admin.get(`${route}/attempts/${previousId}`)
+    ).json<Attempt>();
+    assert.equal(oldAttempt.state, "unknown");
+    assert.equal(oldAttempt.result, undefined);
+    assert.equal(calls, 2);
+  } finally {
+    gate.resolve();
+    await restarted.close();
+  }
+});

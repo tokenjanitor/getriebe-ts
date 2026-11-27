@@ -13,6 +13,7 @@ import {
 } from "@getriebe/model-check";
 import type { StorageTransaction } from "@getriebe/persistence";
 import { getRole } from "../auth/roles.ts";
+import { matchesPorts, type ServiceContract } from "../services/handlers.ts";
 
 type Diagnostic = {
   readonly severity: "error" | "warning" | "info";
@@ -105,7 +106,7 @@ export function inspectModel(
 export async function bindModelRoles(
   tx: StorageTransaction,
   inspection: Extract<ModelInspection, { status: "imported" }>,
-  handlerNames: ReadonlySet<string>,
+  handlers: ReadonlyMap<string, ServiceContract>,
 ): Promise<{
   readonly validation: ModelValidationReport;
   readonly roleBindings: readonly ModelRoleBinding[];
@@ -130,13 +131,26 @@ export async function bindModelRoles(
         });
       }
     }
-    if (node.kind === "serviceTask" && !handlerNames.has(node.handler)) {
-      diagnostics.push({
-        severity: "error",
-        code: "unknown-service-handler",
-        message: `No registered service handler named ${node.handler}`,
-        elementId: node.id,
-      });
+    if (node.kind === "serviceTask") {
+      const handler = handlers.get(node.handler);
+      if (!handler) {
+        diagnostics.push({
+          severity: "error",
+          code: "unknown-service-handler",
+          message: `No registered service handler named ${node.handler}`,
+          elementId: node.id,
+        });
+      } else if (
+        !matchesPorts(handler.inputs, node.inputs) ||
+        !matchesPorts(handler.outputs, node.outputs)
+      ) {
+        diagnostics.push({
+          severity: "error",
+          code: "service-handler-contract-mismatch",
+          message: `Declared ports do not match registered handler ${node.handler}`,
+          elementId: node.id,
+        });
+      }
     }
   }
   return {

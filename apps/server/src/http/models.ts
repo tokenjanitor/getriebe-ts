@@ -25,13 +25,14 @@ import {
   setArchived,
   startSchemaFor,
 } from "../models/versions.ts";
+import type { ServiceContract } from "../services/handlers.ts";
 import { requireActor } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, problemDetails } from "./problems.ts";
 
 export interface ModelRegistryOptions {
   readonly availableCapabilities?: ReadonlySet<BpmnCapability>;
-  readonly serviceHandlerNames?: ReadonlySet<string>;
+  readonly serviceHandlerContracts?: ReadonlyMap<string, ServiceContract>;
   readonly behaviorLimits?: Partial<BehaviorLimits>;
   readonly authorizedVersionIds?: (
     tx: StorageTransaction,
@@ -41,7 +42,7 @@ export interface ModelRegistryOptions {
 
 export interface ModelRegistryConfiguration extends ModelRegistryOptions {
   readonly availableCapabilities: ReadonlySet<BpmnCapability>;
-  readonly serviceHandlerNames: ReadonlySet<string>;
+  readonly serviceHandlerContracts: ReadonlyMap<string, ServiceContract>;
 }
 
 const defaultCapabilities: readonly BpmnCapability[] = [
@@ -69,13 +70,16 @@ const knownCapabilities: readonly BpmnCapability[] = [
 export function configureModelRegistry(
   options: ModelRegistryOptions = {},
 ): ModelRegistryConfiguration {
-  return {
-    ...options,
-    availableCapabilities: new Set(
-      options.availableCapabilities ?? defaultCapabilities,
-    ),
-    serviceHandlerNames: new Set(options.serviceHandlerNames),
-  };
+  const availableCapabilities = new Set(
+    options.availableCapabilities ?? defaultCapabilities,
+  );
+  const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
+  if (serviceHandlerContracts.size === 0) {
+    availableCapabilities.delete("service-task");
+  } else if (options.availableCapabilities === undefined) {
+    availableCapabilities.add("service-task");
+  }
+  return { ...options, availableCapabilities, serviceHandlerContracts };
 }
 
 interface ModelParams {
@@ -184,7 +188,7 @@ export function registerModelRoutes(
   modelRegistry: ModelRegistryConfiguration,
 ): void {
   const prefix = "/api/v1";
-  const { availableCapabilities, serviceHandlerNames, behaviorLimits } =
+  const { availableCapabilities, serviceHandlerContracts, behaviorLimits } =
     modelRegistry;
   app.addContentTypeParser(
     "application/xml",
@@ -270,7 +274,7 @@ export function registerModelRoutes(
       const { validation, roleBindings } = await bindModelRoles(
         tx,
         inspection,
-        serviceHandlerNames,
+        serviceHandlerContracts,
       );
       const version =
         deploy && validation.deployable
