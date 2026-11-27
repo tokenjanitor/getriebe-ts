@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import type { HttpApiClient } from "effect/http-api";
+import { expectTypeOf, test } from "vitest";
+import {
+  problem,
+  request,
+  signIn,
+} from "../../server-test/support/http-client.ts";
+import { type getriebeApi, getriebeOpenApi } from "../src/index.ts";
+import { listen } from "./fixture.ts";
+
+type Client = HttpApiClient.ForApi<typeof getriebeApi>;
+type WorklistQuery = NonNullable<
+  Parameters<Client["worklist"]["list"]>[0]["query"]
+>;
+
+test("public query parameters have scalar OpenAPI schemas and client types", () => {
+  expectTypeOf<WorklistQuery["limit"]>().toEqualTypeOf<string | undefined>();
+  expectTypeOf<WorklistQuery["roleKey"]>().toEqualTypeOf<string | undefined>();
+
+  const parameters = Object.values(getriebeOpenApi().paths).flatMap(
+    (path) =>
+      path.get?.parameters.filter(({ in: location }) => location === "query") ??
+      [],
+  );
+  assert.deepEqual([...new Set(parameters.map(({ name }) => name))].sort(), [
+    "cursor",
+    "includeArchived",
+    "instanceId",
+    "limit",
+    "modelId",
+    "roleKey",
+    "status",
+  ]);
+  for (const parameter of parameters) {
+    assert.deepEqual(parameter.schema, { type: "string" }, parameter.name);
+  }
+});
+
+test("repeated worklist filters and cursors retain their original problem codes", async (t) => {
+  const { origin } = await listen(t, {
+    storage: { kind: "sqlite", path: ":memory:" },
+  });
+  const path = "/worklist?roleKey=first&roleKey=second";
+  await problem(await request(origin, path), 401, "authentication-required");
+  const admin = await signIn(origin, "admin");
+  await problem(await admin("GET", path), 400, "invalid-filter");
+  await problem(
+    await admin("GET", "/worklist?cursor=first&cursor=second"),
+    400,
+    "invalid-cursor",
+  );
+});

@@ -1,28 +1,30 @@
 import assert from "node:assert/strict";
-import {
-  openSqlite,
-  type Persistence,
-  PersistenceError,
-  type StorageTransaction,
-} from "@getriebe/persistence";
+import { PersistenceError } from "@getriebe/persistence";
+import { Effect } from "effect";
 import { test } from "vitest";
-import { listen } from "./fixture.ts";
+import {
+  StorageUnavailable,
+  type TransactionService,
+} from "../src/persistence/transactions.ts";
+import { listen, openStorage } from "./fixture.ts";
 
 test("readiness returns an uncached 503 while storage is unavailable", async (t) => {
-  const store = await openSqlite({ path: ":memory:" });
+  const store = await openStorage({ kind: "sqlite", path: ":memory:" });
   t.onTestFinished(() => store.close());
   let healthy = true;
-  const persistence: Persistence = {
-    capabilities: store.capabilities,
-    async transaction<A>(
-      run: (tx: StorageTransaction) => Promise<A> | A,
-    ): Promise<A> {
-      if (!healthy) throw new PersistenceError("unavailable", "test storage");
-      return store.transaction(run);
-    },
-    close: () => store.close(),
+  const transactions: TransactionService = {
+    run: (work) =>
+      Effect.suspend(() =>
+        healthy
+          ? store.transactions.run(work)
+          : Effect.fail(
+              new StorageUnavailable({
+                cause: new PersistenceError("unavailable", "test storage"),
+              }),
+            ),
+      ),
   };
-  const { origin } = await listen(t, { persistence });
+  const { origin } = await listen(t, { transactions });
 
   for (const [available, status] of [
     [true, 200],

@@ -1,9 +1,19 @@
-import { type Persistence, PersistenceError } from "@getriebe/persistence";
 import {
   decodeProcessData,
   encodeProcessValue,
   type ProcessData,
 } from "@getriebe/process-values";
+import {
+  Cause,
+  Clock,
+  Effect,
+  Fiber,
+  FiberSet,
+  Option,
+  Queue,
+  Ref,
+  Scope,
+} from "effect";
 import {
   clearAssignmentIssue,
   recordAssignmentIssue,
@@ -16,6 +26,10 @@ import {
   saveProcessInstance,
 } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
+import type {
+  StorageTransaction,
+  TransactionService,
+} from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "../worklist/recipient.ts";
 import { matchesPorts, type ServiceHandler } from "./handlers.ts";
 import {
@@ -70,358 +84,427 @@ const storageConflict = {
 const workerCount = 4;
 const shutdownGraceMs = 500;
 
-async function gracePeriod(work: readonly Promise<void>[]): Promise<void> {
-  if (work.length === 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      Promise.allSettled(work),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, shutdownGraceMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 interface RunnerDependencies {
-  readonly persistence: Persistence;
+  readonly transactions: TransactionService;
   readonly handlers: ReadonlyMap<string, ServiceHandler>;
-  readonly reportError: () => void;
+  readonly reportError?: () => void;
 }
 
-export class ServiceRunner {
-  readonly #jobs = new Set<Promise<void>>();
-  readonly #settlements = new Set<Promise<void>>();
-  #fill: Promise<void> | undefined;
-  #dirty = false;
-  #closing = false;
-  #closed = false;
-  #needsRecovery = false;
+export interface ServiceRunner {
+  readonly wake: Effect.Effect<void>;
+}
 
-  readonly #binding: RunnerDependencies;
+type Phase = "open" | "draining" | "stopping";
 
-  constructor(binding: RunnerDependencies) {
-    this.#binding = binding;
-  }
+const timestamp = Clock.currentTimeMillis.pipe(
+  Effect.map((time) => new Date(time).toISOString()),
+);
 
-  async recoverInterrupted(): Promise<void> {
-    await this.#binding.persistence.transaction(async (tx) => {
-      for (const execution of await listServiceExecutions(tx)) {
+const endAttempt = Effect.fn("ServiceWorker.endAttempt")(function* (
+  tx: StorageTransaction,
+  execution: ServiceExecution,
+  attempt: ServiceAttempt,
+  state: Parameters<typeof ended>[1],
+  diagnostic: ServiceDiagnostic,
+) {
+  const time = yield* timestamp;
+  yield* replaceCurrentAttempt(
+    tx,
+    execution,
+    ended(attempt, state, diagnostic, time),
+  );
+});
+
+export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
+  transactions,
+  handlers,
+  reportError,
+}: RunnerDependencies) {
+  const recoverInterrupted = transactions.run((tx) =>
+    Effect.gen(function* () {
+      for (const execution of yield* listServiceExecutions(tx)) {
         const attempt = currentAttempt(execution);
         if (attempt.state === "running")
-          await replaceCurrentAttempt(
-            tx,
-            execution,
-            ended(attempt, "unknown", unknownOutcome),
-          );
+          yield* endAttempt(tx, execution, attempt, "unknown", unknownOutcome);
       }
-    });
-  }
+    }),
+  );
+  yield* recoverInterrupted;
 
-  wake(): void {
-    if (this.#closing) return;
-    this.#dirty = true;
-    if (this.#fill) return;
-    this.#fill = this.#schedule()
-      .catch(this.#reportError)
-      .finally(() => {
-        this.#fill = undefined;
-        if (this.#dirty) this.wake();
-      });
-  }
+  const workerScope = yield* Effect.acquireRelease(
+    Scope.make("sequential"),
+    Scope.close,
+  );
+  const pending = yield* Queue.sliding<void>(1);
+  const jobs = yield* Scope.provide(FiberSet.make<void, never>(), workerScope);
+  const active = yield* Ref.make(0);
+  const phase = yield* Ref.make<Phase>("open");
+  const needsRecovery = yield* Ref.make(false);
+  const signal = Queue.offer(pending, undefined).pipe(Effect.asVoid);
+  const wake = Effect.gen(function* () {
+    if ((yield* Ref.get(phase)) === "open") yield* signal;
+  });
 
-  async close(): Promise<void> {
-    this.#closing = true;
-    await this.#fill;
-    await gracePeriod([...this.#jobs]);
-    this.#closed = true;
-    const outstanding = this.#jobs.size > 0;
-    // Handlers may still be running. Only drain outcomes that crossed the
-    // storage boundary before the grace period expired.
-    await Promise.allSettled(this.#settlements);
-    if (outstanding || this.#needsRecovery) await this.recoverInterrupted();
-  }
+  const handleFailure = <E>(cause: Cause.Cause<E>) =>
+    Cause.hasInterruptsOnly(cause)
+      ? Effect.void
+      : Effect.andThen(
+          Ref.set(needsRecovery, true),
+          reportError
+            ? Effect.sync(reportError)
+            : Effect.logError("Service task state could not be saved"),
+        );
 
-  readonly #reportError = () => {
-    this.#needsRecovery = true;
-    this.#binding.reportError();
-  };
+  const mark = Effect.fn("ServiceWorker.mark")(
+    (
+      work: Work,
+      state: "unknown" | "conflict" | "failed",
+      diagnostic: ServiceDiagnostic,
+    ) =>
+      transactions.run((tx) =>
+        Effect.gen(function* () {
+          const current = yield* getServiceExecution(tx, work.execution.id);
+          if (!current) return;
+          const attempt = currentAttempt(current);
+          if (attempt.id === work.attempt.id && attempt.state === "running")
+            yield* endAttempt(tx, current, attempt, state, diagnostic);
+        }),
+      ),
+  );
 
-  async #schedule(): Promise<void> {
-    this.#dirty = false;
-    while (!this.#closing && this.#jobs.size < workerCount) {
-      const work = await this.#claimWithRetry();
-      if (work === undefined) break;
-      if (this.#closing) {
-        await this.#mark(work, "unknown", unknownOutcome);
-        break;
-      }
-      const job = this.#run(work)
-        .catch(this.#reportError)
-        .finally(() => {
-          this.#jobs.delete(job);
-          this.wake();
-        });
-      this.#jobs.add(job);
-    }
-  }
-
-  async #claimWithRetry(): Promise<Work | undefined> {
-    // A rejected claim has committed no invocation marker or external effect.
-    for (let retry = 0; ; retry++) {
-      try {
-        return await this.#claim();
-      } catch (cause) {
-        if (
-          retry >= 2 ||
-          !(cause instanceof PersistenceError) ||
-          cause.code !== "conflict"
-        )
-          throw cause;
-      }
-    }
-  }
-
-  async #claim(): Promise<Work | undefined> {
+  const claim = Effect.fn("ServiceWorker.claim")(function* () {
     let work: Work | undefined;
-    try {
-      return await this.#binding.persistence.transaction(async (tx) => {
-        for (const execution of await listServiceExecutions(tx)) {
-          const attempt = currentAttempt(execution);
-          if (attempt.state !== "pending") continue;
-          const process = await getProcessInstance(tx, execution.instanceId);
-          if (
-            !process ||
-            process.versionId !== execution.versionId ||
-            process.status !== "active"
-          ) {
-            await replaceCurrentAttempt(
-              tx,
-              execution,
-              ended(attempt, "unknown", unknownOutcome),
+    return yield* transactions
+      .run((tx) =>
+        Effect.gen(function* () {
+          for (const execution of yield* listServiceExecutions(tx)) {
+            const attempt = currentAttempt(execution);
+            if (attempt.state !== "pending") continue;
+            const process = yield* getProcessInstance(tx, execution.instanceId);
+            if (
+              !process ||
+              process.versionId !== execution.versionId ||
+              process.status !== "active"
+            ) {
+              yield* endAttempt(
+                tx,
+                execution,
+                attempt,
+                "unknown",
+                unknownOutcome,
+              );
+              continue;
+            }
+            if (
+              attempt.capturedVersion !== undefined &&
+              attempt.capturedVersion !== process.dataVersion
+            ) {
+              yield* endAttempt(tx, execution, attempt, "conflict", conflict);
+              continue;
+            }
+            const version = yield* getModelVersion(tx, execution.versionId);
+            if (!version)
+              return yield* Effect.die(
+                new TypeError("Service task model version is unavailable"),
+              );
+            const instance = compileVersion(version).restore(
+              process.workflowSnapshot,
             );
-            continue;
+            if (
+              instance.status !== "running" ||
+              !instance.activities.some(({ id }) => id === execution.activityId)
+            ) {
+              yield* endAttempt(
+                tx,
+                execution,
+                attempt,
+                "failed",
+                inactiveActivity,
+              );
+              continue;
+            }
+            const claimed = {
+              ...attempt,
+              state: "running",
+              startedAt: yield* timestamp,
+            } as const;
+            yield* replaceCurrentAttempt(tx, execution, claimed);
+            work = { execution, attempt: claimed };
+            return work;
           }
-          if (
-            attempt.capturedVersion !== undefined &&
-            attempt.capturedVersion !== process.dataVersion
-          ) {
-            await replaceCurrentAttempt(
-              tx,
-              execution,
-              ended(attempt, "conflict", conflict),
-            );
-            continue;
-          }
-          const version = await getModelVersion(tx, execution.versionId);
-          if (!version)
-            throw new TypeError("Service task model version is unavailable");
-          const instance = compileVersion(version).restore(
-            process.workflowSnapshot,
-          );
-          if (
-            instance.status !== "running" ||
-            !instance.activities.some(({ id }) => id === execution.activityId)
-          ) {
-            await replaceCurrentAttempt(
-              tx,
-              execution,
-              ended(attempt, "failed", inactiveActivity),
-            );
-            continue;
-          }
-          const claimed = {
-            ...attempt,
-            state: "running",
-            startedAt: new Date().toISOString(),
-          } as const;
-          await replaceCurrentAttempt(tx, execution, claimed);
-          work = { execution, attempt: claimed };
-          return work;
-        }
-        return undefined;
-      });
-    } catch (cause) {
-      if (
-        work &&
-        cause instanceof PersistenceError &&
-        cause.code === "commit-unknown"
+          return undefined;
+        }),
       )
-        await this.#mark(work, "unknown", unknownOutcome);
-      throw cause;
-    }
-  }
+      .pipe(
+        Effect.tapError((cause) =>
+          work && cause._tag === "CommitUnknown"
+            ? mark(work, "unknown", unknownOutcome).pipe(
+                Effect.catchCause(handleFailure),
+              )
+            : Effect.void,
+        ),
+      );
+  });
+  const claimAvailable = claim().pipe(
+    Effect.retry({
+      times: 2,
+      while: (cause) => cause._tag === "StorageConflict",
+    }),
+  );
 
-  async #invoke(work: Work): Promise<Outcome> {
+  const invoke = Effect.fn("ServiceWorker.invoke")(function* (work: Work) {
     const { execution, attempt } = work;
-    const handler = this.#binding.handlers.get(execution.handler);
+    const handler = handlers.get(execution.handler);
     if (
       !handler ||
       !matchesPorts(handler.inputs, execution.inputs) ||
       !matchesPorts(handler.outputs, execution.outputs)
     )
-      return { status: "failed", diagnostic: missingHandler };
-    let output: ProcessData;
-    try {
-      const inputs = decodeProcessData(handler.inputs, attempt.inputs);
-      output = await handler.invoke(inputs, {
-        instanceId: execution.instanceId,
-        versionId: execution.versionId,
-        executionId: execution.id,
-        attemptId: attempt.id,
-      });
-    } catch {
-      return { status: "failed", diagnostic: handlerFailure };
-    }
-    try {
-      const wire = Object.fromEntries(
-        Object.entries(output).map(([key, value]) => {
-          if (
-            value === undefined ||
-            !Object.hasOwn(handler.outputs, key) ||
-            handler.outputs[key] !== value.kind
-          )
-            throw new TypeError("Service output does not match its schema");
-          // Reject malformed runtime values before converting a long to its string representation.
-          if (value.kind === "long" && typeof value.value !== "bigint")
-            throw new TypeError("Long service output must be a bigint");
-          return [key, encodeProcessValue(value)];
+      return { status: "failed", diagnostic: missingHandler } satisfies Outcome;
+    return yield* Effect.try({
+      try: () => decodeProcessData(handler.inputs, attempt.inputs),
+      catch: () => handlerFailure,
+    }).pipe(
+      Effect.flatMap((inputs) =>
+        handler
+          .invoke(inputs, {
+            instanceId: execution.instanceId,
+            versionId: execution.versionId,
+            executionId: execution.id,
+            attemptId: attempt.id,
+          })
+          .pipe(Effect.mapError(() => handlerFailure)),
+      ),
+      Effect.flatMap((output: ProcessData) =>
+        Effect.try({
+          try: () => {
+            const wire = Object.fromEntries(
+              Object.entries(output).map(([key, value]) => {
+                if (
+                  value === undefined ||
+                  !Object.hasOwn(handler.outputs, key) ||
+                  handler.outputs[key] !== value.kind
+                )
+                  throw new TypeError(
+                    "Service output does not match its schema",
+                  );
+                // Reject malformed runtime values before converting a long to its string representation.
+                if (value.kind === "long" && typeof value.value !== "bigint")
+                  throw new TypeError("Long service output must be a bigint");
+                return [key, encodeProcessValue(value)];
+              }),
+            );
+            return {
+              status: "succeeded",
+              result: validateResult(execution.outputs, wire),
+            } satisfies Outcome;
+          },
+          catch: () => invalidResult,
         }),
-      );
-      return {
-        status: "succeeded",
-        result: validateResult(execution.outputs, wire),
-      };
-    } catch {
-      return { status: "failed", diagnostic: invalidResult };
-    }
-  }
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.succeed({
+              status: "failed",
+              diagnostic: Cause.findErrorOption(cause).pipe(
+                Option.getOrElse(() => handlerFailure),
+              ),
+            } satisfies Outcome),
+      ),
+    );
+  });
 
-  async #run(work: Work): Promise<void> {
-    // The claim transaction committed before any extension code is invoked.
-    const outcome = await this.#invoke(work);
-    if (this.#closed) return;
-    const settlement = this.#settle(work, outcome);
-    this.#settlements.add(settlement);
-    try {
-      await settlement;
-    } finally {
-      this.#settlements.delete(settlement);
-    }
-  }
+  const settle = Effect.fn("ServiceWorker.settle")(
+    (work: Work, outcome: Outcome) => {
+      if (outcome.status === "failed")
+        return mark(work, "failed", outcome.diagnostic);
 
-  async #settle(work: Work, outcome: Outcome): Promise<void> {
-    if (outcome.status === "failed") {
-      await this.#mark(work, "failed", outcome.diagnostic);
-      return;
-    }
-    try {
-      await this.#binding.persistence.transaction(async (tx) => {
-        const execution = await getServiceExecution(tx, work.execution.id);
-        if (!execution) return;
-        const attempt = currentAttempt(execution);
-        if (attempt.id !== work.attempt.id || attempt.state !== "running")
-          return;
+      return transactions
+        .run((tx) =>
+          Effect.gen(function* () {
+            const execution = yield* getServiceExecution(tx, work.execution.id);
+            if (!execution) return;
+            const attempt = currentAttempt(execution);
+            if (attempt.id !== work.attempt.id || attempt.state !== "running")
+              return;
 
-        const process = await getProcessInstance(tx, execution.instanceId);
-        const version = await getModelVersion(tx, execution.versionId);
-        if (
-          !process ||
-          !version ||
-          process.versionId !== version.id ||
-          process.status !== "active"
-        ) {
-          await replaceCurrentAttempt(
-            tx,
-            execution,
-            ended(attempt, "unknown", unknownOutcome),
-          );
-          return;
-        }
-        if (
-          attempt.capturedVersion !== undefined &&
-          attempt.capturedVersion !== process.dataVersion
-        ) {
-          await replaceCurrentAttempt(
-            tx,
-            execution,
-            ended(attempt, "conflict", conflict),
-          );
-          return;
-        }
-        const workflow = compileVersion(version);
-        const next = workflow.completeActivity(
-          workflow.restore(process.workflowSnapshot),
-          execution.activityId,
+            const process = yield* getProcessInstance(tx, execution.instanceId);
+            const version = yield* getModelVersion(tx, execution.versionId);
+            if (
+              !process ||
+              !version ||
+              process.versionId !== version.id ||
+              process.status !== "active"
+            ) {
+              yield* endAttempt(
+                tx,
+                execution,
+                attempt,
+                "unknown",
+                unknownOutcome,
+              );
+              return;
+            }
+            if (
+              attempt.capturedVersion !== undefined &&
+              attempt.capturedVersion !== process.dataVersion
+            ) {
+              yield* endAttempt(tx, execution, attempt, "conflict", conflict);
+              return;
+            }
+            const workflow = compileVersion(version);
+            const next = workflow.completeActivity(
+              workflow.restore(process.workflowSnapshot),
+              execution.activityId,
+            );
+            if (next.executedNodeId !== execution.bpmnElementId)
+              return yield* Effect.die(
+                new Error("Workflow did not accept the service result"),
+              );
+
+            const progressed = yield* driveInstance(
+              tx,
+              {
+                ...applyResult(process, execution.outputs, outcome.result),
+                workflowSnapshot: next.instance.snapshot(),
+              },
+              version,
+            ).pipe(
+              Effect.catchIf(
+                (error) => error instanceof RecipientResolutionError,
+                (error) =>
+                  Effect.gen(function* () {
+                    yield* recordAssignmentIssue(
+                      tx,
+                      process.id,
+                      { kind: "service-task", id: execution.id },
+                      error.bpmnElementId,
+                      attempt.id,
+                    );
+                    yield* endAttempt(
+                      tx,
+                      execution,
+                      attempt,
+                      "unknown",
+                      unknownOutcome,
+                    );
+                    return undefined;
+                  }),
+              ),
+            );
+            if (progressed === undefined) return;
+            yield* saveProcessInstance(tx, progressed);
+            const endedAt = yield* timestamp;
+            yield* replaceCurrentAttempt(tx, execution, {
+              ...attempt,
+              state: "completed",
+              result: outcome.result,
+              endedAt,
+            });
+            yield* clearAssignmentIssue(tx, process.id, {
+              kind: "service-task",
+              id: execution.id,
+            });
+          }),
+        )
+        .pipe(
+          Effect.catchCause((cause) => {
+            const failure = Cause.findErrorOption(cause);
+            return Option.exists(
+              failure,
+              (error) => error._tag === "StorageConflict",
+            )
+              ? mark(work, "conflict", storageConflict)
+              : mark(work, "unknown", unknownOutcome);
+          }),
         );
-        if (next.executedNodeId !== execution.bpmnElementId)
-          throw new Error("Workflow did not accept the service result");
-        let progressed: typeof process;
-        try {
-          progressed = await driveInstance(
-            tx,
-            {
-              ...applyResult(process, execution.outputs, outcome.result),
-              workflowSnapshot: next.instance.snapshot(),
-            },
-            version,
-          );
-        } catch (error) {
-          if (!(error instanceof RecipientResolutionError)) throw error;
-          await recordAssignmentIssue(
-            tx,
-            process.id,
-            { kind: "service-task", id: execution.id },
-            error.bpmnElementId,
-            attempt.id,
-          );
-          await replaceCurrentAttempt(
-            tx,
-            execution,
-            ended(attempt, "unknown", unknownOutcome),
-          );
-          return;
-        }
-        await saveProcessInstance(tx, progressed);
-        // The completed attempt is the successful audit entry and retains its historical result.
-        await replaceCurrentAttempt(tx, execution, {
-          ...attempt,
-          state: "completed",
-          result: outcome.result,
-          endedAt: new Date().toISOString(),
-        });
-        await clearAssignmentIssue(tx, process.id, {
-          kind: "service-task",
-          id: execution.id,
-        });
-      });
-    } catch (cause) {
-      if (cause instanceof PersistenceError && cause.code === "conflict") {
-        await this.#mark(work, "conflict", storageConflict);
-      } else {
-        // If commit actually succeeded, this conditional write leaves it alone.
-        await this.#mark(work, "unknown", unknownOutcome);
+    },
+  );
+
+  const run = Effect.fn("ServiceWorker.run")(function* (work: Work) {
+    // Claim committed before any extension code starts. Only the external
+    // invocation is interruptible once the job has been admitted.
+    const outcome = yield* invoke(work);
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        if ((yield* Ref.get(phase)) !== "stopping")
+          yield* settle(work, outcome);
+      }),
+    );
+  });
+
+  const fill = Effect.gen(function* () {
+    while (
+      (yield* Ref.get(phase)) === "open" &&
+      (yield* Ref.get(active)) < workerCount
+    ) {
+      const work = yield* claimAvailable;
+      if (work === undefined) return;
+      if ((yield* Ref.get(phase)) !== "open") {
+        yield* mark(work, "unknown", unknownOutcome);
+        return;
       }
+      yield* Ref.update(active, (count) => count + 1);
+      yield* FiberSet.run(
+        jobs,
+        run(work).pipe(
+          Effect.onInterrupt(() =>
+            Ref.get(phase).pipe(
+              Effect.flatMap((current) =>
+                current === "stopping"
+                  ? Effect.void
+                  : mark(work, "unknown", unknownOutcome),
+              ),
+            ),
+          ),
+          Effect.catchCause(handleFailure),
+          Effect.ensuring(
+            Effect.andThen(
+              Ref.update(active, (count) => count - 1),
+              signal,
+            ),
+          ),
+          Effect.interruptible,
+        ),
+      );
     }
-  }
+  });
 
-  async #mark(
-    work: Work,
-    state: "unknown" | "conflict" | "failed",
-    diagnostic: ServiceDiagnostic,
-  ): Promise<void> {
-    await this.#binding.persistence.transaction(async (tx) => {
-      const current = await getServiceExecution(tx, work.execution.id);
-      if (!current) return;
-      const attempt = currentAttempt(current);
-      if (attempt.id === work.attempt.id && attempt.state === "running")
-        await replaceCurrentAttempt(
-          tx,
-          current,
-          ended(attempt, state, diagnostic),
+  const coordinator = yield* Effect.forkIn(workerScope)(
+    Effect.gen(function* () {
+      while ((yield* Ref.get(phase)) === "open") {
+        yield* Queue.take(pending);
+        yield* Effect.catchCause(fill, handleFailure);
+      }
+    }).pipe(Effect.interruptible),
+  );
+
+  yield* Scope.provide(
+    Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        yield* Ref.set(phase, "draining");
+        yield* signal;
+        // Finish a claim already in progress before counting the grace interval.
+        yield* Fiber.await(coordinator);
+        const settled = yield* FiberSet.awaitEmpty(jobs).pipe(
+          Effect.as(true),
+          Effect.interruptible,
+          Effect.timeoutOrElse({
+            duration: shutdownGraceMs,
+            orElse: () => Effect.succeed(false),
+          }),
         );
-    });
-  }
-}
+        yield* Ref.set(phase, "stopping");
+        // This waits for DB writes already in progress and interrupts any open
+        // external calls. Only then can the recovery transaction inspect state.
+        yield* FiberSet.clear(jobs);
+        if (!settled || (yield* Ref.get(needsRecovery)))
+          yield* Effect.orDie(recoverInterrupted);
+      }),
+    ),
+    workerScope,
+  );
+
+  return { wake } satisfies ServiceRunner;
+});

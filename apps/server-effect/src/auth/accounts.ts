@@ -1,4 +1,6 @@
-import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import type { JsonValue } from "@getriebe/persistence";
+import { Effect } from "effect";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 
 export type Permission = "admin" | "model_manage" | "process_start";
 
@@ -80,61 +82,59 @@ function readAccount(
   };
 }
 
-export async function getAccount(
+export const getAccount = Effect.fn("Accounts.getAccount")(function* (
   tx: StorageTransaction,
   id: string,
-): Promise<Account | undefined> {
-  return readAccount(await tx.get("accounts", id), id);
-}
+) {
+  return readAccount(yield* tx.get("accounts", id), id);
+});
 
-export async function listAccounts(
+export const listAccounts = Effect.fn("Accounts.listAccounts")(function* (
   tx: StorageTransaction,
-): Promise<readonly Account[]> {
+) {
   const accounts: Account[] = [];
-  for (const { id, value } of await tx.list("accounts")) {
+  for (const { id, value } of yield* tx.list("accounts")) {
     const account = readAccount(value, id);
     if (account !== undefined) accounts.push(account);
   }
   return accounts;
-}
+});
 
-export async function deleteAccount(
+export const deleteAccount = Effect.fn("Accounts.deleteAccount")(function* (
   tx: StorageTransaction,
   id: string,
-): Promise<void> {
-  await tx.delete("accounts", id);
-}
+) {
+  yield* tx.delete("accounts", id);
+});
 
-export async function findAccountByUsername(
-  tx: StorageTransaction,
-  username: string,
-): Promise<Account | undefined> {
-  for (const entry of await tx.list("accounts")) {
+export const findAccountByUsername = Effect.fn(
+  "Accounts.findAccountByUsername",
+)(function* (tx: StorageTransaction, username: string) {
+  for (const entry of yield* tx.list("accounts")) {
     const account = readAccount(entry.value, entry.id);
     if (account?.username === username) {
       return account;
     }
   }
   return undefined;
-}
+});
 
-export async function saveAccount(
+export const saveAccount = Effect.fn("Accounts.saveAccount")(function* (
   tx: StorageTransaction,
   account: Account,
-): Promise<void> {
+) {
   const { id, ...record } = account;
-  await tx.put("accounts", id, record);
-}
+  yield* tx.put("accounts", id, record);
+});
 
-export async function getActiveAccount(
-  tx: StorageTransaction,
-  actor: SessionActor,
-): Promise<Account | undefined> {
-  const account = await getAccount(tx, actor.userId);
-  return account?.active && account.sessionVersion === actor.sessionVersion
-    ? account
-    : undefined;
-}
+export const getActiveAccount = Effect.fn("Accounts.getActiveAccount")(
+  function* (tx: StorageTransaction, actor: SessionActor) {
+    const account = yield* getAccount(tx, actor.userId);
+    return account?.active && account.sessionVersion === actor.sessionVersion
+      ? account
+      : undefined;
+  },
+);
 
 export function profileOf(account: Account): Profile {
   return {

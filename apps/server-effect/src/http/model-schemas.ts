@@ -1,0 +1,177 @@
+import { Schema } from "effect";
+import { HttpApiSchema } from "effect/http-api";
+
+const diagnostic = Schema.Struct({
+  severity: Schema.Literals(["error", "warning", "info"]),
+  code: Schema.String,
+  message: Schema.String,
+  elementId: Schema.optionalKey(Schema.String),
+  line: Schema.optionalKey(Schema.Int),
+  column: Schema.optionalKey(Schema.Int),
+});
+
+const counterexample = Schema.Struct({
+  kind: Schema.Literals(["concrete", "abstract"]),
+  steps: Schema.Array(
+    Schema.Struct({
+      elementId: Schema.String,
+      flowId: Schema.optionalKey(Schema.String),
+      outcome: Schema.optionalKey(
+        Schema.Literals(["repeat", "skip", "no-route"]),
+      ),
+    }),
+  ),
+  elementId: Schema.optionalKey(Schema.String),
+});
+
+const behavioralCheck = Schema.Struct({
+  property: Schema.Literals([
+    "deadlock-freedom",
+    "option-to-complete",
+    "clean-completion",
+    "element-executability",
+    "xor-route-coverage",
+  ]),
+  result: Schema.Literals(["proven", "violated", "unknown", "not_checked"]),
+  message: Schema.String,
+  assumptions: Schema.Array(Schema.String),
+  limits: Schema.Struct({
+    maxStates: Schema.Int,
+    maxTransitions: Schema.Int,
+    maxLiveTokens: Schema.Int,
+  }),
+  counterexample: Schema.optionalKey(counterexample),
+});
+
+export const modelValidationBody = Schema.Struct({
+  deployable: Schema.Boolean,
+  checkerVersion: Schema.String,
+  structure: Schema.Literals(["valid", "invalid", "unknown"]),
+  diagnostics: Schema.Array(diagnostic),
+  behavioralChecks: Schema.Array(behavioralCheck),
+});
+
+export const deploymentBody = Schema.Struct({
+  id: Schema.String,
+  modelId: Schema.String,
+  versionId: Schema.String,
+  deployedAt: Schema.String,
+  versionNumber: Schema.Int,
+  validation: modelValidationBody,
+});
+
+export const modelBody = Schema.Struct({
+  id: Schema.String,
+  bpmnIdentity: Schema.Struct({
+    targetNamespace: Schema.String,
+    processId: Schema.String,
+  }),
+  startable: Schema.Boolean,
+  defaultVersionId: Schema.optionalKey(Schema.String),
+});
+
+const versionFields = {
+  id: Schema.String,
+  modelId: Schema.String,
+  deploymentId: Schema.String,
+  deployedAt: Schema.String,
+  versionNumber: Schema.Int,
+  archived: Schema.Boolean,
+};
+
+export const versionSummaryBody = Schema.Struct(versionFields);
+
+export const versionBody = Schema.Struct({
+  ...versionFields,
+  validation: modelValidationBody,
+  roleBindings: Schema.Array(
+    Schema.Struct({
+      bpmnResourceId: Schema.String,
+      roleKey: Schema.String,
+      roleName: Schema.String,
+    }),
+  ),
+});
+
+const modelHistoryFields = {
+  id: Schema.String,
+  event: Schema.Literals(["deployed", "archived", "reactivated"]),
+  versionId: Schema.String,
+  at: Schema.String,
+};
+
+export const modelHistoryBody = Schema.Union([
+  Schema.Struct({
+    ...modelHistoryFields,
+    origin: Schema.Literal("user"),
+    actor: Schema.Struct({ id: Schema.String, displayName: Schema.String }),
+  }),
+  Schema.Struct({
+    ...modelHistoryFields,
+    origin: Schema.Literal("system"),
+  }),
+]);
+
+export const startSchemaBody = Schema.Struct({
+  modelId: Schema.String,
+  versionId: Schema.String,
+  schema: Schema.Struct({
+    $schema: Schema.String,
+    type: Schema.String,
+    properties: Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        type: Schema.String,
+        "x-getriebe-type": Schema.Literals([
+          "string",
+          "boolean",
+          "long",
+          "decimal",
+        ]),
+      }),
+    ),
+    required: Schema.Array(Schema.String),
+    additionalProperties: Schema.Boolean,
+  }),
+});
+
+export const capabilityIds = [
+  "sequence",
+  "xor",
+  "and",
+  "expressions",
+  "typed-data",
+  "graph-loop",
+  "activity-loop",
+  "user-task",
+  "personal-assignment",
+  "service-task",
+] as const;
+
+export const capabilitiesBody = Schema.Struct({
+  implementation: Schema.Struct({
+    name: Schema.String,
+    version: Schema.String,
+  }),
+  catalog: Schema.Struct({ id: Schema.String, version: Schema.String }),
+  features: Schema.Array(
+    Schema.Struct({
+      id: Schema.Literals(capabilityIds),
+      status: Schema.Literals(["supported", "unsupported"]),
+    }),
+  ),
+});
+
+export const bpmnSubmission = Schema.String.pipe(
+  HttpApiSchema.asText({ contentType: "application/xml" }),
+);
+
+export const bpmnResponse = HttpApiSchema.WithHeaders(
+  Schema.String.pipe(
+    HttpApiSchema.asText({ contentType: "application/xml; charset=utf-8" }),
+  ),
+  {
+    "content-security-policy": Schema.Literal("sandbox"),
+    "x-content-type-options": Schema.Literal("nosniff"),
+  },
+);

@@ -1,0 +1,51 @@
+import { Data, Effect } from "effect";
+import type { Account } from "../auth/accounts.ts";
+import { canReadProcessInstance } from "../instances/access.ts";
+import { compileVersion } from "../instances/execution.ts";
+import { getProcessInstance } from "../instances/repository.ts";
+import { getModelVersion } from "../models/versions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
+import {
+  getServiceExecution,
+  retryServiceTask,
+  ServiceRetryRejected,
+} from "./repository.ts";
+
+export class ServiceExecutionNotFound extends Data.TaggedError(
+  "ServiceExecutionNotFound",
+) {}
+
+export class ServiceRetryForbidden extends Data.TaggedError(
+  "ServiceRetryForbidden",
+) {}
+
+export const readableExecution = Effect.fn("ServiceTask.readableExecution")(
+  function* (tx: StorageTransaction, id: string, actor: Account) {
+    const execution = yield* getServiceExecution(tx, id);
+    if (execution === undefined) return yield* new ServiceExecutionNotFound();
+    const instance = yield* getProcessInstance(tx, execution.instanceId);
+    if (
+      instance === undefined ||
+      !(yield* canReadProcessInstance(tx, actor, instance))
+    )
+      return yield* new ServiceExecutionNotFound();
+    return { execution, instance };
+  },
+);
+
+export const retryServiceExecution = Effect.fn("ServiceTask.retryExecution")(
+  function* (tx: StorageTransaction, id: string, actor: Account) {
+    if (!actor.permissions.includes("admin"))
+      return yield* new ServiceRetryForbidden();
+    const { execution, instance } = yield* readableExecution(tx, id, actor);
+    const version = yield* getModelVersion(tx, execution.versionId);
+    const workflow =
+      version && compileVersion(version).restore(instance.workflowSnapshot);
+    if (
+      workflow?.status !== "running" ||
+      !workflow.activities.some(({ id }) => id === execution.activityId)
+    )
+      return yield* new ServiceRetryRejected({ reason: "service-not-active" });
+    return yield* retryServiceTask(tx, execution, actor, instance);
+  },
+);

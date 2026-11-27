@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
+import { Effect } from "effect";
+import type {
+  StorageTransaction,
+  TransactionService,
+} from "../persistence/transactions.ts";
 import { type Account, saveAccount } from "./accounts.ts";
 import { hashPassword } from "./password.ts";
 
@@ -23,8 +27,10 @@ export class StartupConfigurationError extends Error {
   }
 }
 
-export async function hasInitialized(tx: StorageTransaction): Promise<boolean> {
-  return (await tx.get("server", "initialized")) === true;
+export function hasInitialized(tx: StorageTransaction) {
+  return tx
+    .get("server", "initialized")
+    .pipe(Effect.map((marker) => marker === true));
 }
 
 type InitialAccount = Pick<
@@ -58,11 +64,11 @@ const demoAccounts: readonly InitialAccount[] = [
   },
 ];
 
-export async function bootstrapAccounts(
-  persistence: Persistence,
+export const bootstrapAccounts = Effect.fn("Auth.bootstrapAccounts")(function* (
+  transactions: TransactionService,
   options: BootstrapOptions,
-): Promise<void> {
-  if (await persistence.transaction(hasInitialized)) {
+) {
+  if (yield* transactions.run(hasInitialized)) {
     return;
   }
 
@@ -72,8 +78,10 @@ export async function bootstrapAccounts(
     initial = demoAccounts;
   } else {
     if (options.administrator === undefined) {
-      throw new StartupConfigurationError(
-        "A new non-demo installation requires an administrator password",
+      return yield* Effect.fail(
+        new StartupConfigurationError(
+          "A new non-demo installation requires an administrator password",
+        ),
       );
     }
     const { username = "admin", password } = options.administrator;
@@ -84,8 +92,10 @@ export async function bootstrapAccounts(
       password.length === 0 ||
       password.length > maxPasswordLength
     ) {
-      throw new StartupConfigurationError(
-        "Initial administrator credentials have invalid lengths or whitespace",
+      return yield* Effect.fail(
+        new StartupConfigurationError(
+          "Initial administrator credentials have invalid lengths or whitespace",
+        ),
       );
     }
     initial = [
@@ -99,35 +109,43 @@ export async function bootstrapAccounts(
     ];
   }
 
-  const accounts = await Promise.all(
-    initial.map(
-      async ({ password, ...account }): Promise<Account> => ({
-        ...account,
-        id: randomUUID(),
-        active: true,
-        passwordHash: await hashPassword(password),
-        sessionVersion: randomUUID(),
+  const accounts = yield* Effect.forEach(
+    initial,
+    ({ password, ...account }) =>
+      Effect.gen(function* () {
+        const id = yield* Effect.sync(randomUUID);
+        const passwordHash = yield* hashPassword(password);
+        const sessionVersion = yield* Effect.sync(randomUUID);
+        return {
+          ...account,
+          id,
+          active: true,
+          passwordHash,
+          sessionVersion,
+        } satisfies Account;
       }),
-    ),
+    { concurrency: "unbounded" },
   );
 
-  await persistence.transaction(async (tx) => {
-    if (await hasInitialized(tx)) {
-      return;
-    }
-    if ((await tx.list("accounts")).length > 0) {
-      throw new StartupConfigurationError(
-        "Existing accounts lack the server initialization marker",
-      );
-    }
+  yield* transactions.run((tx) =>
+    Effect.gen(function* () {
+      if (yield* hasInitialized(tx)) return;
+      if ((yield* tx.list("accounts")).length > 0) {
+        return yield* Effect.fail(
+          new StartupConfigurationError(
+            "Existing accounts lack the server initialization marker",
+          ),
+        );
+      }
 
-    if (demo) {
-      await tx.put("roles", "requester", { name: "Requester" });
-      await tx.put("roles", "reviewer", { name: "Reviewer" });
-    }
-    for (const account of accounts) {
-      await saveAccount(tx, account);
-    }
-    await tx.put("server", "initialized", true);
-  });
-}
+      if (demo) {
+        yield* tx.put("roles", "requester", { name: "Requester" });
+        yield* tx.put("roles", "reviewer", { name: "Reviewer" });
+      }
+      for (const account of accounts) {
+        yield* saveAccount(tx, account);
+      }
+      yield* tx.put("server", "initialized", true);
+    }),
+  );
+});

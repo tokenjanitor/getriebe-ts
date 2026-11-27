@@ -1,5 +1,4 @@
-import type { Persistence } from "@getriebe/persistence";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import {
   HttpApi,
   HttpApiBuilder,
@@ -8,6 +7,8 @@ import {
   HttpApiSchema,
 } from "effect/http-api";
 import { hasInitialized } from "../auth/bootstrap.ts";
+import type { TransactionService } from "../persistence/transactions.ts";
+import { apiIdentifier } from "./api-support.ts";
 
 const noStore = { "cache-control": Schema.Literal("no-store") };
 const ready = HttpApiSchema.WithHeaders(
@@ -21,22 +22,22 @@ const unavailable = HttpApiSchema.WithHeaders(
   noStore,
 );
 
-const api = HttpApi.make("getriebe-health").add(
-  HttpApiGroup.make("health").add(
-    HttpApiEndpoint.get("ready", "/api/v1/health/ready", {
-      success: ready,
-      error: unavailable,
-    }),
-  ),
+export const healthGroup = HttpApiGroup.make("health").add(
+  HttpApiEndpoint.get("ready", "/api/v1/health/ready", {
+    success: ready,
+    error: unavailable,
+  }),
 );
 
-export function healthRoutes(persistence: Persistence) {
-  const handlers = HttpApiBuilder.group(api, "health", (group) =>
+const api = HttpApi.make(apiIdentifier).add(healthGroup);
+
+export function healthHandlers(transactions: TransactionService) {
+  return HttpApiBuilder.group(api, "health", (group) =>
     group.handle("ready", () =>
       Effect.gen(function* () {
-        const initialized = yield* Effect.tryPromise(() =>
-          persistence.transaction(hasInitialized),
-        ).pipe(Effect.orElseSucceed(() => false));
+        const initialized = yield* transactions
+          .run(hasInitialized)
+          .pipe(Effect.orElseSucceed(() => false));
         const headers = { "cache-control": "no-store" } as const;
         if (!initialized) {
           return yield* Effect.fail(
@@ -53,5 +54,4 @@ export function healthRoutes(persistence: Persistence) {
       }),
     ),
   );
-  return HttpApiBuilder.layer(api).pipe(Layer.provide(handlers));
 }

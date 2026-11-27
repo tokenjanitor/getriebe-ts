@@ -1,4 +1,6 @@
-import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import type { JsonValue } from "@getriebe/persistence";
+import { Effect } from "effect";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 
 const namespace = "process-instances";
 export type InstanceStatus = "active" | "completed";
@@ -122,29 +124,27 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
   };
 }
 
-export async function getProcessInstance(
-  tx: StorageTransaction,
-  id: string,
-): Promise<ProcessInstance | undefined> {
-  const record = await tx.get(namespace, id);
-  return record === undefined ? undefined : readInstance(id, record);
-}
+export const getProcessInstance = Effect.fn("Instances.getProcessInstance")(
+  function* (tx: StorageTransaction, id: string) {
+    const record = yield* tx.get(namespace, id);
+    return record === undefined ? undefined : readInstance(id, record);
+  },
+);
 
-export async function listProcessInstances(
-  tx: StorageTransaction,
-): Promise<readonly ProcessInstance[]> {
-  return (await tx.list(namespace)).map(({ id, value }) =>
-    readInstance(id, value),
-  );
-}
+export const listProcessInstances = Effect.fn("Instances.listProcessInstances")(
+  function* (tx: StorageTransaction) {
+    return (yield* tx.list(namespace)).map(({ id, value }) =>
+      readInstance(id, value),
+    );
+  },
+);
 
-export async function saveProcessInstance(
-  tx: StorageTransaction,
-  instance: ProcessInstance,
-): Promise<void> {
-  const { id, issues, ...record } = instance;
-  await tx.put(namespace, id, {
-    ...record,
-    issues: issues.map((issue) => ({ ...issue })),
-  });
-}
+export const saveProcessInstance = Effect.fn("Instances.saveProcessInstance")(
+  function* (tx: StorageTransaction, instance: ProcessInstance) {
+    const { id, issues, ...record } = instance;
+    yield* tx.put(namespace, id, {
+      ...record,
+      issues: issues.map((issue) => ({ ...issue })),
+    });
+  },
+);

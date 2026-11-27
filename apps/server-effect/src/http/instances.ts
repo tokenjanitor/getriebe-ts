@@ -1,38 +1,100 @@
-import type { Persistence } from "@getriebe/persistence";
-import { Schema } from "effect";
-import { retainUserReference } from "../auth/references.ts";
+import { Effect, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
 import { canReadProcessInstance } from "../instances/access.ts";
 import { assignmentIssues } from "../instances/assignment-issues.ts";
-import { driveInstance, initializeInstance } from "../instances/execution.ts";
 import { publicIssue } from "../instances/issue-view.ts";
 import {
   getProcessInstance,
   listProcessInstances,
   type ProcessInstance,
-  saveProcessInstance,
 } from "../instances/repository.ts";
-import { selectStartableVersion } from "../models/versions.ts";
+import { startProcessInstance } from "../instances/start-instance.ts";
+import type { ModelRegistryConfiguration } from "../models/registry.ts";
+import type { TransactionService } from "../persistence/transactions.ts";
 import {
   serviceExecutionView,
   serviceIssue,
 } from "../services/presentation.ts";
 import { listServiceExecutions } from "../services/repository.ts";
 import { taskSummary } from "../worklist/presentation.ts";
+import { RecipientResolutionError } from "../worklist/recipient.ts";
 import { listTasks } from "../worklist/repository.ts";
-import { requireActor } from "./auth.ts";
-import type { ModelRegistryConfiguration } from "./models.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  pageOf,
+  pageQuery,
+  problem,
+  queryParameter,
+} from "./api-support.ts";
+import { requireActorEffect } from "./auth.ts";
+import {
+  instanceDetailBody,
+  instanceSummaryBody,
+  processData,
+} from "./instance-schema.ts";
+import { modelHttpFailure } from "./models.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem } from "./problems.ts";
-import type { Routes } from "./transport.ts";
+import { HttpProblem, httpEffect, httpFailure } from "./problems.ts";
+import type { QueryValue, RequestContext } from "./transport.ts";
 
-interface StartRequest {
-  readonly versionId?: string;
-  readonly data?: unknown;
-}
+const versionId = Schema.optionalKey(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+);
+
+const StartRequest = Schema.Struct({
+  versionId,
+  data: Schema.optionalKey(processData),
+});
+
+const StartBody = Schema.Struct({
+  versionId,
+  // The selected model determines valid data. Keep domain invalid-data
+  // responses (422) for invalid values instead of rejecting the envelope.
+  data: Schema.optionalKey(Schema.Unknown),
+});
+
+const errors = [problem(401), problem(409), problem(503)] as const;
+
+export const instanceGroup = HttpApiGroup.make("instances")
+  .add(
+    HttpApiEndpoint.post("start", "/api/v1/models/:modelId/instances", {
+      params: { modelId: Schema.String },
+      payload: StartRequest,
+      success: HttpApiSchema.WithHeaders(
+        jsonSuccess(instanceSummaryBody, 201),
+        {
+          location: Schema.String,
+        },
+      ),
+      error: [...errors, problem(404), problem(422)],
+    }),
+    HttpApiEndpoint.get("list", "/api/v1/instances", {
+      query: { ...pageQuery, modelId: queryParameter, status: queryParameter },
+      success: jsonSuccess(pageOf(instanceSummaryBody)),
+      error: errors,
+    }),
+    HttpApiEndpoint.get("get", "/api/v1/instances/:instanceId", {
+      params: { instanceId: Schema.String },
+      success: jsonSuccess(instanceDetailBody),
+      error: [...errors, problem(404)],
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const instanceApi = HttpApi.make(apiIdentifier).add(instanceGroup);
 
 interface InstanceQuery extends PageQuery {
-  readonly modelId?: string;
-  readonly status?: string;
+  readonly modelId?: QueryValue;
+  readonly status?: QueryValue;
 }
 
 function viewOf(instance: ProcessInstance) {
@@ -40,160 +102,206 @@ function viewOf(instance: ProcessInstance) {
   return { id, modelId, versionId, status, createdAt };
 }
 
-function instanceNotFound(): HttpProblem {
-  return new HttpProblem(
-    404,
-    "instance-not-found",
-    "Process instance not found",
-  );
+function startProblem(
+  error: Effect.Error<ReturnType<typeof startProcessInstance>> | HttpProblem,
+): HttpProblem {
+  if (error instanceof RecipientResolutionError)
+    return new HttpProblem(422, error.code, error.message);
+  if (error instanceof HttpProblem) return error;
+  switch (error._tag) {
+    case "ProcessStartForbidden":
+      return new HttpProblem(
+        403,
+        "forbidden",
+        "Process start permission required",
+      );
+    case "InvalidStartData":
+      return new HttpProblem(
+        422,
+        "invalid-data",
+        "Start data does not match the selected model version",
+      );
+    default:
+      return modelHttpFailure(error);
+  }
 }
 
-export function registerInstanceRoutes(
-  app: Routes,
-  persistence: Persistence,
+export function instanceHandlers(
+  transactions: TransactionService,
   modelRegistry: ModelRegistryConfiguration,
-): void {
-  app.post<{ Params: { modelId: string }; Body: StartRequest }>(
-    "/api/v1/models/:modelId/instances",
-    {
-      schema: Schema.Struct({
-        versionId: Schema.optionalKey(
-          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-        ),
-        data: Schema.optionalKey(Schema.Unknown),
-      }),
-    },
-    async (request, reply) => {
-      const { modelId } = request.params;
-      const { versionId, data = {} } = request.body ?? {};
-      const instance = await persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        if (!actor.permissions.includes("process_start")) {
-          throw new HttpProblem(
-            403,
-            "forbidden",
-            "Process start permission required",
-          );
-        }
-        const version = await selectStartableVersion(
-          tx,
-          modelId,
-          versionId,
-          modelRegistry.availableCapabilities,
-        );
-        const started = initializeInstance(version, actor.id, data);
-        const progressed = await driveInstance(tx, started, version);
-        await saveProcessInstance(tx, progressed);
-        await retainUserReference(tx, actor.id);
-        return progressed;
-      });
-
-      return reply
-        .code(201)
-        .header("Cache-Control", "no-store")
-        .header("Location", `/api/v1/instances/${instance.id}`)
-        .send(viewOf(instance));
-    },
-  );
-
-  app.get<{ Querystring: InstanceQuery }>(
-    "/api/v1/instances",
-    async (request, reply) => {
-      const { modelId, status } = request.query;
-      if (
-        modelId !== undefined &&
-        (typeof modelId !== "string" ||
-          modelId.length === 0 ||
-          modelId.length > 128)
-      ) {
-        throw new HttpProblem(
-          400,
-          "invalid-model-filter",
-          "Model ID filter must be a nonempty identifier",
-        );
-      }
-      if (
-        status !== undefined &&
-        status !== "active" &&
-        status !== "completed"
-      ) {
-        throw new HttpProblem(
-          400,
-          "invalid-status-filter",
-          "Instance status must be active or completed",
-        );
-      }
-      reply.header("Cache-Control", "no-store");
-
-      return persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const visible: ProcessInstance[] = [];
-        for (const instance of await listProcessInstances(tx)) {
-          if (
-            (modelId === undefined || instance.modelId === modelId) &&
-            (status === undefined || instance.status === status) &&
-            (await canReadProcessInstance(tx, actor, instance))
-          ) {
-            visible.push(instance);
-          }
-        }
-        const page = paginate(
-          JSON.stringify(["instances", modelId ?? null, status ?? null]),
-          visible,
-          (instance) => `${instance.createdAt}/${instance.id}`,
-          request.query,
-          "descending",
-        );
-        return { ...page, items: page.items.map(viewOf) };
-      });
-    },
-  );
-
-  app.get<{ Params: { instanceId: string } }>(
-    "/api/v1/instances/:instanceId",
-    async (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      return persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const record = await getProcessInstance(tx, request.params.instanceId);
-        if (
-          record === undefined ||
-          !(await canReadProcessInstance(tx, actor, record))
-        ) {
-          throw instanceNotFound();
-        }
-        const services = (await listServiceExecutions(tx)).filter(
-          ({ instanceId }) => instanceId === record.id,
-        );
-        const assignmentProblems = await assignmentIssues(tx, record.id);
-        const serviceIssues = services.flatMap((execution) => {
-          const issue = serviceIssue(execution);
-          const currentAttemptId = execution.attempts.at(-1)?.id;
-          const represented = assignmentProblems.some(
-            (problem) =>
-              problem.serviceExecutionId === execution.id &&
-              problem.attemptId === currentAttemptId,
-          );
-          return issue === undefined || represented ? [] : [issue];
+) {
+  const startInstance = browserHandler(
+    (
+      request: RequestContext<{
+        Params: { modelId: string };
+        Body: typeof StartBody.Type;
+      }>,
+    ) =>
+      Effect.gen(function* () {
+        const { modelId } = request.params;
+        const { versionId, data = {} } = request.body ?? {};
+        const instance = yield* transactions
+          .run((tx) =>
+            requireActorEffect(tx, request).pipe(
+              Effect.flatMap((actor) =>
+                startProcessInstance(
+                  tx,
+                  actor,
+                  {
+                    modelId,
+                    ...(versionId === undefined ? {} : { versionId }),
+                    data,
+                  },
+                  modelRegistry.availableCapabilities,
+                ),
+              ),
+            ),
+          )
+          .pipe(Effect.mapError(startProblem));
+        return HttpApiSchema.withHeaders({
+          body: viewOf(instance),
+          headers: { location: `/api/v1/instances/${instance.id}` },
         });
-        return {
-          ...viewOf(record),
-          data: record.data,
-          issues: [
-            ...record.issues,
-            ...serviceIssues,
-            ...assignmentProblems,
-          ].map((issue) =>
-            actor.permissions.includes("admin") ? issue : publicIssue(issue),
-          ),
-          userTasks: (await listTasks(tx))
-            .filter(
-              (task) => task.instanceId === record.id && task.state === "open",
-            )
-            .map((task) => taskSummary(task, actor)),
-          serviceTasks: services.map(serviceExecutionView),
-        };
-      });
-    },
+      }),
+    { schema: StartBody },
+  );
+
+  const list = browserHandler(
+    (request: RequestContext<{ Querystring: InstanceQuery }>) =>
+      Effect.gen(function* () {
+        const { modelId, status } = request.query;
+        if (
+          modelId !== undefined &&
+          (typeof modelId !== "string" ||
+            modelId.length === 0 ||
+            modelId.length > 128)
+        ) {
+          return yield* Effect.fail(
+            new HttpProblem(
+              400,
+              "invalid-model-filter",
+              "Model ID filter must be a nonempty identifier",
+            ),
+          );
+        }
+        if (
+          status !== undefined &&
+          status !== "active" &&
+          status !== "completed"
+        ) {
+          return yield* Effect.fail(
+            new HttpProblem(
+              400,
+              "invalid-status-filter",
+              "Instance status must be active or completed",
+            ),
+          );
+        }
+
+        return yield* transactions
+          .run((tx) =>
+            Effect.gen(function* () {
+              const actor = yield* requireActorEffect(tx, request);
+              const instances = yield* listProcessInstances(tx);
+              const visible: ProcessInstance[] = [];
+              for (const instance of instances) {
+                if (
+                  (modelId === undefined || instance.modelId === modelId) &&
+                  (status === undefined || instance.status === status) &&
+                  (yield* canReadProcessInstance(tx, actor, instance))
+                ) {
+                  visible.push(instance);
+                }
+              }
+              const page = yield* httpEffect(() =>
+                paginate(
+                  JSON.stringify([
+                    "instances",
+                    modelId ?? null,
+                    status ?? null,
+                  ]),
+                  visible,
+                  (instance) => `${instance.createdAt}/${instance.id}`,
+                  request.query,
+                  "descending",
+                ),
+              );
+              return { ...page, items: page.items.map(viewOf) };
+            }),
+          )
+          .pipe(Effect.mapError(httpFailure));
+      }),
+  );
+
+  const get = browserHandler(
+    (request: RequestContext<{ Params: { instanceId: string } }>) =>
+      Effect.gen(function* () {
+        return yield* transactions
+          .run((tx) =>
+            Effect.gen(function* () {
+              const actor = yield* requireActorEffect(tx, request);
+              const record = yield* getProcessInstance(
+                tx,
+                request.params.instanceId,
+              );
+              if (
+                record === undefined ||
+                !(yield* canReadProcessInstance(tx, actor, record))
+              ) {
+                return yield* Effect.fail(
+                  new HttpProblem(
+                    404,
+                    "instance-not-found",
+                    "Process instance not found",
+                  ),
+                );
+              }
+              const executions = yield* listServiceExecutions(tx);
+              const services = executions.filter(
+                ({ instanceId }) => instanceId === record.id,
+              );
+              const assignmentProblems = yield* assignmentIssues(tx, record.id);
+              const serviceIssues = services.flatMap((execution) => {
+                const issue = serviceIssue(execution);
+                const currentAttemptId = execution.attempts.at(-1)?.id;
+                const represented = assignmentProblems.some(
+                  (problem) =>
+                    problem.serviceExecutionId === execution.id &&
+                    problem.attemptId === currentAttemptId,
+                );
+                return issue === undefined || represented ? [] : [issue];
+              });
+              const tasks = yield* listTasks(tx);
+              return {
+                ...viewOf(record),
+                data: record.data,
+                issues: [
+                  ...record.issues,
+                  ...serviceIssues,
+                  ...assignmentProblems,
+                ].map((issue) =>
+                  actor.permissions.includes("admin")
+                    ? issue
+                    : publicIssue(issue),
+                ),
+                userTasks: tasks
+                  .filter(
+                    (task) =>
+                      task.instanceId === record.id && task.state === "open",
+                  )
+                  .map((task) => taskSummary(task, actor)),
+                serviceTasks: services.map(serviceExecutionView),
+              };
+            }),
+          )
+          .pipe(Effect.mapError(httpFailure));
+      }),
+  );
+
+  return HttpApiBuilder.group(instanceApi, "instances", (handlers) =>
+    handlers
+      .handleRaw("start", startInstance)
+      .handle("list", list)
+      .handle("get", get),
   );
 }

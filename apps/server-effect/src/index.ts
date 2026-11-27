@@ -3,16 +3,32 @@ export type {
   AdministratorOptions,
   BootstrapOptions,
 } from "./auth/bootstrap.ts";
-export type { LoginCredentials, LoginIdentityProvider } from "./http/auth.ts";
+export {
+  IdentityProviderFailure,
+  type LoginCredentials,
+  type LoginIdentity,
+  type LoginIdentityProvider,
+} from "./auth/identity.ts";
+export { getriebeApi, getriebeOpenApi } from "./http/api.ts";
 export type { ModelRegistryOptions } from "./http/models.ts";
+export {
+  CommitUnknown,
+  StorageConflict,
+  type StorageFailure,
+  StorageFault,
+  type StorageTransaction,
+  StorageUnavailable,
+  type TransactionService,
+} from "./persistence/transactions.ts";
 export type {
-  Server,
   ServerOptions,
   StorageOptions,
 } from "./server.ts";
-export { createServer } from "./server.ts";
+export { makeServer } from "./server.ts";
 export {
+  defineEffectServiceHandler,
   defineServiceHandler,
   type ServiceContext,
   type ServiceHandler,
+  ServiceInvocationError,
 } from "./services/handlers.ts";

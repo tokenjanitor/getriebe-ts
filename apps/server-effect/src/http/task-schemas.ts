@@ -1,0 +1,143 @@
+import { Schema } from "effect";
+
+const person = Schema.Struct({
+  id: Schema.String,
+  displayName: Schema.String,
+});
+
+const wireData = Schema.Record(
+  Schema.String,
+  Schema.Union([Schema.String, Schema.Boolean]),
+);
+
+const resultSchema = Schema.Struct({
+  $schema: Schema.String,
+  type: Schema.String,
+  properties: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      type: Schema.String,
+      "x-getriebe-type": Schema.optionalKey(Schema.String),
+    }),
+  ),
+  required: Schema.Array(Schema.String),
+  additionalProperties: Schema.Boolean,
+});
+
+export const TaskAttemptBody = Schema.Struct({
+  id: Schema.String,
+  taskId: Schema.String,
+  versionId: Schema.String,
+  inputs: wireData,
+  state: Schema.Literals(["current", "completed", "superseded"]),
+  resultSchema,
+  result: Schema.optionalKey(wireData),
+});
+
+const taskSummaryFields = {
+  id: Schema.String,
+  instanceId: Schema.String,
+  modelId: Schema.String,
+  versionId: Schema.String,
+  bpmnElementId: Schema.String,
+  state: Schema.Literals(["open", "completed"]),
+  createdAt: Schema.String,
+  role: Schema.optionalKey(
+    Schema.Struct({
+      key: Schema.String,
+      name: Schema.String,
+    }),
+  ),
+  assignee: Schema.optionalKey(person),
+  actions: Schema.Array(
+    Schema.Literals(["claim", "release", "complete", "start_attempt"]),
+  ),
+};
+
+export const TaskSummaryBody = Schema.Struct(taskSummaryFields);
+
+export const TaskDetailBody = Schema.Struct({
+  ...taskSummaryFields,
+  currentAttempt: Schema.optionalKey(TaskAttemptBody),
+  result: Schema.optionalKey(wireData),
+});
+
+const taskEventFields = {
+  sequence: Schema.Number,
+  at: Schema.String,
+  event: Schema.Literals([
+    "created",
+    "claimed",
+    "released",
+    "completed",
+    "data_conflict",
+    "attempt_started",
+  ]),
+  reason: Schema.optionalKey(
+    Schema.Literals(["manual", "role_revoked", "user_deactivated"]),
+  ),
+  recipient: Schema.optionalKey(person),
+  attemptId: Schema.optionalKey(Schema.String),
+  result: Schema.optionalKey(wireData),
+};
+
+export const TaskEventBody = Schema.Union([
+  Schema.Struct({
+    ...taskEventFields,
+    origin: Schema.Literal("user"),
+    actor: person,
+  }),
+  Schema.Struct({
+    ...taskEventFields,
+    origin: Schema.Literal("system"),
+    causedBy: Schema.optionalKey(person),
+  }),
+]);
+
+const serviceAttemptFields = {
+  id: Schema.String,
+  state: Schema.Literals([
+    "pending",
+    "running",
+    "completed",
+    "failed",
+    "conflict",
+    "unknown",
+  ]),
+  createdAt: Schema.String,
+  startedAt: Schema.optionalKey(Schema.String),
+  endedAt: Schema.optionalKey(Schema.String),
+};
+
+export const ServiceExecutionBody = Schema.Struct({
+  id: Schema.String,
+  instanceId: Schema.String,
+  versionId: Schema.String,
+  bpmnElementId: Schema.String,
+  handler: Schema.String,
+  state: Schema.Literals([
+    "waiting",
+    "running",
+    "completed",
+    "failed",
+    "conflict",
+    "unknown",
+  ]),
+  attempts: Schema.Array(Schema.Struct(serviceAttemptFields)),
+});
+
+export const ServiceAttemptBody = Schema.Struct({
+  ...serviceAttemptFields,
+  executionId: Schema.String,
+  versionId: Schema.String,
+  inputs: wireData,
+  requestedBy: Schema.optionalKey(person),
+  diagnostics: Schema.Array(
+    Schema.Struct({
+      severity: Schema.Literals(["warning", "error"]),
+      code: Schema.String,
+      message: Schema.String,
+    }),
+  ),
+  result: Schema.optionalKey(wireData),
+});

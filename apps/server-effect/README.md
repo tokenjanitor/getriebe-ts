@@ -5,6 +5,8 @@ Effect v4 for HTTP routing, request decoding, dependency layers, scoped resource
 and typed HTTP failures. User-task operations, model management, and service
 dispatch use the same workflow engine packages as the other server apps.
 The application maintains its own HTTP routes, session store, and host lifecycle.
+The [Effect application design](docs/effect-design.md) describes the typed
+application commands, transaction adapter, scoped service dispatcher, and CLI.
 
 ## Run locally
 
@@ -28,17 +30,17 @@ database for this app. If no URL is set, the CLI uses database
 
 ## Decisions
 
-- Effect `HttpRouter` matches routes and `NodeHttpServer` serves them. Readiness
-  uses an `HttpApi` contract with typed 200 and 503 responses. The browser and
-  workflow routes use the router directly for their shared CSRF checks and
-  Problem Details responses. In Effect 4.1.6, the automatic payload decoder
-  returns its own 415 and 413 responses before the handler. This binding keeps
-  control of those responses, rejects excess JSON properties without coercion,
-  and preserves original BPMN XML from bounded UTF-8 input.
+- Effect `NodeHttpServer` serves one `HttpApi` contract for all 46
+  operations under `/api/v1`. Endpoints declare request bodies, path and
+  query parameters, success responses, and Problem Details errors. Mutations
+  that use `handleRaw` keep Getriebe's bounded UTF-8 parser and exact
+  Problem Details for invalid bodies. This also preserves the original XML
+  submitted to the BPMN routes.
 - The transport translates typed request, authorization and persistence failures
   into the shared Problem Details contract. The browser contract uses signed
   random session IDs with server-side expiry, CSRF tokens, origin checks, and rate
-  limits. An optional login identity provider can resolve credentials to an
+  limits via Effect `Cookies` and the in-memory `RateLimiter` store.
+  An optional login identity provider can resolve credentials to an
   existing account. Use cases still check the current account and its rights
   in the same transaction as the operation.
 - Storage and the service worker use Effect layers scoped to the server. The
@@ -46,24 +48,33 @@ database for this app. If no URL is set, the CLI uses database
   listener stops before the worker and storage are released. Once an HTTP
   operation enters its handler, shutdown lets its transaction settle. Effect
   HTTP APIs are marked unstable and their versions are pinned.
-- The scoped storage service uses the shared `node:sqlite` and `pg` adapters.
-  The native [Effect SQL client](https://effect.website/docs/v4/api/effect/sql/SqlClient)
-  masks interruption during transaction control. Its
-  [Node SQLite adapter](https://effect.website/docs/v4/api/sql-sqlite-node/SqliteClient)
-  serializes transactions with `BEGIN IMMEDIATE` on a writable connection. The
-  PostgreSQL adapter can use serializable transactions and checks whether
-  `COMMIT` returned `ROLLBACK`, but a native-driver connection failure is a
-  query error even when raised during `COMMIT`. Using it here would require a
-  separate boundary to classify uncertain commit outcomes and prove that they
-  cannot trigger retries. The shared adapters already report that outcome
-  separately from known conflicts and have tests on both databases.
-- OpenAPI generation for the full REST surface is outside this variant.
-  The storage service uses the common record schema and its schema version
+- Each repository operation returns an Effect over a transaction record
+  interface. The app uses the official `@effect/sql-sqlite-node` and
+  `@effect/sql-pg` adapters. The transaction service preserves the common
+  storage format and distinguishes known aborts from unknown commit outcomes.
+  PostgreSQL uses the standard TLS handshake and applies `PGSSLMODE` when
+  the URL supplies no TLS settings. An explicit URL TLS setting takes
+  precedence. Repeated TLS parameters and `sslnegotiation=direct` are
+  rejected. The server reads `PGPASSWORD` when the URL omits the password.
+  See the [storage design](docs/effect-design.md#native-storage).
+- The storage service uses the common record schema and its schema version
   check. Filtering and pagination follow the reference storage interface and
   run over namespace records. Sessions and rate limits are process local.
   Rate limits are keyed by the socket peer, so clients sharing a reverse proxy
   share its quota. After an orderly restart, authenticate again to access
   persisted state.
+
+## HTTP contract
+
+The app exports `getriebeApi` for `HttpApiClient.make` and
+`getriebeOpenApi()` for an OpenAPI 3.1 document. The document describes the
+session cookie and CSRF header, including the anonymous CSRF handshake and
+cookie rotation on login. In browsers, Fetch manages the same-origin session
+cookie and hides `Set-Cookie` from application code. In Node.js, configure the
+client with a cookie jar. With `HttpApiClient.make`, use `transformClient` to
+add `X-CSRF-Token` to writes. Read the token from the session handshake and
+refresh it after login, when the session rotates. OpenAPI is available through
+the package export.
 
 ## Verify
 
@@ -78,4 +89,5 @@ pnpm check
 Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable database to run the shared
 contract and variant cases for PostgreSQL. The variant tests cover rollback,
 unknown commit outcomes without a retry, alternate login identity, signed
-sessions, readiness failure and recovery, and worker shutdown.
+sessions, readiness failure and recovery, worker shutdown, and reopening
+the same database with both server variants.

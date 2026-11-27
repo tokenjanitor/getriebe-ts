@@ -3,6 +3,7 @@ import type {
   ProcessValue,
   ValueKind,
 } from "@getriebe/process-values";
+import { Data, Effect } from "effect";
 
 export type ServiceFields = Readonly<Record<string, ValueKind>>;
 
@@ -18,11 +19,17 @@ export interface ServiceContext {
   readonly attemptId: string;
 }
 
+export class ServiceInvocationError extends Data.TaggedError(
+  "ServiceInvocationError",
+)<{
+  readonly cause: unknown;
+}> {}
+
 export interface ServiceHandler extends ServiceContract {
   readonly invoke: (
     inputs: ProcessData,
     context: ServiceContext,
-  ) => ProcessData | Promise<ProcessData>;
+  ) => Effect.Effect<ProcessData, ServiceInvocationError>;
 }
 
 type Values<Fields extends ServiceFields> = {
@@ -37,15 +44,34 @@ export function defineServiceHandler<
   const O extends ServiceFields,
 >(
   contract: { readonly inputs: I; readonly outputs: O },
+  run: (input: Values<I>, context: ServiceContext) => Values<O>,
+): ServiceHandler {
+  return defineEffectServiceHandler(contract, (input, context) =>
+    Effect.try({
+      try: () => run(input, context),
+      catch: (cause) => cause,
+    }),
+  );
+}
+
+export function defineEffectServiceHandler<
+  const I extends ServiceFields,
+  const O extends ServiceFields,
+  E,
+>(
+  contract: { readonly inputs: I; readonly outputs: O },
   run: (
     input: Values<I>,
     context: ServiceContext,
-  ) => Values<O> | Promise<Values<O>>,
+  ) => Effect.Effect<Values<O>, E>,
 ): ServiceHandler {
   return {
     inputs: Object.freeze({ ...contract.inputs }),
     outputs: Object.freeze({ ...contract.outputs }),
-    invoke: (input, context) => run(input as Values<I>, context),
+    invoke: (input, context) =>
+      Effect.suspend(() => run(input as Values<I>, context)).pipe(
+        Effect.mapError((cause) => new ServiceInvocationError({ cause })),
+      ),
   };
 }
 

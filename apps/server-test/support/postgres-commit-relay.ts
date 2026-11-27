@@ -30,11 +30,21 @@ function packets(initialStartup: boolean, accept: (packet: Buffer) => void) {
   };
 }
 
-function sqlText(packet: Buffer) {
-  const tag = packet[0];
-  if (tag !== 0x50 && tag !== 0x51) return undefined; // Parse or Query
-  const start = tag === 0x50 ? packet.indexOf(0, 5) + 1 : 5;
-  return packet.toString("utf8", start, packet.indexOf(0, start));
+function frontendSql() {
+  const statements = new Map<string, string>();
+  return (packet: Buffer) => {
+    const tag = packet[0];
+    if (tag === 0x51) return packet.toString("utf8", 5, packet.indexOf(0, 5)); // Query
+    if (tag !== 0x50 && tag !== 0x42) return undefined;
+    const firstEnd = packet.indexOf(0, 5);
+    const secondEnd = packet.indexOf(0, firstEnd + 1);
+    const second = packet.toString("utf8", firstEnd + 1, secondEnd);
+    if (tag === 0x50) {
+      statements.set(packet.toString("utf8", 5, firstEnd), second); // Parse
+      return undefined;
+    }
+    return statements.get(second); // Bind, including cached named statements
+  };
 }
 
 // This relay is test-only and supports plaintext connections to loopback.
@@ -55,8 +65,10 @@ export async function postgresCommitRelay(
     sockets.add(frontend);
     sockets.add(upstream);
     let closing: CommitOutcome | undefined;
+    let forwardingExtendedCommit = false;
     let writes = false;
     let startup = true;
+    const sqlForPacket = frontendSql();
     const close = () => {
       frontend.destroy();
       upstream.destroy();
@@ -95,8 +107,14 @@ export async function postgresCommitRelay(
     frontend.on(
       "data",
       packets(true, (packet) => {
-        if (closing !== undefined) return;
-        const sql = startup ? undefined : sqlText(packet);
+        if (closing !== undefined) {
+          if (forwardingExtendedCommit) {
+            upstream.write(packet);
+            if (packet[0] === 0x53) forwardingExtendedCommit = false; // Sync
+          }
+          return;
+        }
+        const sql = startup ? undefined : sqlForPacket(packet);
         startup = false;
         if (sql?.startsWith("BEGIN")) writes = false;
         if (/^(INSERT INTO|DELETE FROM) getriebe_record\b/.test(sql ?? ""))
@@ -105,7 +123,10 @@ export async function postgresCommitRelay(
           closing = requested;
           requested = undefined;
           if (closing === "rolled-back") upstream.end();
-          else upstream.write(packet);
+          else {
+            forwardingExtendedCommit = packet[0] === 0x42; // Bind
+            upstream.write(packet);
+          }
           return;
         }
         upstream.write(packet);

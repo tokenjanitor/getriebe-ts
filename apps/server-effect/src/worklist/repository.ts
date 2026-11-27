@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { BpmnDataOutput } from "@getriebe/bpmn";
-import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import type { JsonValue } from "@getriebe/persistence";
 import type { Person, TaskActor, TaskAssignment } from "@getriebe/resource";
+import { Clock, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import {
   retainRoleReference,
   retainUserReference,
 } from "../auth/references.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 
 export type WireData = Readonly<Record<string, string | boolean>>;
 
@@ -135,31 +137,31 @@ function decodeTask(value: JsonValue, id: string): UserTask {
   return entry as UserTask;
 }
 
-export async function getTask(
+export const getTask = Effect.fn("Worklist.getTask")(function* (
   tx: StorageTransaction,
   id: string,
-): Promise<UserTask | undefined> {
-  const entry = await tx.get("user-tasks", id);
+) {
+  const entry = yield* tx.get("user-tasks", id);
   return entry === undefined ? undefined : decodeTask(entry, id);
-}
+});
 
-export async function listTasks(
+export const listTasks = Effect.fn("Worklist.listTasks")(function* (
   tx: StorageTransaction,
-): Promise<readonly UserTask[]> {
-  return (await tx.list("user-tasks")).map(({ value, id }) =>
+) {
+  return (yield* tx.list("user-tasks")).map(({ value, id }) =>
     decodeTask(value, id),
   );
-}
+});
 
-export async function saveTask(
+export const saveTask = Effect.fn("Worklist.saveTask")(function* (
   tx: StorageTransaction,
   task: UserTask,
-): Promise<void> {
-  await tx.put("user-tasks", task.id, {
+) {
+  yield* tx.put("user-tasks", task.id, {
     format: 1,
     task: JSON.stringify(task),
   });
-}
+});
 
 export function actorSnapshot(
   actor: Pick<Account, "id" | "displayName">,
@@ -175,12 +177,12 @@ export function taskActor(actor: Account): TaskActor {
   };
 }
 
-export async function recordEvent(
+export const recordEvent = Effect.fn("Worklist.recordEvent")(function* (
   tx: StorageTransaction,
   task: UserTask,
   event: EventContent,
-): Promise<UserTask> {
-  const at = new Date().toISOString();
+) {
+  const at = new Date(yield* Clock.currentTimeMillis).toISOString();
   const persisted: UserTask = {
     ...task,
     history: [
@@ -189,32 +191,32 @@ export async function recordEvent(
     ],
   };
   if (event.origin === "user") {
-    await retainUserReference(tx, event.actor.id);
-    await tx.put(
+    yield* retainUserReference(tx, event.actor.id);
+    yield* tx.put(
       `instance-participants:${task.instanceId}`,
       event.actor.id,
       true,
     );
   }
   if (event.origin === "system" && event.causedBy !== undefined)
-    await retainUserReference(tx, event.causedBy.id);
+    yield* retainUserReference(tx, event.causedBy.id);
   if (event.recipient !== undefined)
-    await retainUserReference(tx, event.recipient.id);
-  await saveTask(tx, persisted);
+    yield* retainUserReference(tx, event.recipient.id);
+  yield* saveTask(tx, persisted);
   return persisted;
-}
+});
 
-export async function ensureUserTask(
+export const ensureUserTask = Effect.fn("Worklist.ensureUserTask")(function* (
   tx: StorageTransaction,
   spec: NewTask,
   inputs: WireData,
   datasetVersion: number | undefined,
   recipient?: Person,
-): Promise<UserTask> {
+) {
   const key = `${spec.instanceId}:${spec.activityId}`;
-  const existingId = await tx.get("user-task-activations", key);
+  const existingId = yield* tx.get("user-task-activations", key);
   if (typeof existingId === "string") {
-    const existing = await getTask(tx, existingId);
+    const existing = yield* getTask(tx, existingId);
     if (existing === undefined) throw new Error("Missing task for activation");
     return existing;
   }
@@ -228,9 +230,9 @@ export async function ensureUserTask(
     state: "current",
     ...(datasetVersion === undefined ? {} : { datasetVersion }),
   };
-  if (spec.role !== undefined) await retainRoleReference(tx, spec.role.key);
-  await tx.put("user-task-activations", key, id);
-  return recordEvent(
+  if (spec.role !== undefined) yield* retainRoleReference(tx, spec.role.key);
+  yield* tx.put("user-task-activations", key, id);
+  return yield* recordEvent(
     tx,
     {
       ...spec,
@@ -241,7 +243,7 @@ export async function ensureUserTask(
         ? {}
         : { recipientId: recipient.id, assignee: recipient }),
       state: "open",
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
       attempts: [attempt],
       history: [],
     },
@@ -252,16 +254,16 @@ export async function ensureUserTask(
       ...(recipient === undefined ? {} : { recipient }),
     },
   );
-}
+});
 
-export async function releaseClaims(
+export const releaseClaims = Effect.fn("Worklist.releaseClaims")(function* (
   tx: StorageTransaction,
   userId: string,
   causedBy: Person,
   reason: "role_revoked" | "user_deactivated",
   lostRoles?: ReadonlySet<string>,
-): Promise<void> {
-  for (const task of await listTasks(tx)) {
+) {
+  for (const task of yield* listTasks(tx)) {
     if (
       task.state !== "open" ||
       task.recipientId !== undefined ||
@@ -271,11 +273,11 @@ export async function releaseClaims(
     )
       continue;
     const { assignee: _assignment, ...released } = task;
-    await recordEvent(tx, released, {
+    yield* recordEvent(tx, released, {
       event: "released",
       origin: "system",
       reason,
       causedBy,
     });
   }
-}
+});

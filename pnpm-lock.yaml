@@ -248,6 +248,12 @@ importers:
       '@effect/platform-node':
         specifier: 4.1.6
         version: 4.1.6(effect@4.1.6)(redis@6.4.0)
+      '@effect/sql-pg':
+        specifier: 4.1.6
+        version: 4.1.6(effect@4.1.6)
+      '@effect/sql-sqlite-node':
+        specifier: 4.1.6
+        version: 4.1.6(effect@4.1.6)
       '@getriebe/bpmn':
         specifier: workspace:*
         version: link:../../packages/bpmn
@@ -464,6 +470,16 @@ packages:
     peerDependencies:
       effect: ^4.1.6
       redis: '>=5.1.0 <7.0.0'
+
+  '@effect/sql-pg@4.1.6':
+    resolution: {integrity: sha512-+mLjay2zQ73rQsD9uotTcbb6E/XRnWnCaP7MZvHtb7SRpHfkw9E5QzF6YPYVoTBvXpCUmuE42Oe0nXyLB/Iq4g==}
+    peerDependencies:
+      effect: ^4.1.6
+
+  '@effect/sql-sqlite-node@4.1.6':
+    resolution: {integrity: sha512-HS64cfwY5x5A+xMuePZiEkadCBGw6BYZkEfblU1JOnOBndxRrPdcmaEDGk1MHd5i0d7GqhxrPsbdTTZON08Y2Q==}
+    peerDependencies:
+      effect: ^4.1.6
 
   '@emnapi/core@2.0.0-beta.2':
     resolution: {integrity: sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A==}
@@ -1830,6 +1846,14 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@effect/sql-pg@4.1.6(effect@4.1.6)':
+    dependencies:
+      effect: 4.1.6
+
+  '@effect/sql-sqlite-node@4.1.6(effect@4.1.6)':
+    dependencies:
+      effect: 4.1.6
 
   '@emnapi/core@2.0.0-beta.2':
     dependencies:

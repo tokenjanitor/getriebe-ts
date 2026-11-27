@@ -1,0 +1,172 @@
+import { ValueError } from "@getriebe/process-values";
+import type { AssignmentError } from "@getriebe/resource";
+import { Data, Effect, Schema } from "effect";
+import type { Account, SessionActor } from "../auth/accounts.ts";
+import { resolveActor } from "../auth/identity.ts";
+import {
+  clearAssignmentIssue,
+  recordAssignmentIssue,
+} from "../instances/assignment-issues.ts";
+import { applyResult, validateResult } from "../instances/data.ts";
+import { compileVersion, driveInstance } from "../instances/execution.ts";
+import { saveProcessInstance } from "../instances/repository.ts";
+import {
+  type StorageTransaction,
+  Transactions,
+} from "../persistence/transactions.ts";
+import { RecipientResolutionError } from "./recipient.ts";
+import { actorSnapshot, recordEvent, type UserTask } from "./repository.ts";
+import {
+  AttemptNotCurrent,
+  assertAssignment,
+  executionContext,
+  visibleTask,
+} from "./service.ts";
+
+export const TaskCompletionBody = Schema.Struct({
+  attemptId: Schema.String.check(Schema.isMinLength(1)),
+  result: Schema.Record(Schema.String, Schema.Unknown),
+});
+
+export class CompletionNotAllowed extends Data.TaggedError(
+  "CompletionNotAllowed",
+)<{ readonly reason: AssignmentError }> {}
+
+export class InvalidTaskResult extends Data.TaggedError("InvalidTaskResult") {}
+
+export class CompletionRejected extends Data.TaggedError(
+  "CompletionRejected",
+) {}
+
+type Completion =
+  | {
+      readonly status: "accepted";
+      readonly task: UserTask;
+      readonly actor: Account;
+    }
+  | { readonly status: "data-conflict" }
+  | { readonly status: "invalid-task-recipient" };
+
+const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
+  function* (
+    tx: StorageTransaction,
+    taskId: string,
+    session: SessionActor | undefined,
+    request: typeof TaskCompletionBody.Type,
+  ) {
+    const actor = yield* resolveActor(tx, session);
+    const task = yield* visibleTask(tx, taskId, actor);
+    yield* Effect.mapError(
+      assertAssignment(task, actor, "complete"),
+      (reason) => new CompletionNotAllowed({ reason }),
+    );
+
+    const attempt = task.attempts.find(({ state }) => state === "current");
+    if (attempt === undefined)
+      return yield* new AttemptNotCurrent({ reason: "missing" });
+    if (attempt.id !== request.attemptId)
+      return yield* new AttemptNotCurrent({ reason: "superseded" });
+
+    const { instance, version } = yield* executionContext(tx, task);
+    if (task.conflictedAttemptId === attempt.id)
+      return { status: "data-conflict" } satisfies Completion;
+    if (
+      attempt.datasetVersion !== undefined &&
+      attempt.datasetVersion !== instance.dataVersion
+    ) {
+      yield* recordEvent(
+        tx,
+        { ...task, conflictedAttemptId: attempt.id },
+        {
+          event: "data_conflict",
+          origin: "user",
+          actor: actorSnapshot(actor),
+          attemptId: attempt.id,
+        },
+      );
+      return { status: "data-conflict" } satisfies Completion;
+    }
+
+    const result = yield* Effect.try({
+      try: () => validateResult(task.outputs, request.result),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch((cause) =>
+        cause instanceof ValueError
+          ? Effect.fail(new InvalidTaskResult())
+          : Effect.die(cause),
+      ),
+    );
+    const workflow = compileVersion(version);
+    const before = workflow.restore(instance.workflowSnapshot);
+    const completed = workflow.completeActivity(before, task.activityId);
+    if (completed.executedNodeId !== task.bpmnElementId)
+      return yield* new CompletionRejected();
+
+    const changed = applyResult(instance, task.outputs, result);
+    const progressed = yield* driveInstance(
+      tx,
+      {
+        ...changed,
+        workflowSnapshot: completed.instance.snapshot(),
+      },
+      version,
+    ).pipe(
+      Effect.catchIf(
+        (error) => error instanceof RecipientResolutionError,
+        (error) =>
+          recordAssignmentIssue(
+            tx,
+            instance.id,
+            { kind: "user-task", id: task.id },
+            error.bpmnElementId,
+          ).pipe(Effect.as(undefined)),
+      ),
+    );
+    if (progressed === undefined)
+      return { status: "invalid-task-recipient" } satisfies Completion;
+
+    const updated = yield* recordEvent(
+      tx,
+      {
+        ...task,
+        state: "completed",
+        attempts: task.attempts.map((previous) =>
+          previous.id === attempt.id
+            ? { ...previous, state: "completed", result }
+            : previous,
+        ),
+      },
+      {
+        event: "completed",
+        origin: "user",
+        actor: actorSnapshot(actor),
+        attemptId: attempt.id,
+        result,
+      },
+    );
+    yield* saveProcessInstance(tx, progressed);
+    yield* clearAssignmentIssue(tx, instance.id, {
+      kind: "user-task",
+      id: task.id,
+    });
+    return { status: "accepted", task: updated, actor } satisfies Completion;
+  },
+);
+
+export const completeTask = Effect.fn("Worklist.completeTask")(function* (
+  taskId: string,
+  session: SessionActor | undefined,
+  request: typeof TaskCompletionBody.Type,
+) {
+  const transactions = yield* Transactions;
+  return yield* transactions
+    .run((tx) => completeInTransaction(tx, taskId, session, request))
+    .pipe(
+      // This transaction has no external effects and a known abort can be replayed.
+      Effect.retry({
+        times: 1,
+        while: (error) => error._tag === "StorageConflict",
+      }),
+    );
+});
