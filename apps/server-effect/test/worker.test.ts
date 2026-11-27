@@ -7,6 +7,7 @@ import {
   json,
   signIn,
 } from "../../server-test/support/http-client.ts";
+import { serviceDispatchSuite } from "../../server-test/support/service-dispatch.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
 import { createServer, defineServiceHandler } from "../src/index.ts";
 import { openStorage } from "./fixture.ts";
@@ -248,4 +249,10 @@ durableStorageSuite("Effect scope and service dispatch", (storage) => {
       { amount: "40", eligible: true },
     );
   });
+});
+
+serviceDispatchSuite("Effect", async (options) => {
+  const app = await createServer(options);
+  const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+  return { origin, close: () => app.close() };
 });

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
-import { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "@getriebe/bpmn";
 import type { FastifyInstance } from "fastify";
 import { test } from "vitest";
+import { serviceDispatchSuite } from "../../server-test/support/service-dispatch.ts";
+import { serviceTaskModel } from "../../server-test/support/service-task-model.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
 import {
   createServer,
@@ -14,56 +15,6 @@ import {
   injectCsrf,
   sessionHeaders,
 } from "../test-support/session-client.ts";
-
-const start = '<bpmn:startEvent id="start"/>';
-const end = '<bpmn:endEvent id="end"/>';
-const task = `<bpmn:serviceTask id="service" getriebe:handler="receipt">
-  <bpmn:ioSpecification>
-    <bpmn:dataInput id="input" name="amount" itemSubjectRef="Decimal"/>
-    <bpmn:dataOutput id="output" name="receipt" itemSubjectRef="Text"/>
-    <bpmn:inputSet><bpmn:dataInputRefs>input</bpmn:dataInputRefs></bpmn:inputSet>
-    <bpmn:outputSet><bpmn:dataOutputRefs>output</bpmn:dataOutputRefs></bpmn:outputSet>
-  </bpmn:ioSpecification>
-  <bpmn:dataInputAssociation><bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>input</bpmn:targetRef></bpmn:dataInputAssociation>
-  <bpmn:dataOutputAssociation><bpmn:sourceRef>output</bpmn:sourceRef><bpmn:targetRef>receipt</bpmn:targetRef></bpmn:dataOutputAssociation>
-</bpmn:serviceTask>`;
-const userTask = `<bpmn:userTask id="edit">
-  <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
-  <bpmn:ioSpecification>
-    <bpmn:dataOutput id="editOutput" name="changedAmount" itemSubjectRef="Decimal"/>
-    <bpmn:inputSet/>
-    <bpmn:outputSet><bpmn:dataOutputRefs>editOutput</bpmn:dataOutputRefs></bpmn:outputSet>
-  </bpmn:ioSpecification>
-  <bpmn:dataOutputAssociation><bpmn:sourceRef>editOutput</bpmn:sourceRef><bpmn:targetRef>amount</bpmn:targetRef></bpmn:dataOutputAssociation>
-</bpmn:userTask>`;
-
-function flow(id: string, source: string, target: string): string {
-  return `<bpmn:sequenceFlow id="${id}" sourceRef="${source}" targetRef="${target}"/>`;
-}
-
-function model(parallel = false): string {
-  const body = parallel
-    ? '<bpmn:parallelGateway id="split"/><bpmn:parallelGateway id="join"/>' +
-      userTask +
-      flow("toSplit", "start", "split") +
-      flow("toService", "split", "service") +
-      flow("toEdit", "split", "edit") +
-      flow("serviceJoin", "service", "join") +
-      flow("editJoin", "edit", "join") +
-      flow("toEnd", "join", "end")
-    : flow("toService", "start", "service") + flow("toEnd", "service", "end");
-  return `<bpmn:definitions xmlns:bpmn="${BPMN_NAMESPACE}" xmlns:getriebe="${EXTENSION_NAMESPACE}"
-        xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:service-example">
-      <bpmn:itemDefinition id="Decimal" structureRef="xsd:decimal"/>
-      <bpmn:itemDefinition id="Text" structureRef="xsd:string"/>
-      <bpmn:resource id="reviewer"/>
-      <bpmn:process id="orders" isExecutable="true">
-        <bpmn:dataObject id="amount" itemSubjectRef="Decimal"/>
-        <bpmn:dataObject id="receipt" itemSubjectRef="Text"/>
-        ${start}${end}${task}${body}
-      </bpmn:process>
-    </bpmn:definitions>`;
-}
 
 async function login(app: FastifyInstance, user: string) {
   const response = await app.inject({
@@ -126,7 +77,10 @@ interface Instance {
   readonly issues: readonly { readonly serviceExecutionId?: string }[];
 }
 
-async function deploy(admin: Client, xml = model()): Promise<string> {
+async function deploy(
+  admin: Client,
+  xml = serviceTaskModel(),
+): Promise<string> {
   const response = await admin.xml("/deployments", xml);
   assert.equal(response.statusCode, 201, response.payload);
   return response.json<{ modelId: string }>().modelId;
@@ -182,7 +136,7 @@ test("failed personal assignment after a service handler records one problem wit
   const { user } = (await requester.get("/profile")).json<{
     user: { id: string };
   }>();
-  const xml = model()
+  const xml = serviceTaskModel()
     .replace(
       'targetNamespace="urn:service-example"',
       'expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1" targetNamespace="urn:service-example"',
@@ -264,7 +218,7 @@ test("registry checks required schema and explicitly retried failures preserve h
   );
   const mismatch = await admin.xml(
     "/model-validations",
-    model().replace('name="receipt"', 'name="unexpected"'),
+    serviceTaskModel().replace('name="receipt"', 'name="unexpected"'),
   );
   assert.ok(
     mismatch
@@ -387,7 +341,7 @@ test("an asynchronous result does not commit when a parallel user task changes t
   const reviewer = client(app, await login(app, "reviewer"));
   const instanceId = await started(
     requester,
-    await deploy(admin, model(true)),
+    await deploy(admin, serviceTaskModel(true)),
     { amount: "1" },
   );
   const running = await withState(requester, instanceId, "running");
@@ -512,4 +466,10 @@ durableStorageSuite("Service dispatch across shutdown", (storage) => {
     assert.deepEqual(after.json<Attempt>(), before.json<Attempt>());
     assert.deepEqual(calls, ["1", "2", "3", "4", "5", "1"]);
   });
+});
+
+serviceDispatchSuite("Fastify", async (options) => {
+  const app = await createServer(options);
+  const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+  return { origin, close: () => app.close() };
 });

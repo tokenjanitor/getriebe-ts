@@ -304,3 +304,27 @@ Use `GETRIEBE_EXAMPLES=false` to skip demo model provisioning on a new
 installation, or `GETRIEBE_DEMO=false` for a separate installation with
 operator-provided initial credentials. The programmatic server factory
 enables model provisioning explicitly through `createServer({ examples: true })`.
+
+## Service dispatch verification
+
+The [Quint model](verification/dispatch.qnt) describes one Service Task, up to
+two attempts, and one orderly restart. A result can complete the task only
+when it belongs to the current attempt. The model treats acceptance and
+workflow progress as a single transition and abstracts over storage and
+effects at the external service.
+
+Install [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0)
+from npm and make it available on `PATH`. From the repository root run:
+
+```sh
+pnpm --filter @getriebe/server verify:dispatch
+```
+
+Quint sets up its pinned Lean and Veil dependencies on first use. The
+[Lean proof](verification/DispatchProof.lean) imports the same Quint model and
+checks the invariant for all reachable states of that model.
+
+The [shared HTTP test](../server-test/support/service-dispatch.ts) exercises one
+trace against Fastify, NestJS and Effect on SQLite and PostgreSQL. It keeps the retry running while the original handler
+returns, checks that the original attempt remains unknown, and then checks
+that the retry's result advances the workflow.

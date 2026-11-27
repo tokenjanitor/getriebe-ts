@@ -20,7 +20,7 @@ export const postgresUrl = process.env.GETRIEBE_TEST_POSTGRES_URL;
 
 export async function postgresStorage(
   context: TestContext,
-): Promise<TestStorage> {
+): Promise<Extract<TestStorage, { kind: "postgres" }>> {
   if (!postgresUrl) throw new Error("GETRIEBE_TEST_POSTGRES_URL is required");
   const schema = await postgresSchema(context, postgresUrl);
   return { kind: "postgres", connectionString: schema.connectionString };

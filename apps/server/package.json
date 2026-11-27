@@ -11,7 +11,8 @@
   },
   "scripts": {
     "build": "tsc --project tsconfig.json",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean"
   },
   "dependencies": {
     "@fastify/cookie": "11.1.5",

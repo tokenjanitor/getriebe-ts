@@ -8,8 +8,9 @@ import {
   problem,
   signIn,
 } from "../../server-test/support/http-client.ts";
+import { serviceDispatchSuite } from "../../server-test/support/service-dispatch.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
-import { defineServiceHandler } from "../src/index.ts";
+import { createServer, defineServiceHandler } from "../src/index.ts";
 import { listen } from "./server-fixture.ts";
 
 const start = '<bpmn:startEvent id="start"/>';
@@ -128,4 +129,10 @@ durableStorageSuite("Nest service dispatch", (storage) => {
       ["unknown", "completed"],
     );
   });
+});
+
+serviceDispatchSuite("NestJS", async (options) => {
+  const app = await createServer(options);
+  await app.listen(0, "127.0.0.1");
+  return { origin: await app.getUrl(), close: () => app.close() };
 });
