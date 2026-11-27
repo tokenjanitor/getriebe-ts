@@ -52,8 +52,9 @@ database for this app. If no URL is set, the CLI uses database
   interface. The app uses the official `@effect/sql-sqlite-node` and
   `@effect/sql-pg` adapters. The transaction service preserves the common
   storage format and distinguishes known aborts from unknown commit outcomes.
-  PostgreSQL uses the standard TLS handshake. URLs with
-  `sslnegotiation=direct` are rejected.
+  PostgreSQL uses the standard TLS handshake and applies `PGSSLMODE` when
+  the URL supplies no TLS settings. An explicit URL TLS setting takes
+  precedence. URLs with `sslnegotiation=direct` are rejected.
   See the [storage design](docs/effect-design.md#native-storage).
 - The storage service uses the common record schema and its schema version
   check. Filtering and pagination follow the reference storage interface and
@@ -66,9 +67,10 @@ database for this app. If no URL is set, the CLI uses database
 
 The app exports `getriebeApi` for `HttpApiClient.make` and
 `getriebeOpenApi()` for an OpenAPI 3.1 document. The document describes the
-session cookie and CSRF header, including the anonymous CSRF handshake.
-An HTTP client manages its session cookie and supplies a matching CSRF token
-on writes. OpenAPI is available through the package export.
+session cookie and CSRF header, including the anonymous CSRF handshake and
+cookie rotation on login. An HTTP client manages its session cookie and
+supplies a matching CSRF token on writes. OpenAPI is available through the
+package export.
 
 ## Verify
 

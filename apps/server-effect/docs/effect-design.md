@@ -46,12 +46,13 @@ Mutations use `handleRaw` with bounded UTF-8 input and
 [Schema](https://effect.website/docs/v4/api/effect/Schema) to preserve the
 established Problem Details responses. For query parameters, the transport
 preserves repeated values until the operation can authorize the user and
-return the existing filter or pagination error. Some responses, including
+return the existing filter or pagination error. The generated contract accepts
+scalar query values. Some responses, including
 validation reports for rejected deployments and details of committed task
 conflicts, carry extra fields that are declared in their endpoint schemas.
 
 The browser middleware uses [Cookies](https://effect.website/docs/v4/api/effect/http/Cookies)
-for session cookie transport and the scoped in-memory
+to serialize the declared `Set-Cookie` response headers and the scoped in-memory
 [RateLimiter](https://effect.website/docs/v4/api/effect/persistence/RateLimiter)
 for fixed-window quotas per socket peer. Getriebe checks the request origin
 and CSRF token itself. For a trusted loopback proxy, the origin check accepts
@@ -107,11 +108,14 @@ transaction was still active.
 
 [PostgreSQL](../src/persistence/postgres.ts) uses a connection reserved from
 `PgPool` and issues an explicit `BEGIN ISOLATION LEVEL SERIALIZABLE`
-and `COMMIT`. A server-confirmed abort is distinct from a lost commit
-acknowledgement. The public transaction helper does not expose the commit
-phase as a typed failure. The storage compatibility suite reopens the
-same record format using both server variants. Both keep the shared schema
-version check.
+and `COMMIT`. A connection loss already recorded by the driver before the
+commit is requested returns storage unavailable. A server-confirmed abort can
+also be classified directly. Other connection failures while trying to commit
+remain unknown. The public transaction helper does not expose the commit phase
+as a typed failure.
+The two runtime adapters share the schema, SQL statements and record codecs in
+`@getriebe/persistence`. The compatibility suite reopens the same database
+using both adapters.
 
 ## Service dispatch
 

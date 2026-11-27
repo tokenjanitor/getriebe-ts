@@ -69,7 +69,8 @@ export function makeLogin(
     const identity = yield* identify(credentials);
     if (identity === undefined) return yield* new InvalidLogin();
     const actor: SessionActor = {
-      ...identity,
+      userId: identity.userId,
+      sessionVersion: identity.sessionVersion,
       expiresAt: (yield* Clock.currentTimeMillis) + sessionDurationMs,
     };
     const active = yield* transactions.run((tx) => getActiveAccount(tx, actor));

@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware, HttpApiSchema } from "effect/http-api";
 import type { BrowserSession } from "./browser-session.ts";
-import { HttpProblem, toProblem } from "./problems.ts";
+import { HttpProblem } from "./problems.ts";
 import {
   type BrowserTransport,
   problemResponse,
@@ -38,10 +38,7 @@ export function problem<const Status extends number>(status: Status) {
   return problemWith(status, {});
 }
 
-// The application checks duplicate query parameters after authorization.
-export const queryParameter = Schema.optional(
-  Schema.Union([Schema.String, Schema.Array(Schema.String)]),
-);
+export const queryParameter = Schema.optional(Schema.String);
 
 export const pageQuery = {
   limit: queryParameter,
@@ -59,6 +56,9 @@ class BrowserRequest extends Context.Service<
   BrowserRequest,
   {
     readonly session: BrowserSession;
+    readonly query: Context.Service.Shape<
+      typeof HttpServerRequest.ParsedSearchParams
+    >;
     readonly reject: (error: HttpProblem) => ReturnType<typeof problemResponse>;
   }
 >()("getriebe/server-effect/HttpApiBrowserRequest") {}
@@ -76,26 +76,34 @@ export function browserGuard(browser: BrowserTransport) {
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const session = yield* restore(browser.open(request));
+        const query = yield* HttpServerRequest.ParsedSearchParams;
+        // HttpApi decodes before authorization. Give its scalar schema only
+        // single values and let the application reject repetitions afterward.
+        const scalarQuery = Object.fromEntries(
+          Object.entries(query).filter(
+            ([, value]) => typeof value === "string",
+          ),
+        );
         let rejected = false;
         const response = yield* handler.pipe(
           Effect.provideService(BrowserRequest, {
             session,
+            query,
             reject: (error) => {
               rejected = true;
               return problemResponse(error);
             },
           }),
+          Effect.provideService(
+            HttpServerRequest.ParsedSearchParams,
+            scalarQuery,
+          ),
         );
-        return rejected
-          ? response
-          : yield* browser.finish(request, response, session);
+        return rejected ? response : yield* browser.finish(request, response);
       }).pipe(
         Effect.catchIf(
           (error) => error instanceof HttpProblem,
           (error) => Effect.succeed(problemResponse(error)),
-        ),
-        Effect.catchDefect((defect) =>
-          Effect.succeed(problemResponse(toProblem(defect))),
         ),
       ),
     ),
@@ -134,10 +142,9 @@ export function browserHandler<G extends Input, A, R = never>(
     readonly request: HttpServerRequest.HttpServerRequest;
   }) =>
     Effect.gen(function* () {
-      const { session, reject } = yield* BrowserRequest;
+      const { session, query, reject } = yield* BrowserRequest;
       const result = yield* Effect.gen(function* () {
         const params = yield* HttpRouter.params;
-        const query = yield* HttpServerRequest.ParsedSearchParams;
         const raw = yield* readInput(
           request,
           options.bodyLimit ?? 1_000_000,

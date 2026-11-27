@@ -1,6 +1,12 @@
 import {
+  checkRecordKey,
+  decodeRecordValue,
+  decodeStoredRecords,
+  encodeRecordValue,
   type JsonValue,
   PersistenceError,
+  recordKey,
+  recordStoreSql,
   type StoredRecord,
 } from "@getriebe/persistence";
 import { Context, Data, Deferred, Effect, Exit, Semaphore } from "effect";
@@ -193,63 +199,41 @@ function withRecords<A, E, R>(
       get: (namespace, id) =>
         run(
           Effect.gen(function* () {
-            yield* checkKey(namespace);
-            yield* checkKey(id);
-            const { rows } = yield* query(
-              "SELECT value FROM getriebe_record WHERE namespace = $1 AND id = $2",
-              [namespace, id],
+            const key = yield* storageFormatEffect(() =>
+              recordKey(namespace, id),
             );
-            return rows[0] === undefined
+            const { rows } = yield* query(recordStoreSql.get, key);
+            const row = rows[0];
+            return row === undefined
               ? undefined
-              : yield* decode(rows[0].value);
+              : yield* storageFormatEffect(() => decodeRecordValue(row.value));
           }),
         ),
       list: (namespace) =>
         run(
           Effect.gen(function* () {
-            yield* checkKey(namespace);
-            const { rows } = yield* query(
-              "SELECT id, value FROM getriebe_record WHERE namespace = $1",
-              [namespace],
-            );
-            const records: StoredRecord[] = [];
-            for (const row of rows) {
-              if (typeof row.id !== "string")
-                return yield* new StorageFault({
-                  cause: new PersistenceError(
-                    "storage",
-                    "Invalid stored record ID",
-                  ),
-                });
-              records.push({ id: row.id, value: yield* decode(row.value) });
-            }
-            return records.sort((a, b) =>
-              a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-            );
+            yield* storageFormatEffect(() => checkRecordKey(namespace));
+            const { rows } = yield* query(recordStoreSql.list, [namespace]);
+            return yield* storageFormatEffect(() => decodeStoredRecords(rows));
           }),
         ),
       put: (namespace, id, value) =>
         run(
           Effect.gen(function* () {
-            yield* checkKey(namespace);
-            yield* checkKey(id);
-            const encoded = yield* encode(value);
-            yield* query(
-              `INSERT INTO getriebe_record (namespace, id, value) VALUES ($1, $2, $3)
-           ON CONFLICT (namespace, id) DO UPDATE SET value = excluded.value`,
-              [namespace, id, encoded],
-            );
+            const parameters = yield* storageFormatEffect(() => [
+              ...recordKey(namespace, id),
+              encodeRecordValue(value),
+            ]);
+            yield* query(recordStoreSql.put, parameters);
           }),
         ),
       delete: (namespace, id) =>
         run(
           Effect.gen(function* () {
-            yield* checkKey(namespace);
-            yield* checkKey(id);
-            const { changes } = yield* query(
-              "DELETE FROM getriebe_record WHERE namespace = $1 AND id = $2",
-              [namespace, id],
+            const key = yield* storageFormatEffect(() =>
+              recordKey(namespace, id),
             );
+            const { changes } = yield* query(recordStoreSql.delete, key);
             return changes > 0;
           }),
         ),
@@ -270,65 +254,14 @@ function withRecords<A, E, R>(
   });
 }
 
-function checkKey(value: string) {
-  if (
-    value.length === 0 ||
-    Buffer.byteLength(value, "utf8") > 512 ||
-    value.includes("\0") ||
-    !value.isWellFormed()
-  )
-    return Effect.fail(
-      invalidUse(
-        "Storage namespaces and IDs must be nonempty Unicode strings of at most 512 UTF-8 bytes and cannot contain NUL",
-      ),
-    );
-  return Effect.void;
-}
-
-function encode(value: JsonValue) {
+export function storageFormatEffect<A>(
+  run: () => A,
+): Effect.Effect<A, StorageFailure> {
   return Effect.try({
-    try: () =>
-      JSON.stringify(value, (_key, child: unknown) => {
-        if (typeof child === "number" && !Number.isFinite(child))
-          throw new TypeError("Non-finite numbers are not JSON values");
-        if (
-          child === undefined ||
-          typeof child === "function" ||
-          typeof child === "symbol"
-        )
-          throw new TypeError("Unsupported JSON value");
-        return child;
-      }),
-    catch: (cause) =>
-      new StorageFault({
-        cause: new PersistenceError(
-          "invalid-use",
-          "Record cannot be represented as JSON",
-          { cause },
-        ),
-      }),
-  });
-}
-
-function decode(value: unknown) {
-  if (typeof value !== "string")
-    return Effect.fail(
-      new StorageFault({
-        cause: new PersistenceError(
-          "storage",
-          "Stored record value is not JSON text",
-        ),
-      }),
-    );
-  return Effect.try({
-    try: () => JSON.parse(value) as JsonValue,
-    catch: (cause) =>
-      new StorageFault({
-        cause: new PersistenceError(
-          "storage",
-          "Stored record contains invalid JSON",
-          { cause },
-        ),
-      }),
+    try: run,
+    catch: (cause) => {
+      if (cause instanceof PersistenceError) return storageFailure(cause);
+      throw cause;
+    },
   });
 }

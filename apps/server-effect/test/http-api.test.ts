@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { Effect, Exit, Option } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { Effect, Exit, Option, Ref } from "effect";
+import {
+  type Cookies,
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+} from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { test } from "vitest";
 import {
-  cookieFrom,
-  csrf,
-  login,
   problem,
   request,
   sessionHeaders,
@@ -104,6 +106,15 @@ test("OpenAPI describes the entire MVP surface and its browser requirements", ()
 
   const loginOperation = spec.paths["/api/v1/login"]?.post;
   assert.ok(loginOperation?.requestBody?.content["application/json"]);
+  assert.deepEqual(
+    loginOperation.responses[200]?.headers?.["set-cookie"]?.required,
+    true,
+  );
+  const csrfOperation = spec.paths["/api/v1/session/csrf"]?.get;
+  assert.deepEqual(
+    csrfOperation?.responses[200]?.headers?.["set-cookie"]?.required,
+    false,
+  );
   assert.ok(
     loginOperation.parameters.some(
       (parameter) => parameter.name === "X-CSRF-Token" && parameter.required,
@@ -127,18 +138,46 @@ test("the generated client writes and reads a role with the browser session", as
   const { origin } = await listen(t, {
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  const signedIn = await login(origin, "admin", "admin");
-  assert.equal(signedIn.status, 200);
-  const session = await csrf(origin, cookieFrom(signedIn));
-
-  await Effect.runPromise(
+  const session = await Effect.runPromise(
     Effect.gen(function* () {
+      const cookies = yield* Ref.make<readonly Cookies.Cookie[]>([]);
+      const csrfToken = yield* Ref.make<string | undefined>(undefined);
       const client = yield* HttpApiClient.make(getriebeApi, {
         baseUrl: origin,
-        transformClient: HttpClient.mapRequest(
-          HttpClientRequest.setHeaders(sessionHeaders(session)),
-        ),
+        transformClient: (client) =>
+          client.pipe(
+            HttpClient.withCookiesRef(cookies),
+            HttpClient.mapRequestEffect((request) =>
+              Ref.get(csrfToken).pipe(
+                Effect.map((token) =>
+                  token === undefined
+                    ? request
+                    : HttpClientRequest.setHeader(
+                        request,
+                        "x-csrf-token",
+                        token,
+                      ),
+                ),
+              ),
+            ),
+          ),
       });
+      const initial = yield* client.session.csrf();
+      assert.match(initial.headers["set-cookie"] ?? "", /^getriebe_session=/);
+      yield* Ref.set(csrfToken, initial.body.csrfToken);
+      const authenticated = yield* client.session.login({
+        payload: { username: "admin", password: "admin" },
+      });
+      assert.match(authenticated.headers["set-cookie"], /^getriebe_session=/);
+      assert.notEqual(
+        authenticated.headers["set-cookie"],
+        initial.headers["set-cookie"],
+      );
+      const current = yield* client.session.csrf();
+      assert.equal(current.headers["set-cookie"], undefined);
+      assert.notEqual(current.body.csrfToken, initial.body.csrfToken);
+      yield* Ref.set(csrfToken, current.body.csrfToken);
+
       const created = yield* client.administration.createRole({
         payload: { key: "api-test", name: "API test" },
       });
@@ -157,6 +196,9 @@ test("the generated client writes and reads a role with the browser session", as
       assert.ok(Option.isSome(missing));
       assert.ok("status" in missing.value);
       assert.equal(missing.value.status, 404);
+      const cookie = authenticated.headers["set-cookie"].split(";")[0];
+      assert.ok(cookie);
+      return { cookie, csrfToken: current.body.csrfToken };
     }).pipe(Effect.provide(FetchHttpClient.layer)),
   );
 

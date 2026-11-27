@@ -1,11 +1,18 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  type JsonValue,
   type Persistence,
   PersistenceError,
   type StorageCapabilities,
   type StorageTransaction,
 } from "./contract.ts";
+import {
+  checkRecordKey,
+  decodeRecordValue,
+  decodeStoredRecords,
+  encodeRecordValue,
+  recordKey,
+  recordStoreSql,
+} from "./record-format.ts";
 import type { Query } from "./schema.ts";
 
 type BeginTransaction = <T>(work: (query: Query) => Promise<T>) => Promise<T>;
@@ -93,51 +100,34 @@ async function withRecords<T>(
     return result;
   }
 
-  function queryKey(namespace: string, id: string): readonly string[] {
-    checkKey(namespace);
-    checkKey(id);
-    return [namespace, id];
-  }
-
   const transaction: StorageTransaction = {
     get: (namespace, id) =>
       run(async () => {
         const { rows } = await query(
-          "SELECT value FROM getriebe_record WHERE namespace = $1 AND id = $2",
-          queryKey(namespace, id),
+          recordStoreSql.get,
+          recordKey(namespace, id),
         );
         const row = rows[0];
-        return row === undefined ? undefined : decode(row.value);
+        return row === undefined ? undefined : decodeRecordValue(row.value);
       }),
     list: (namespace) =>
       run(async () => {
-        checkKey(namespace);
-        const { rows } = await query(
-          "SELECT id, value FROM getriebe_record WHERE namespace = $1",
-          [namespace],
-        );
-        return rows
-          .map((row) => {
-            if (typeof row.id !== "string") {
-              throw new PersistenceError("storage", "Invalid stored record ID");
-            }
-            return { id: row.id, value: decode(row.value) };
-          })
-          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        checkRecordKey(namespace);
+        const { rows } = await query(recordStoreSql.list, [namespace]);
+        return decodeStoredRecords(rows);
       }),
     put: (namespace, id, value) =>
       run(async () => {
-        await query(
-          `INSERT INTO getriebe_record (namespace, id, value) VALUES ($1, $2, $3)
-           ON CONFLICT (namespace, id) DO UPDATE SET value = excluded.value`,
-          [...queryKey(namespace, id), encode(value)],
-        );
+        await query(recordStoreSql.put, [
+          ...recordKey(namespace, id),
+          encodeRecordValue(value),
+        ]);
       }),
     delete: (namespace, id) =>
       run(async () => {
         const { changes } = await query(
-          "DELETE FROM getriebe_record WHERE namespace = $1 AND id = $2",
-          queryKey(namespace, id),
+          recordStoreSql.delete,
+          recordKey(namespace, id),
         );
         return changes > 0;
       }),
@@ -158,62 +148,5 @@ async function withRecords<T>(
   } finally {
     active = false;
     await Promise.allSettled(pending);
-  }
-}
-
-function checkKey(value: string): void {
-  if (
-    value.length === 0 ||
-    Buffer.byteLength(value, "utf8") > 512 ||
-    value.includes("\0") ||
-    !value.isWellFormed()
-  ) {
-    throw new PersistenceError(
-      "invalid-use",
-      "Storage namespaces and IDs must be nonempty Unicode strings of at most 512 UTF-8 bytes and cannot contain NUL",
-    );
-  }
-}
-
-function encode(value: JsonValue): string {
-  try {
-    const encoded = JSON.stringify(value, (_key, child: unknown) => {
-      if (typeof child === "number" && !Number.isFinite(child)) {
-        throw new TypeError("Non-finite numbers are not JSON values");
-      }
-      if (
-        child === undefined ||
-        typeof child === "function" ||
-        typeof child === "symbol"
-      ) {
-        throw new TypeError("Unsupported JSON value");
-      }
-      return child;
-    });
-    return encoded;
-  } catch (cause) {
-    throw new PersistenceError(
-      "invalid-use",
-      "Record cannot be represented as JSON",
-      { cause },
-    );
-  }
-}
-
-function decode(value: unknown): JsonValue {
-  if (typeof value !== "string") {
-    throw new PersistenceError(
-      "storage",
-      "Stored record value is not JSON text",
-    );
-  }
-  try {
-    return JSON.parse(value) as JsonValue;
-  } catch (cause) {
-    throw new PersistenceError(
-      "storage",
-      "Stored record contains invalid JSON",
-      { cause },
-    );
   }
 }

@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { Deferred, Effect, Exit, Fiber, Option, Scope } from "effect";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import {
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Schedule,
+  Scope,
+} from "effect";
 import { test } from "vitest";
 import { postgresSchema } from "../../../packages/persistence/test-support/postgres-schema.ts";
 import {
@@ -131,6 +142,135 @@ test.skipIf(postgresUrl === undefined)(
           assert.equal(
             yield* store.run((tx) => tx.get("workflow", "another-order")),
             true,
+          );
+        }),
+      ),
+    );
+  },
+);
+
+test("native PostgreSQL requires TLS from PGSSLMODE and respects explicit URL settings", async (t) => {
+  const startupMessages: number[] = [];
+  const sslRequest = 80_877_103;
+  const protocolThree = 3 << 16;
+  const listener = createServer((socket) => {
+    let prefix = Buffer.alloc(0);
+    function onData(data: Buffer) {
+      prefix = Buffer.concat([prefix, data]);
+      if (prefix.length < 8) return;
+      socket.off("data", onData);
+      const kind = prefix.readInt32BE(4);
+      startupMessages.push(kind);
+      if (kind === sslRequest) socket.end("N");
+      else socket.end();
+    }
+    socket.on("data", onData);
+  });
+  listener.listen(0, "127.0.0.1");
+  t.onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        listener.close(() => resolve());
+      }),
+  );
+  await once(listener, "listening");
+  const address = listener.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const url = `postgresql://test@127.0.0.1:${address.port}/test`;
+  const requireTls = ConfigProvider.layer(
+    ConfigProvider.fromEnvRecord({ PGSSLMODE: "require" }),
+  );
+  for (const connectionString of [url, `${url}?sslmode=disable`]) {
+    const outcome = await Effect.runPromise(
+      Effect.exit(Effect.scoped(openPostgres({ connectionString }))).pipe(
+        Effect.provide(requireTls),
+      ),
+    );
+    assert.equal(expectFailure(outcome, "StorageUnavailable"), "unavailable");
+  }
+  assert.deepEqual(startupMessages, [sslRequest, protocolThree]);
+});
+
+test.skipIf(postgresUrl === undefined)(
+  "native PostgreSQL reports a connection already lost before COMMIT as unavailable",
+  async (t) => {
+    assert.ok(postgresUrl);
+    const { client, name, connectionString } = await postgresSchema(
+      t,
+      postgresUrl,
+    );
+    const url = new URL(connectionString);
+    const applicationName = `${name}_pre_commit`;
+    url.searchParams.set("application_name", applicationName);
+    const options = url.searchParams.get("options") ?? "";
+    url.searchParams.set(
+      "options",
+      `${options} -c idle_in_transaction_session_timeout=1s`,
+    );
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* openPostgres({
+            connectionString: url.toString(),
+          });
+          const saved = yield* Deferred.make<void>();
+          const proceed = yield* Deferred.make<void>();
+          const transaction = yield* Effect.forkChild(
+            Effect.exit(
+              store.run((tx) =>
+                Effect.gen(function* () {
+                  yield* tx.put("before-commit", "order", true);
+                  yield* Deferred.succeed(saved, undefined);
+                  yield* Deferred.await(proceed);
+                }),
+              ),
+            ),
+          );
+          yield* Effect.raceFirst(
+            Deferred.await(saved),
+            Fiber.join(transaction).pipe(
+              Effect.flatMap(() =>
+                Effect.die(
+                  new Error("Transaction finished before it was ready"),
+                ),
+              ),
+            ),
+          );
+          yield* Effect.gen(function* () {
+            const pid = yield* Effect.promise(async () => {
+              const { rows } = await client.query<{ pid: number }>(
+                "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle in transaction'",
+                [applicationName],
+              );
+              assert.equal(rows.length, 1);
+              assert.ok(rows[0]);
+              return rows[0].pid;
+            });
+            yield* Effect.promise(async () => {
+              const active = await client.query(
+                "SELECT 1 FROM pg_stat_activity WHERE pid = $1",
+                [pid],
+              );
+              return active.rows.length !== 0;
+            }).pipe(
+              Effect.repeat({
+                while: (connected) => connected,
+                schedule: Schedule.spaced("25 millis"),
+              }),
+              Effect.timeout("4 seconds"),
+            );
+            // Allow the driver to observe the socket closing before the
+            // transaction body resumes.
+            yield* Effect.sleep("25 millis");
+          }).pipe(Effect.ensuring(Deferred.succeed(proceed, undefined)));
+          assert.equal(
+            expectFailure(yield* Fiber.join(transaction), "StorageUnavailable"),
+            "unavailable",
+          );
+          assert.equal(
+            yield* store.run((tx) => tx.get("before-commit", "order")),
+            undefined,
           );
         }),
       ),

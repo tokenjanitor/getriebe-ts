@@ -28,8 +28,8 @@ export interface BrowserSession {
   readonly cookie: Cookies.Cookie | undefined;
   csrf(): string;
   allows(token: string | undefined): boolean;
-  signIn(actor: SessionActor): void;
-  signOut(): void;
+  signIn(actor: SessionActor): Cookies.Cookie;
+  signOut(): Cookies.Cookie;
 }
 
 export function browserSessions(
@@ -93,6 +93,7 @@ export function browserSessions(
           const maxAge = Math.ceil((record.expiresAt - clock()) / 1000);
           cookie = option(`${id}.${signature(id)}`, maxAge);
         }
+        return cookie;
       }
       return {
         get actor() {
@@ -117,10 +118,14 @@ export function browserSessions(
           );
         },
         signIn(actor) {
-          replace({ csrf: randomToken(), expiresAt: actor.expiresAt, actor });
+          return replace({
+            csrf: randomToken(),
+            expiresAt: actor.expiresAt,
+            actor,
+          });
         },
         signOut() {
-          replace(undefined);
+          return replace(undefined);
         },
       };
     },

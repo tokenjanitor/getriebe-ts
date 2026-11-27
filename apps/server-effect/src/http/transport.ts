@@ -8,7 +8,6 @@ import {
   Schema,
 } from "effect";
 import {
-  Cookies,
   HttpIncomingMessage,
   HttpServerError,
   type HttpServerRequest,
@@ -60,7 +59,6 @@ export interface BrowserTransport {
   finish(
     request: HttpServerRequest.HttpServerRequest,
     response: HttpServerResponse.HttpServerResponse,
-    session: BrowserSession,
   ): Effect.Effect<HttpServerResponse.HttpServerResponse>;
 }
 
@@ -113,7 +111,7 @@ export const makeBrowserTransport = Effect.fn("Http.makeBrowserTransport")(
           }
           return session;
         }),
-      finish: (request, response, session) =>
+      finish: (request, response) =>
         Effect.gen(function* () {
           if (
             request.method === "POST" &&
@@ -121,18 +119,11 @@ export const makeBrowserTransport = Effect.fn("Http.makeBrowserTransport")(
             response.status < 400
           )
             yield* wake;
-          const withCache = HttpServerResponse.setHeader(
+          return HttpServerResponse.setHeader(
             response,
             "Cache-Control",
             "no-store",
           );
-          const cookie = session.cookie;
-          return cookie === undefined
-            ? withCache
-            : HttpServerResponse.replaceCookies(
-                withCache,
-                Cookies.setCookie(withCache.cookies, cookie),
-              );
         }),
     };
     return browser;

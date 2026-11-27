@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { test } from "vitest";
 import {
   json,
+  login,
   problem,
   signIn,
 } from "../../server-test/support/http-client.ts";
@@ -10,7 +11,9 @@ import {
   profile,
   startPoolOrder,
 } from "../../server-test/support/pool-order.ts";
-import { getAccount } from "../src/auth/accounts.ts";
+import { findAccountByUsername, getAccount } from "../src/auth/accounts.ts";
+import { bootstrapAccounts } from "../src/auth/bootstrap.ts";
+import { makeLogin } from "../src/auth/identity.ts";
 import { listen, openStorage } from "./fixture.ts";
 
 const memory = { kind: "sqlite", path: ":memory:" } as const;
@@ -64,4 +67,48 @@ test("local and alternate login issuers have the same worklist permissions and o
       "authentication-required",
     );
   }
+});
+
+test("an unexpected login provider failure is a generic HTTP problem", async (t) => {
+  const { origin } = await listen(t, {
+    storage: memory,
+    loginIdentityProvider: () => Effect.die(new Error("provider defect")),
+  });
+  await problem(
+    await login(origin, "external", "proof"),
+    500,
+    "internal-error",
+  );
+});
+
+test("the session actor retains only identity and credential version from the login provider", async (t) => {
+  const storage = await openStorage(memory);
+  t.onTestFinished(() => storage.close());
+  const { transactions } = storage;
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* bootstrapAccounts(transactions, {});
+      const account = yield* transactions.run((tx) =>
+        findAccountByUsername(tx, "admin"),
+      );
+      assert.ok(account);
+      const login = makeLogin(transactions, 8_000, () =>
+        Effect.succeed({
+          userId: account.id,
+          sessionVersion: account.sessionVersion,
+          roles: ["provider-admin"],
+          permissions: ["provider-admin"],
+        }),
+      );
+      const { actor } = yield* login({
+        username: "external",
+        password: "proof",
+      });
+      assert.deepEqual(actor, {
+        userId: account.id,
+        sessionVersion: account.sessionVersion,
+        expiresAt: actor.expiresAt,
+      });
+    }),
+  );
 });

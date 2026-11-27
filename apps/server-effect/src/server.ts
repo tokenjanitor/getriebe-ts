@@ -23,7 +23,7 @@ import {
   type ModelRegistryOptions,
   modelHandlers,
 } from "./http/models.ts";
-import { HttpProblem, toProblem } from "./http/problems.ts";
+import { HttpProblem, internalProblem, toProblem } from "./http/problems.ts";
 import { serviceTaskHandlers } from "./http/service-tasks.ts";
 import { makeBrowserTransport, problemResponse } from "./http/transport.ts";
 import { worklistHandlers } from "./http/worklist.ts";
@@ -176,6 +176,9 @@ export const makeServer = Effect.fn("Server.make")(function* (
           }
           return Effect.succeed(problemResponse(toProblem(error)));
         }),
+        Effect.catchDefect(() =>
+          Effect.succeed(problemResponse(internalProblem())),
+        ),
       ),
     );
     yield* runner.wake;

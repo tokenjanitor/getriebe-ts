@@ -2,8 +2,8 @@ import type { ConnectionOptions } from "node:tls";
 import { NodeFileSystem } from "@effect/platform-node";
 import { type PgConnection, PgPool } from "@effect/sql-pg";
 import { PersistenceError } from "@getriebe/persistence";
-import { Effect, Exit, FileSystem, Redacted } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { Config, Effect, Exit, FileSystem, Option, Redacted } from "effect";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import { checkSchema, schemaFailure } from "./schema.ts";
 import {
   makeTransactionService,
@@ -14,6 +14,7 @@ import {
 } from "./transactions.ts";
 
 const serializable = "BEGIN ISOLATION LEVEL SERIALIZABLE";
+const environmentSslMode = Config.option(Config.String("PGSSLMODE"));
 
 function sqlState(error: SqlError): string | undefined {
   const cause = error.reason.cause;
@@ -35,11 +36,7 @@ function postgresError(cause: SqlError): StorageFailure {
       ),
     );
   if (cause.reason._tag === "ConnectionError" || code === "57P01")
-    return storageFailure(
-      new PersistenceError("unavailable", "PostgreSQL connection unavailable", {
-        cause,
-      }),
-    );
+    return unavailableConnection(cause);
   return storageFailure(
     new PersistenceError("storage", "PostgreSQL storage operation failed", {
       cause,
@@ -47,37 +44,68 @@ function postgresError(cause: SqlError): StorageFailure {
   );
 }
 
-function commit(connection: PgConnection.PgConnection) {
-  return connection.query("COMMIT", [], false).pipe(
-    Effect.mapError((cause) => {
-      const code = sqlState(cause);
-      // Only a definitive PostgreSQL error proves that no commit occurred.
-      if (
-        code?.startsWith("23") ||
-        (code?.startsWith("40") && code !== "40003")
-      )
-        return postgresError(cause);
-      return storageFailure(
-        new PersistenceError(
-          "commit-unknown",
-          "PostgreSQL commit could not be confirmed",
-          { cause },
-        ),
-      );
+function unavailableConnection(cause: SqlError): StorageFailure {
+  return storageFailure(
+    new PersistenceError("unavailable", "PostgreSQL connection unavailable", {
+      cause,
     }),
-    Effect.flatMap((result) =>
-      result.command === "COMMIT"
-        ? Effect.void
-        : Effect.fail(
-            new StorageFault({
-              cause: new PersistenceError(
-                "storage",
-                "PostgreSQL rejected the transaction at commit",
-              ),
-            }),
-          ),
-    ),
   );
+}
+
+function observedConnectionFailure(connection: PgConnection.PgConnection) {
+  // In the pinned driver the pool and the reserved connection share this
+  // snapshot. Query errors alone cannot tell whether COMMIT was sent.
+  const key = "~@effect/sql-pg/PgConnection/internals";
+  if (!(key in connection)) return undefined;
+  const internals = connection[key];
+  if (
+    typeof internals !== "object" ||
+    internals === null ||
+    !("deadError" in internals) ||
+    typeof internals.deadError !== "function"
+  )
+    return undefined;
+  const error: unknown = internals.deadError();
+  return isSqlError(error) ? error : undefined;
+}
+
+function commit(connection: PgConnection.PgConnection) {
+  return Effect.suspend(() => {
+    const alreadyDead = observedConnectionFailure(connection);
+    if (alreadyDead !== undefined) {
+      return Effect.fail(unavailableConnection(alreadyDead));
+    }
+    return connection.query("COMMIT", [], false).pipe(
+      Effect.mapError((cause) => {
+        const code = sqlState(cause);
+        // Only a definitive PostgreSQL error proves that no commit occurred.
+        if (
+          code?.startsWith("23") ||
+          (code?.startsWith("40") && code !== "40003")
+        )
+          return postgresError(cause);
+        return storageFailure(
+          new PersistenceError(
+            "commit-unknown",
+            "PostgreSQL commit could not be confirmed",
+            { cause },
+          ),
+        );
+      }),
+      Effect.flatMap((result) =>
+        result.command === "COMMIT"
+          ? Effect.void
+          : Effect.fail(
+              new StorageFault({
+                cause: new PersistenceError(
+                  "storage",
+                  "PostgreSQL rejected the transaction at commit",
+                ),
+              }),
+            ),
+      ),
+    );
+  });
 }
 
 function connectionFailure(cause: unknown): StorageFailure {
@@ -149,7 +177,30 @@ const poolOptions = Effect.fn("Storage.postgresOptions")(function* (
   const libpq = params.get("uselibpqcompat") === "true";
   const files = ["sslrootcert", "sslcert", "sslkey"] as const;
   let ssl: PgPool.Config["ssl"];
-  if (mode === "disable" || (mode === null && flag === "0")) {
+  if (
+    mode === null &&
+    flag === null &&
+    files.every((key) => !params.has(key))
+  ) {
+    const environmentMode = yield* environmentSslMode.pipe(
+      Effect.mapError(invalidSettings),
+    );
+    // Match node-postgres when the connection string has no TLS settings.
+    switch (Option.getOrUndefined(environmentMode)) {
+      case "disable":
+        ssl = false;
+        break;
+      case "prefer":
+      case "require":
+      case "verify-ca":
+      case "verify-full":
+        ssl = true;
+        break;
+      case "no-verify":
+        ssl = { rejectUnauthorized: false };
+        break;
+    }
+  } else if (mode === "disable" || (mode === null && flag === "0")) {
     ssl = false;
   } else if (
     mode === "no-verify" ||

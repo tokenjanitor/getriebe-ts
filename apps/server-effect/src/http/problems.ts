@@ -30,6 +30,10 @@ export function problemDetails(status: number, kind: string, title: string) {
   };
 }
 
+export function internalProblem(): HttpProblem {
+  return new HttpProblem(500, "internal-error", "Internal server error");
+}
+
 export function toProblem(error: unknown): HttpProblem {
   if (error instanceof HttpProblem) return error;
   if (error instanceof RecipientResolutionError) {
@@ -59,7 +63,7 @@ export function toProblem(error: unknown): HttpProblem {
         break;
     }
   }
-  return new HttpProblem(500, "internal-error", "Internal server error");
+  return internalProblem();
 }
 
 export function httpFailure(error: StorageFailure | HttpProblem): HttpProblem {

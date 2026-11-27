@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { type ClientRequest, createServer, request } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
-import { HttpRouter } from "effect/http";
+import { Cookies, HttpRouter } from "effect/http";
 import {
   HttpApi,
   HttpApiBuilder,
@@ -24,7 +24,10 @@ const api = HttpApi.make("upload-test").add(
   HttpApiGroup.make("test")
     .add(
       HttpApiEndpoint.get("csrf", "/api/v1/session/csrf", {
-        success: Schema.Struct({ csrfToken: Schema.String }),
+        success: HttpApiSchema.WithHeaders(
+          Schema.Struct({ csrfToken: Schema.String }),
+          { "set-cookie": Schema.String },
+        ),
       }),
       HttpApiEndpoint.post("upload", "/api/v1/test", {
         success: HttpApiSchema.NoContent,
@@ -52,12 +55,15 @@ test("listener shutdown interrupts an unfinished upload before its handler start
           "csrf",
           browserHandler(({ session }) =>
             Effect.sync(() => {
-              session.signIn({
+              const cookie = session.signIn({
                 userId: "test",
                 sessionVersion: "test",
                 expiresAt: Date.now() + 10_000,
               });
-              return { csrfToken: session.csrf() };
+              return HttpApiSchema.withHeaders({
+                body: { csrfToken: session.csrf() },
+                headers: { "set-cookie": Cookies.serializeCookie(cookie) },
+              });
             }),
           ),
         )

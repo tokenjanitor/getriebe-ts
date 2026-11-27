@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect";
-import { HttpServerRequest } from "effect/http";
+import { Cookies, HttpServerRequest } from "effect/http";
 import {
   HttpApi,
   HttpApiBuilder,
@@ -50,6 +50,11 @@ export function requireActorEffect(
 
 const cacheControl = { "cache-control": Schema.Literal("no-store") };
 const noStore = { "cache-control": "no-store" } as const;
+const cookieHeader = "set-cookie";
+const cookieHeaders = (cookie: Cookies.Cookie) => ({
+  ...noStore,
+  [cookieHeader]: Cookies.serializeCookie(cookie),
+});
 
 const profile = Schema.Struct({
   user: Schema.Struct({
@@ -118,18 +123,35 @@ export const browserSessionGroup = HttpApiGroup.make("session")
     HttpApiEndpoint.get("csrf", "/api/v1/session/csrf", {
       success: HttpApiSchema.WithHeaders(
         Schema.Struct({ csrfToken: Schema.String }),
-        cacheControl,
+        {
+          ...cacheControl,
+          [cookieHeader]: Schema.optionalKey(
+            Schema.String.annotate({
+              description: "Signed session cookie when establishing a session.",
+            }),
+          ),
+        },
       ),
     }),
     HttpApiEndpoint.post("login", "/api/v1/login", {
       payload: credentials,
-      success: HttpApiSchema.WithHeaders(profile, cacheControl),
+      success: HttpApiSchema.WithHeaders(profile, {
+        ...cacheControl,
+        [cookieHeader]: Schema.String.annotate({
+          description: "Rotated signed session cookie.",
+        }),
+      }),
     }),
     HttpApiEndpoint.get("profile", "/api/v1/profile", {
       success: HttpApiSchema.WithHeaders(profile, cacheControl),
     }),
     HttpApiEndpoint.post("logout", "/api/v1/logout", {
-      success: HttpApiSchema.WithHeaders(HttpApiSchema.NoContent, cacheControl),
+      success: HttpApiSchema.WithHeaders(HttpApiSchema.NoContent, {
+        ...cacheControl,
+        [cookieHeader]: Schema.String.annotate({
+          description: "Clears the revoked session cookie.",
+        }),
+      }),
     }),
   )
   .middleware(BrowserGuard);
@@ -180,9 +202,7 @@ function browserGuard(browser: BrowserTransport) {
       // session/database operation together with response finalization.
       return yield* handler.pipe(
         Effect.provideService(BrowserRequest, { session, body }),
-        Effect.flatMap((response) =>
-          browser.finish(request, response, session),
-        ),
+        Effect.flatMap((response) => browser.finish(request, response)),
         Effect.uninterruptible,
       );
     }),
@@ -200,9 +220,13 @@ export function authHandlers(
       .handle("csrf", () =>
         Effect.gen(function* () {
           const { session } = yield* BrowserRequest;
+          const csrfToken = session.csrf();
           return HttpApiSchema.withHeaders({
-            body: { csrfToken: session.csrf() },
-            headers: noStore,
+            body: { csrfToken },
+            headers:
+              session.cookie === undefined
+                ? noStore
+                : cookieHeaders(session.cookie),
           });
         }),
       )
@@ -235,10 +259,9 @@ export function authHandlers(
               }
             }),
           );
-          session.signIn(actor);
           return HttpApiSchema.withHeaders({
             body: profileOf(active),
-            headers: noStore,
+            headers: cookieHeaders(session.signIn(actor)),
           });
         }),
       )
@@ -260,10 +283,9 @@ export function authHandlers(
           yield* transactions
             .run((tx) => requireActorEffect(tx, { session }))
             .pipe(Effect.mapError((error) => authProblem(httpFailure(error))));
-          session.signOut();
           return HttpApiSchema.withHeaders({
             body: undefined,
-            headers: noStore,
+            headers: cookieHeaders(session.signOut()),
           });
         }),
       ),
