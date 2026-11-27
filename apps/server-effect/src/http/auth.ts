@@ -1,5 +1,13 @@
-import type { StorageTransaction } from "@getriebe/persistence";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
+import { HttpServerRequest } from "effect/http";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiMiddleware,
+  HttpApiSchema,
+} from "effect/http-api";
 import { profileOf } from "../auth/accounts.ts";
 import { maxPasswordLength, maxUsernameLength } from "../auth/bootstrap.ts";
 import {
@@ -8,21 +16,29 @@ import {
   makeLogin,
   resolveActor,
 } from "../auth/identity.ts";
-import type { TransactionService } from "../persistence/transactions.ts";
-import { sessionDurationMs } from "./browser-session.ts";
+import type {
+  StorageTransaction,
+  TransactionService,
+} from "../persistence/transactions.ts";
+import { type BrowserSession, sessionDurationMs } from "./browser-session.ts";
 import {
   HttpProblem,
   httpFailure,
+  problemDetails,
   toProblem,
   unauthorized,
 } from "./problems.ts";
-import type { RequestContext, Routes } from "./transport.ts";
+import {
+  type BrowserTransport,
+  type RequestContext,
+  readInput,
+} from "./transport.ts";
 
 export type { LoginCredentials, LoginIdentityProvider };
 
 export function requireActorEffect(
   tx: StorageTransaction,
-  request: RequestContext,
+  request: Pick<RequestContext, "session">,
 ) {
   return Effect.suspend(() => resolveActor(tx, request.session.actor)).pipe(
     Effect.mapError((error) =>
@@ -31,88 +47,228 @@ export function requireActorEffect(
   );
 }
 
-export function registerAuthRoutes(
-  app: Routes,
-  transactions: TransactionService,
-  authenticate?: LoginIdentityProvider,
-): void {
-  const login = makeLogin(transactions, sessionDurationMs, authenticate);
-  app.post<{ Body: LoginCredentials }>(
-    "/api/v1/login",
-    {
-      bodyLimit: 8192,
-      requestsPerMinute: 20,
-      preValidation(request) {
-        return request.headers["content-type"]
-          ?.split(";")[0]
-          ?.trim()
-          .toLowerCase() === "application/json"
-          ? Effect.void
-          : Effect.fail(
-              new HttpProblem(
-                415,
-                "unsupported-media-type",
-                "Login requires a JSON request",
-              ),
-            );
-      },
-      schema: Schema.Struct({
-        username: Schema.String.check(
-          Schema.isMinLength(1),
-          Schema.isMaxLength(maxUsernameLength),
-        ),
-        password: Schema.String.check(
-          Schema.isMinLength(1),
-          Schema.isMaxLength(maxPasswordLength),
+const cacheControl = { "cache-control": Schema.Literal("no-store") };
+const noStore = { "cache-control": "no-store" } as const;
+
+const profile = Schema.Struct({
+  user: Schema.Struct({
+    id: Schema.String,
+    username: Schema.String,
+    displayName: Schema.String,
+  }),
+  roles: Schema.Array(Schema.String),
+  permissions: Schema.Array(
+    Schema.Literals(["admin", "model_manage", "process_start"]),
+  ),
+});
+const credentials = Schema.Struct({
+  username: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxUsernameLength),
+  ),
+  password: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxPasswordLength),
+  ),
+});
+const decodeCredentials = Schema.decodeUnknownEffect(credentials, {
+  onExcessProperty: "error",
+});
+
+const statuses = [400, 401, 403, 409, 413, 415, 422, 429, 500, 503] as const;
+const httpError = <const Status extends number>(status: Status) =>
+  Schema.Struct({
+    type: Schema.String,
+    title: Schema.String,
+    status: Schema.Literal(status),
+  }).pipe(
+    HttpApiSchema.status(status),
+    HttpApiSchema.asJson({ contentType: "application/problem+json" }),
+  );
+
+const errors = statuses.map(httpError);
+function authProblem(error: HttpProblem) {
+  const status = statuses.find((status) => status === error.status);
+  if (status === undefined)
+    return {
+      ...problemDetails(500, "internal-error", "Internal server error"),
+      status: 500 as const,
+    };
+  return { ...problemDetails(status, error.kind, error.message), status };
+}
+
+class BrowserRequest extends Context.Service<
+  BrowserRequest,
+  {
+    readonly session: BrowserSession;
+    readonly body: unknown;
+  }
+>()("getriebe/BrowserRequest") {}
+
+class BrowserGuard extends HttpApiMiddleware.Service<
+  BrowserGuard,
+  {
+    provides: BrowserRequest;
+  }
+>()("getriebe/BrowserGuard", { error: errors }) {}
+
+export const browserSessionApi = HttpApi.make("getriebe-browser-session").add(
+  HttpApiGroup.make("session")
+    .add(
+      HttpApiEndpoint.get("csrf", "/api/v1/session/csrf", {
+        success: HttpApiSchema.WithHeaders(
+          Schema.Struct({ csrfToken: Schema.String }),
+          cacheControl,
         ),
       }),
-    },
-    (request, reply) =>
-      login(request.body).pipe(
-        Effect.mapError((error) => {
-          switch (error._tag) {
-            case "InvalidLogin":
-              return new HttpProblem(
-                401,
-                "invalid-credentials",
-                "Invalid username or password",
-              );
-            case "PasswordFailure":
-            case "IdentityProviderFailure":
-              return toProblem(error.cause);
-            default:
-              return httpFailure(error);
-          }
-        }),
-        Effect.map(({ actor, active }) => {
-          request.session.signIn(actor);
-          reply.header("Cache-Control", "no-store");
-          return profileOf(active);
-        }),
-      ),
-  );
+      HttpApiEndpoint.post("login", "/api/v1/login", {
+        payload: credentials,
+        success: HttpApiSchema.WithHeaders(profile, cacheControl),
+      }),
+      HttpApiEndpoint.get("profile", "/api/v1/profile", {
+        success: HttpApiSchema.WithHeaders(profile, cacheControl),
+      }),
+      HttpApiEndpoint.post("logout", "/api/v1/logout", {
+        success: HttpApiSchema.WithHeaders(
+          HttpApiSchema.NoContent,
+          cacheControl,
+        ),
+      }),
+    )
+    .middleware(BrowserGuard),
+);
 
-  app.get("/api/v1/profile", (request, reply) =>
-    transactions
-      .run((tx) => requireActorEffect(tx, request))
-      .pipe(
-        Effect.mapError(httpFailure),
-        Effect.map((account) => {
-          reply.header("Cache-Control", "no-store");
-          return profileOf(account);
-        }),
-      ),
-  );
+function browserGuard(browser: BrowserTransport) {
+  return Layer.succeed(BrowserGuard, (handler, { endpoint }) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const login = endpoint.identifier === "login";
+      const requestsPerMinute = login
+        ? 20
+        : endpoint.identifier === "csrf"
+          ? 60
+          : undefined;
+      const session = yield* browser
+        .open(request, {
+          login,
+          ...(requestsPerMinute === undefined
+            ? {}
+            : {
+                requestsPerMinute,
+                rateKey: endpoint.path,
+              }),
+        })
+        .pipe(Effect.mapError(authProblem));
 
-  app.post("/api/v1/logout", (request, reply) =>
-    transactions
-      .run((tx) => requireActorEffect(tx, request))
-      .pipe(
-        Effect.mapError(httpFailure),
-        Effect.map(() => {
-          request.session.signOut();
-          return reply.code(204).header("Cache-Control", "no-store").send();
+      const body = yield* readInput(request, login ? 8192 : 1_000_000).pipe(
+        Effect.mapError(authProblem),
+      );
+      if (
+        login &&
+        request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
+          "application/json"
+      )
+        return yield* Effect.fail(
+          authProblem(
+            new HttpProblem(
+              415,
+              "unsupported-media-type",
+              "Login requires a JSON request",
+            ),
+          ),
+        );
+
+      // Preserve an interruptible input read and an uninterruptible
+      // session/database operation together with response finalization.
+      return yield* handler.pipe(
+        Effect.provideService(BrowserRequest, { session, body }),
+        Effect.flatMap((response) =>
+          browser.finish(request, response, session),
+        ),
+        Effect.uninterruptible,
+      );
+    }),
+  );
+}
+
+export function authRoutes(
+  transactions: TransactionService,
+  browser: BrowserTransport,
+  authenticate?: LoginIdentityProvider,
+) {
+  const login = makeLogin(transactions, sessionDurationMs, authenticate);
+  const handlers = HttpApiBuilder.group(browserSessionApi, "session", (group) =>
+    group
+      .handle("csrf", () =>
+        Effect.gen(function* () {
+          const { session } = yield* BrowserRequest;
+          return HttpApiSchema.withHeaders({
+            body: { csrfToken: session.csrf() },
+            headers: noStore,
+          });
+        }),
+      )
+      .handleRaw("login", () =>
+        Effect.gen(function* () {
+          const { session, body } = yield* BrowserRequest;
+          const request = yield* decodeCredentials(body).pipe(
+            Effect.mapError(() =>
+              authProblem(
+                new HttpProblem(400, "invalid-request", "Invalid request"),
+              ),
+            ),
+          );
+          const { actor, active } = yield* login(request).pipe(
+            Effect.mapError((error) => {
+              switch (error._tag) {
+                case "InvalidLogin":
+                  return authProblem(
+                    new HttpProblem(
+                      401,
+                      "invalid-credentials",
+                      "Invalid username or password",
+                    ),
+                  );
+                case "PasswordFailure":
+                case "IdentityProviderFailure":
+                  return authProblem(toProblem(error.cause));
+                default:
+                  return authProblem(httpFailure(error));
+              }
+            }),
+          );
+          session.signIn(actor);
+          return HttpApiSchema.withHeaders({
+            body: profileOf(active),
+            headers: noStore,
+          });
+        }),
+      )
+      .handle("profile", () =>
+        Effect.gen(function* () {
+          const { session } = yield* BrowserRequest;
+          const account = yield* transactions
+            .run((tx) => requireActorEffect(tx, { session }))
+            .pipe(Effect.mapError((error) => authProblem(httpFailure(error))));
+          return HttpApiSchema.withHeaders({
+            body: profileOf(account),
+            headers: noStore,
+          });
+        }),
+      )
+      .handle("logout", () =>
+        Effect.gen(function* () {
+          const { session } = yield* BrowserRequest;
+          yield* transactions
+            .run((tx) => requireActorEffect(tx, { session }))
+            .pipe(Effect.mapError((error) => authProblem(httpFailure(error))));
+          session.signOut();
+          return HttpApiSchema.withHeaders({
+            body: undefined,
+            headers: noStore,
+          });
         }),
       ),
-  );
+  ).pipe(Layer.provide(browserGuard(browser)));
+  return HttpApiBuilder.layer(browserSessionApi).pipe(Layer.provide(handlers));
 }

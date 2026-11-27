@@ -1,11 +1,21 @@
-import { ByteSize, Effect, Option, Schema } from "effect";
 import {
+  ByteSize,
+  Clock,
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
+import {
+  Cookies,
   HttpIncomingMessage,
   HttpRouter,
   HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import { RateLimiter } from "effect/persistence";
 import {
   type BrowserSession,
   browserSessions,
@@ -35,68 +45,24 @@ export interface RequestContext<G extends Input = Input> {
   readonly session: BrowserSession;
 }
 
-export class Reply {
-  readonly headers = new Headers();
-  status = 200;
-  #body: unknown;
-  #sent = false;
-
-  code(status: number): this {
-    this.status = status;
-    return this;
-  }
-
-  header(name: string, value: string): this {
-    this.headers.set(name, value);
-    return this;
-  }
-
-  type(value: string): this {
-    return this.header("Content-Type", value);
-  }
-
-  send(body?: unknown): this {
-    this.#sent = true;
-    this.#body = body;
-    return this;
-  }
-
-  response(
-    result: unknown,
-    setCookie: string | undefined,
-  ): HttpServerResponse.HttpServerResponse {
-    if (setCookie !== undefined) this.headers.append("Set-Cookie", setCookie);
-    const body = this.#sent ? this.#body : result;
-    const options = {
-      status: this.status,
-      headers: Object.fromEntries(this.headers),
-    };
-    if (body === undefined || this.status === 204)
-      return HttpServerResponse.empty(options);
-    const contentType = this.headers.get("Content-Type") ?? undefined;
-    if (typeof body === "string") {
-      return HttpServerResponse.text(body, { ...options, contentType });
-    }
-    return HttpServerResponse.jsonUnsafe(body, {
-      ...options,
-      contentType: contentType ?? "application/json; charset=utf-8",
-    });
-  }
+export function jsonResponse(
+  body: unknown,
+  options?: HttpServerResponse.Options.WithContentType,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> {
+  return HttpServerResponse.json(body, {
+    contentType: "application/json; charset=utf-8",
+    ...options,
+  }).pipe(Effect.orDie);
 }
 
 type Handler<G extends Input> = (
   request: RequestContext<G>,
-  reply: Reply,
-) => Effect.Effect<unknown, HttpProblem>;
+) => Effect.Effect<HttpServerResponse.HttpServerResponse, HttpProblem>;
 
 interface RouteOptions<G extends Input> {
   readonly bodyLimit?: number;
   readonly input?: "xml";
   readonly schema?: Schema.ConstraintDecoder<G["Body"]>;
-  readonly requestsPerMinute?: number;
-  readonly preValidation?: (
-    request: RequestContext<G>,
-  ) => Effect.Effect<void, HttpProblem>;
 }
 
 interface Register {
@@ -108,7 +74,108 @@ interface Register {
   ): void;
 }
 
-type HttpRoute = HttpRouter.Route<never, HttpRouter.Provided>;
+class CurrentBrowserSession extends Context.Service<
+  CurrentBrowserSession,
+  BrowserSession
+>()("getriebe/server-effect/CurrentBrowserSession") {}
+
+type HttpRoute = HttpRouter.Route<
+  HttpProblem,
+  HttpRouter.Provided | CurrentBrowserSession
+>;
+
+export interface BrowserTransport {
+  open(
+    request: HttpServerRequest.HttpServerRequest,
+    options?: {
+      readonly login?: boolean;
+      readonly requestsPerMinute?: number;
+      readonly rateKey?: string;
+    },
+  ): Effect.Effect<BrowserSession, HttpProblem>;
+
+  finish(
+    request: HttpServerRequest.HttpServerRequest,
+    response: HttpServerResponse.HttpServerResponse,
+    session: BrowserSession,
+  ): Effect.Effect<HttpServerResponse.HttpServerResponse>;
+}
+
+export const makeRoutes = Effect.fn("Http.makeRoutes")(function* (
+  secure: boolean,
+  wake: Effect.Effect<void>,
+) {
+  const clock = yield* Clock.Clock;
+  const sessions = browserSessions(secure, () =>
+    clock.currentTimeMillisUnsafe(),
+  );
+  const rateLimits = yield* Layer.build(
+    RateLimiter.layer.pipe(Layer.provide(RateLimiter.layerStoreMemory)),
+  );
+  const limiter = Context.get(rateLimits, RateLimiter.RateLimiter);
+  const browser: BrowserTransport = {
+    open: (request, options) =>
+      Effect.gen(function* () {
+        const session = sessions.open(request.cookies[cookieName]);
+        yield* httpEffect(() =>
+          verifyBrowserWrite(
+            request.method,
+            options?.login ?? false,
+            request.headers,
+            requestOrigin(request, secure),
+            session,
+          ),
+        );
+        if (options?.requestsPerMinute !== undefined) {
+          const peer = Option.getOrElse(request.peerAddress, () => "unknown");
+          yield* limiter
+            .consume({
+              algorithm: "fixed-window",
+              onExceeded: "fail",
+              key: JSON.stringify([options.rateKey ?? request.url, peer]),
+              limit: options.requestsPerMinute,
+              window: "1 minute",
+            })
+            .pipe(
+              Effect.catch((error) =>
+                error.reason._tag === "RateLimitExceeded"
+                  ? Effect.fail(
+                      new HttpProblem(
+                        429,
+                        "too-many-requests",
+                        "Too many requests",
+                      ),
+                    )
+                  : Effect.die(error),
+              ),
+            );
+        }
+        return session;
+      }),
+    finish: (request, response, session) =>
+      Effect.gen(function* () {
+        if (
+          request.method === "POST" &&
+          response.status >= 200 &&
+          response.status < 400
+        )
+          yield* wake;
+        const withCache = HttpServerResponse.setHeader(
+          response,
+          "Cache-Control",
+          "no-store",
+        );
+        const cookie = session.cookie;
+        return cookie === undefined
+          ? withCache
+          : HttpServerResponse.replaceCookies(
+              withCache,
+              Cookies.setCookie(withCache.cookies, cookie),
+            );
+      }),
+  };
+  return new Routes(browser);
+});
 
 function invalidRequest(): HttpProblem {
   return new HttpProblem(400, "invalid-request", "Invalid request");
@@ -152,10 +219,14 @@ function requestOrigin(
   }
 }
 
-function readInput(
+const decodeJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Unknown),
+);
+
+export function readInput(
   request: HttpServerRequest.HttpServerRequest,
   limit: number,
-  input: "xml" | undefined,
+  input?: "xml",
 ) {
   return Effect.gen(function* () {
     if (request.method === "GET" || request.method === "HEAD") return undefined;
@@ -192,19 +263,20 @@ function readInput(
         ),
       );
     }
-    return yield* Effect.try({
-      try: () => {
-        const text = new TextDecoder("utf-8", {
+    const text = yield* Effect.try({
+      try: () =>
+        new TextDecoder("utf-8", {
           fatal: true,
           ignoreBOM: true,
-        }).decode(data);
-        return input === "xml" ? text : (JSON.parse(text) as unknown);
-      },
+        }).decode(data),
       catch: () =>
         input === "xml"
           ? new HttpProblem(400, "invalid-xml", "BPMN XML must be UTF-8")
           : invalidRequest(),
     });
+    return input === "xml"
+      ? text
+      : yield* decodeJson(text).pipe(Effect.mapError(invalidRequest));
   });
 }
 
@@ -222,25 +294,42 @@ export function problemResponse(
 
 export class Routes {
   readonly #routes: HttpRoute[] = [];
-  readonly #sessions: ReturnType<typeof browserSessions>;
-  readonly #secure: boolean;
-  readonly #wake: Effect.Effect<void>;
-  readonly #now: () => number;
+  readonly browser: BrowserTransport;
   readonly get: Register = this.#register("GET");
   readonly post: Register = this.#register("POST");
   readonly patch: Register = this.#register("PATCH");
   readonly put: Register = this.#register("PUT");
   readonly delete: Register = this.#register("DELETE");
 
-  constructor(secure: boolean, wake: Effect.Effect<void>, now: () => number) {
-    this.#secure = secure;
-    this.#sessions = browserSessions(secure, now);
-    this.#wake = wake;
-    this.#now = now;
+  constructor(browser: BrowserTransport) {
+    this.browser = browser;
   }
 
   get layer() {
-    return HttpRouter.addAll(this.#routes);
+    const browser = this.browser;
+    const sessionMiddleware = HttpRouter.middleware<{
+      provides: CurrentBrowserSession;
+      handles: HttpProblem;
+    }>()((next) =>
+      Effect.gen(function* () {
+        const incoming = yield* HttpServerRequest.HttpServerRequest;
+        const session = yield* browser.open(incoming);
+        return yield* next.pipe(
+          Effect.provideService(CurrentBrowserSession, session),
+        );
+      }).pipe(
+        Effect.catchIf(
+          (error) => error instanceof HttpProblem,
+          (error) => Effect.succeed(problemResponse(error)),
+        ),
+        Effect.catchDefect((defect) =>
+          Effect.succeed(problemResponse(toProblem(defect))),
+        ),
+      ),
+    ).layer;
+    return HttpRouter.addAll(this.#routes).pipe(
+      Layer.provide(sessionMiddleware),
+    );
   }
 
   #register(method: Method): Register {
@@ -271,81 +360,35 @@ export class Routes {
       Schema.decodeUnknownEffect(options.schema, {
         onExcessProperty: "error",
       });
-    const quota = options.requestsPerMinute;
-    const counts = new Map<string, number>();
-    let windowEnd = 0;
     const run = (incoming: HttpServerRequest.HttpServerRequest) =>
       Effect.gen({ self: this }, function* () {
         const params = yield* HttpRouter.params;
         const query = yield* HttpServerRequest.ParsedSearchParams;
-        const session = this.#sessions.open(incoming.cookies[cookieName]);
-        yield* httpEffect(() => {
-          verifyBrowserWrite(
-            incoming.method,
-            path === "/api/v1/login",
-            incoming.headers,
-            requestOrigin(incoming, this.#secure),
-            session,
-          );
-          if (quota !== undefined) {
-            const now = this.#now();
-            if (now >= windowEnd) {
-              counts.clear();
-              windowEnd = now + 60_000;
-            }
-            const ip = Option.getOrUndefined(incoming.peerAddress) ?? "unknown";
-            const attempts = (counts.get(ip) ?? 0) + 1;
-            counts.set(ip, attempts);
-            if (attempts > quota)
-              throw new HttpProblem(
-                429,
-                "too-many-requests",
-                "Too many requests",
-              );
-          }
-        });
+        const session = yield* CurrentBrowserSession;
         const raw = yield* readInput(
           incoming,
           options.bodyLimit ?? 1_000_000,
           options.input,
         );
-        const context = {
-          params,
-          query,
-          body: raw,
-          headers: incoming.headers,
-          session,
-        } as RequestContext<G>;
-        if (options.preValidation !== undefined)
-          yield* options.preValidation(context);
         const body =
           decode === undefined
             ? raw
             : yield* decode(raw).pipe(Effect.mapError(invalidRequest));
-        const request = { ...context, body } as RequestContext<G>;
-        const reply = new Reply();
-        reply.header("Cache-Control", "no-store");
-        // Before the handler starts, a stalled upload can be interrupted.
-        // Once started, the transaction and dispatch wake must settle together.
+        const request = {
+          params,
+          query,
+          body,
+          headers: incoming.headers,
+          session,
+        } as RequestContext<G>;
+        // Uploads can be interrupted before the handler starts.
         return yield* Effect.uninterruptible(
           Effect.gen({ self: this }, function* () {
-            const result = yield* handler(request, reply);
-            const response = reply.response(result, session.cookie);
-            if (
-              method === "POST" &&
-              response.status >= 200 &&
-              response.status < 400
-            )
-              yield* this.#wake;
-            return response;
+            const response = yield* handler(request);
+            return yield* this.browser.finish(incoming, response, session);
           }),
         );
-      }).pipe(
-        Effect.catch((error) => Effect.succeed(problemResponse(error))),
-        Effect.catchDefect((defect) =>
-          Effect.succeed(problemResponse(toProblem(defect))),
-        ),
-      );
+      });
     this.#routes.push(HttpRouter.route(method, path, run));
   }
 }

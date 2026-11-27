@@ -1,6 +1,6 @@
 import type { BpmnCapability } from "@getriebe/bpmn";
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Effect } from "effect";
+import { HttpServerResponse } from "effect/http";
 import type { Account } from "../auth/accounts.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
 import {
@@ -26,10 +26,10 @@ import {
   setArchived,
   startSchemaFor,
 } from "../models/versions.ts";
-import {
-  type StorageFailure,
-  storageOperation,
-  type TransactionService,
+import type {
+  StorageFailure,
+  StorageTransaction,
+  TransactionService,
 } from "../persistence/transactions.ts";
 import { requireActorEffect } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
@@ -39,7 +39,7 @@ import {
   httpFailure,
   problemDetails,
 } from "./problems.ts";
-import type { Reply, RequestContext, Routes } from "./transport.ts";
+import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
 
 export {
   configureModelRegistry,
@@ -94,19 +94,18 @@ function requireRegistryReader(
       );
 }
 
-function reportProblem(
-  reply: Reply,
-  status: 400 | 422,
-  validation: ModelValidationReport,
-) {
+function reportProblem(status: 400 | 422, validation: ModelValidationReport) {
   const problem =
     status === 400
       ? problemDetails(400, "invalid-xml", "Invalid BPMN XML")
       : problemDetails(422, "invalid-model", "Model is not deployable");
-  return reply
-    .code(status)
-    .type("application/problem+json")
-    .send({ ...problem, validation });
+  return jsonResponse(
+    { ...problem, validation },
+    {
+      status,
+      contentType: "application/problem+json",
+    },
+  );
 }
 
 function versionView(version: StoredModelVersion) {
@@ -257,7 +256,6 @@ export function registerModelRoutes(
 
   const submit = Effect.fn("Http.Models.submit")(function* (
     request: RequestContext<{ Body: string }>,
-    reply: Reply,
     deploy: boolean,
   ) {
     const xml = yield* httpEffect(() => readXml(request));
@@ -266,10 +264,9 @@ export function registerModelRoutes(
     const inspection = inspectModel(xml, availableCapabilities, behaviorLimits);
     if (inspection.status === "rejected") {
       if (inspection.malformed)
-        return reportProblem(reply, 400, inspection.report);
-      return deploy
-        ? reportProblem(reply, 422, inspection.report)
-        : inspection.report;
+        return yield* reportProblem(400, inspection.report);
+      if (deploy) return yield* reportProblem(422, inspection.report);
+      return yield* jsonResponse(inspection.report);
     }
     const result = yield* asModelManager(request, (tx, actor) =>
       Effect.gen(function* () {
@@ -291,24 +288,24 @@ export function registerModelRoutes(
         return { validation, version };
       }),
     );
-    if (!deploy) return result.validation;
-    if (!result.version) return reportProblem(reply, 422, result.validation);
+    if (!deploy) return yield* jsonResponse(result.validation);
+    if (!result.version) return yield* reportProblem(422, result.validation);
     const view = deploymentView(result.version);
-    return reply
-      .code(201)
-      .header("Location", `${prefix}/deployments/${view.id}`)
-      .send(view);
+    return yield* jsonResponse(view, {
+      status: 201,
+      headers: { location: `${prefix}/deployments/${view.id}` },
+    });
   });
 
   app.post<{ Body: string }>(
     `${prefix}/model-validations`,
     { bodyLimit: 1_000_000, input: "xml" },
-    (request, reply) => submit(request, reply, false),
+    (request) => submit(request, false),
   );
   app.post<{ Body: string }>(
     `${prefix}/deployments`,
     { bodyLimit: 1_000_000, input: "xml" },
-    (request, reply) => submit(request, reply, true),
+    (request) => submit(request, true),
   );
 
   app.get<{ Params: DeploymentParams }>(
@@ -317,8 +314,9 @@ export function registerModelRoutes(
       forActor(request, (tx, actor) =>
         Effect.gen(function* () {
           yield* requireRegistryReader(actor);
-          const deployment = yield* storageOperation(() =>
-            getDeployment(tx, request.params.deploymentId),
+          const deployment = yield* getDeployment(
+            tx,
+            request.params.deploymentId,
           );
           if (!deployment)
             return yield* Effect.fail(
@@ -330,17 +328,15 @@ export function registerModelRoutes(
             );
           return deploymentView(deployment);
         }),
-      ),
+      ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Querystring: PageQuery }>(`${prefix}/models`, (request) =>
     withModelRead(request, (tx, visible) =>
       Effect.gen(function* () {
         const models: ReturnType<typeof modelView>[] = [];
-        for (const model of yield* storageOperation(() => listModels(tx))) {
-          const versions = yield* storageOperation(() =>
-            listModelVersions(tx, model),
-          );
+        for (const model of yield* listModels(tx)) {
+          const versions = yield* listModelVersions(tx, model);
           const selected = versions.filter(visible);
           if (selected.length !== 0)
             models.push(modelView(model, selected, availableCapabilities));
@@ -349,7 +345,7 @@ export function registerModelRoutes(
           paginate("models", models, ({ id }) => id, request.query),
         );
       }),
-    ),
+    ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   const readVisibleModel = Effect.fn("Http.Models.readVisibleModel")(function* (
@@ -357,11 +353,9 @@ export function registerModelRoutes(
     modelId: string,
     visible: (version: StoredModelVersion) => boolean,
   ) {
-    const model = yield* storageOperation(() => getModel(tx, modelId));
+    const model = yield* getModel(tx, modelId);
     if (!model) return yield* new ModelNotFound();
-    const versions = yield* storageOperation(() =>
-      listModelVersions(tx, model),
-    );
+    const versions = yield* listModelVersions(tx, model);
     const selected = versions.filter(visible);
     if (selected.length === 0) return yield* new ModelNotFound();
     return { model, versions: selected };
@@ -374,7 +368,7 @@ export function registerModelRoutes(
           modelView(model, versions, availableCapabilities),
         ),
       ),
-    ),
+    ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Params: ModelParams; Querystring: VersionQuery }>(
@@ -409,7 +403,7 @@ export function registerModelRoutes(
             ),
           );
         }),
-      ),
+      ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Params: ModelParams; Querystring: PageQuery }>(
@@ -419,11 +413,9 @@ export function registerModelRoutes(
         Effect.gen(function* () {
           yield* requireRegistryReader(actor);
           const { modelId } = request.params;
-          const model = yield* storageOperation(() => getModel(tx, modelId));
+          const model = yield* getModel(tx, modelId);
           if (!model) return yield* new ModelNotFound();
-          const history = yield* storageOperation(() =>
-            listModelHistory(tx, modelId),
-          );
+          const history = yield* listModelHistory(tx, modelId);
           return yield* httpEffect(() =>
             paginate(
               `model-history:${modelId}`,
@@ -433,7 +425,7 @@ export function registerModelRoutes(
             ),
           );
         }),
-      ),
+      ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   function readVersion<T>(
@@ -442,9 +434,7 @@ export function registerModelRoutes(
   ): Effect.Effect<T, HttpProblem> {
     return withModelRead(request, (tx, visible) =>
       Effect.gen(function* () {
-        const version = yield* storageOperation(() =>
-          getModelVersion(tx, request.params.versionId),
-        );
+        const version = yield* getModelVersion(tx, request.params.versionId);
         if (!version || !visible(version))
           return yield* new ModelVersionNotFound();
         return read(version);
@@ -459,32 +449,35 @@ export function registerModelRoutes(
         ...versionView(version),
         validation: version.validation,
         roleBindings: version.roleBindings,
-      })),
+      })).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Params: VersionParams }>(
     `${prefix}/model-versions/:versionId/bpmn`,
-    (request, reply) =>
+    (request) =>
       readVersion(request, ({ definition }) => definition.originalXml).pipe(
         Effect.map((xml) =>
-          reply
-            .type("application/xml; charset=utf-8")
-            .header("Content-Security-Policy", "sandbox")
-            .header("X-Content-Type-Options", "nosniff")
-            .send(xml),
+          HttpServerResponse.text(xml, {
+            contentType: "application/xml; charset=utf-8",
+            headers: {
+              "content-security-policy": "sandbox",
+              "x-content-type-options": "nosniff",
+            },
+          }),
         ),
       ),
   );
 
   app.get<{ Params: VersionParams }>(
     `${prefix}/model-versions/:versionId/start-data-schema`,
-    (request) => readVersion(request, startSchemaFor),
+    (request) =>
+      readVersion(request, startSchemaFor).pipe(Effect.flatMap(jsonResponse)),
   );
 
   for (const name of ["archive", "reactivate"] as const) {
     app.post<{ Params: VersionParams }>(
       `${prefix}/model-versions/:versionId/${name}`,
-      (request, reply) =>
+      (request) =>
         Effect.gen(function* () {
           if (request.body !== undefined)
             return yield* Effect.fail(
@@ -502,7 +495,7 @@ export function registerModelRoutes(
               actor,
             ),
           );
-          return reply.code(204).send();
+          return HttpServerResponse.empty({ status: 204 });
         }),
     );
   }
@@ -517,6 +510,6 @@ export function registerModelRoutes(
           status: availableCapabilities.has(id) ? "supported" : "unsupported",
         })),
       }),
-    ),
+    ).pipe(Effect.flatMap(jsonResponse)),
   );
 }

@@ -1,4 +1,3 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import {
   decodeProcessData,
   encodeProcessValue,
@@ -27,9 +26,9 @@ import {
   saveProcessInstance,
 } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
-import {
-  storageOperation,
-  type TransactionService,
+import type {
+  StorageTransaction,
+  TransactionService,
 } from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "../worklist/recipient.ts";
 import { matchesPorts, type ServiceHandler } from "./handlers.ts";
@@ -109,12 +108,10 @@ const endAttempt = Effect.fn("ServiceWorker.endAttempt")(function* (
   diagnostic: ServiceDiagnostic,
 ) {
   const time = yield* timestamp;
-  yield* storageOperation(() =>
-    replaceCurrentAttempt(
-      tx,
-      execution,
-      ended(attempt, state, diagnostic, time),
-    ),
+  yield* replaceCurrentAttempt(
+    tx,
+    execution,
+    ended(attempt, state, diagnostic, time),
   );
 });
 
@@ -125,9 +122,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
 }: RunnerDependencies) {
   const recoverInterrupted = transactions.run((tx) =>
     Effect.gen(function* () {
-      for (const execution of yield* storageOperation(() =>
-        listServiceExecutions(tx),
-      )) {
+      for (const execution of yield* listServiceExecutions(tx)) {
         const attempt = currentAttempt(execution);
         if (attempt.state === "running")
           yield* endAttempt(tx, execution, attempt, "unknown", unknownOutcome);
@@ -168,9 +163,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
     ) =>
       transactions.run((tx) =>
         Effect.gen(function* () {
-          const current = yield* storageOperation(() =>
-            getServiceExecution(tx, work.execution.id),
-          );
+          const current = yield* getServiceExecution(tx, work.execution.id);
           if (!current) return;
           const attempt = currentAttempt(current);
           if (attempt.id === work.attempt.id && attempt.state === "running")
@@ -184,14 +177,10 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
     return yield* transactions
       .run((tx) =>
         Effect.gen(function* () {
-          for (const execution of yield* storageOperation(() =>
-            listServiceExecutions(tx),
-          )) {
+          for (const execution of yield* listServiceExecutions(tx)) {
             const attempt = currentAttempt(execution);
             if (attempt.state !== "pending") continue;
-            const process = yield* storageOperation(() =>
-              getProcessInstance(tx, execution.instanceId),
-            );
+            const process = yield* getProcessInstance(tx, execution.instanceId);
             if (
               !process ||
               process.versionId !== execution.versionId ||
@@ -213,9 +202,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               yield* endAttempt(tx, execution, attempt, "conflict", conflict);
               continue;
             }
-            const version = yield* storageOperation(() =>
-              getModelVersion(tx, execution.versionId),
-            );
+            const version = yield* getModelVersion(tx, execution.versionId);
             if (!version)
               return yield* Effect.die(
                 new TypeError("Service task model version is unavailable"),
@@ -241,9 +228,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               state: "running",
               startedAt: yield* timestamp,
             } as const;
-            yield* storageOperation(() =>
-              replaceCurrentAttempt(tx, execution, claimed),
-            );
+            yield* replaceCurrentAttempt(tx, execution, claimed);
             work = { execution, attempt: claimed };
             return work;
           }
@@ -338,20 +323,14 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
       return transactions
         .run((tx) =>
           Effect.gen(function* () {
-            const execution = yield* storageOperation(() =>
-              getServiceExecution(tx, work.execution.id),
-            );
+            const execution = yield* getServiceExecution(tx, work.execution.id);
             if (!execution) return;
             const attempt = currentAttempt(execution);
             if (attempt.id !== work.attempt.id || attempt.state !== "running")
               return;
 
-            const process = yield* storageOperation(() =>
-              getProcessInstance(tx, execution.instanceId),
-            );
-            const version = yield* storageOperation(() =>
-              getModelVersion(tx, execution.versionId),
-            );
+            const process = yield* getProcessInstance(tx, execution.instanceId);
+            const version = yield* getModelVersion(tx, execution.versionId);
             if (
               !process ||
               !version ||
@@ -396,14 +375,12 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
                 (error) => error instanceof RecipientResolutionError,
                 (error) =>
                   Effect.gen(function* () {
-                    yield* storageOperation(() =>
-                      recordAssignmentIssue(
-                        tx,
-                        process.id,
-                        { kind: "service-task", id: execution.id },
-                        error.bpmnElementId,
-                        attempt.id,
-                      ),
+                    yield* recordAssignmentIssue(
+                      tx,
+                      process.id,
+                      { kind: "service-task", id: execution.id },
+                      error.bpmnElementId,
+                      attempt.id,
                     );
                     yield* endAttempt(
                       tx,
@@ -417,22 +394,18 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               ),
             );
             if (progressed === undefined) return;
-            yield* storageOperation(() => saveProcessInstance(tx, progressed));
+            yield* saveProcessInstance(tx, progressed);
             const endedAt = yield* timestamp;
-            yield* storageOperation(() =>
-              replaceCurrentAttempt(tx, execution, {
-                ...attempt,
-                state: "completed",
-                result: outcome.result,
-                endedAt,
-              }),
-            );
-            yield* storageOperation(() =>
-              clearAssignmentIssue(tx, process.id, {
-                kind: "service-task",
-                id: execution.id,
-              }),
-            );
+            yield* replaceCurrentAttempt(tx, execution, {
+              ...attempt,
+              state: "completed",
+              result: outcome.result,
+              endedAt,
+            });
+            yield* clearAssignmentIssue(tx, process.id, {
+              kind: "service-task",
+              id: execution.id,
+            });
           }),
         )
         .pipe(

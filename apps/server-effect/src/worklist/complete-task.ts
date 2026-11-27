@@ -1,4 +1,3 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import { ValueError } from "@getriebe/process-values";
 import type { AssignmentError } from "@getriebe/resource";
 import { Data, Effect, Schema } from "effect";
@@ -11,7 +10,10 @@ import {
 import { applyResult, validateResult } from "../instances/data.ts";
 import { compileVersion, driveInstance } from "../instances/execution.ts";
 import { saveProcessInstance } from "../instances/repository.ts";
-import { storageOperation, Transactions } from "../persistence/transactions.ts";
+import {
+  type StorageTransaction,
+  Transactions,
+} from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "./recipient.ts";
 import { actorSnapshot, recordEvent, type UserTask } from "./repository.ts";
 import {
@@ -72,17 +74,15 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       attempt.datasetVersion !== undefined &&
       attempt.datasetVersion !== instance.dataVersion
     ) {
-      yield* storageOperation(() =>
-        recordEvent(
-          tx,
-          { ...task, conflictedAttemptId: attempt.id },
-          {
-            event: "data_conflict",
-            origin: "user",
-            actor: actorSnapshot(actor),
-            attemptId: attempt.id,
-          },
-        ),
+      yield* recordEvent(
+        tx,
+        { ...task, conflictedAttemptId: attempt.id },
+        {
+          event: "data_conflict",
+          origin: "user",
+          actor: actorSnapshot(actor),
+          attemptId: attempt.id,
+        },
       );
       return { status: "data-conflict" } satisfies Completion;
     }
@@ -115,44 +115,41 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       Effect.catchIf(
         (error) => error instanceof RecipientResolutionError,
         (error) =>
-          storageOperation(() =>
-            recordAssignmentIssue(
-              tx,
-              instance.id,
-              { kind: "user-task", id: task.id },
-              error.bpmnElementId,
-            ),
+          recordAssignmentIssue(
+            tx,
+            instance.id,
+            { kind: "user-task", id: task.id },
+            error.bpmnElementId,
           ).pipe(Effect.as(undefined)),
       ),
     );
     if (progressed === undefined)
       return { status: "invalid-task-recipient" } satisfies Completion;
 
-    const updated = yield* storageOperation(() =>
-      recordEvent(
-        tx,
-        {
-          ...task,
-          state: "completed",
-          attempts: task.attempts.map((previous) =>
-            previous.id === attempt.id
-              ? { ...previous, state: "completed", result }
-              : previous,
-          ),
-        },
-        {
-          event: "completed",
-          origin: "user",
-          actor: actorSnapshot(actor),
-          attemptId: attempt.id,
-          result,
-        },
-      ),
+    const updated = yield* recordEvent(
+      tx,
+      {
+        ...task,
+        state: "completed",
+        attempts: task.attempts.map((previous) =>
+          previous.id === attempt.id
+            ? { ...previous, state: "completed", result }
+            : previous,
+        ),
+      },
+      {
+        event: "completed",
+        origin: "user",
+        actor: actorSnapshot(actor),
+        attemptId: attempt.id,
+        result,
+      },
     );
-    yield* storageOperation(() => saveProcessInstance(tx, progressed));
-    yield* storageOperation(() =>
-      clearAssignmentIssue(tx, instance.id, { kind: "user-task", id: task.id }),
-    );
+    yield* saveProcessInstance(tx, progressed);
+    yield* clearAssignmentIssue(tx, instance.id, {
+      kind: "user-task",
+      id: task.id,
+    });
     return { status: "accepted", task: updated, actor } satisfies Completion;
   },
 );

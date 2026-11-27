@@ -30,17 +30,19 @@ database for this app. If no URL is set, the CLI uses database
 
 ## Decisions
 
-- Effect `HttpRouter` matches routes and `NodeHttpServer` serves them. Readiness
-  uses an `HttpApi` contract with typed 200 and 503 responses. The browser and
-  workflow routes use the router directly for their shared CSRF checks and
-  Problem Details responses. In Effect 4.1.6, the automatic payload decoder
-  returns its own 415 and 413 responses before the handler. This binding keeps
-  control of those responses, rejects excess JSON properties without coercion,
-  and preserves original BPMN XML from bounded UTF-8 input.
+- Effect `NodeHttpServer` serves the application. Readiness, CSRF, login,
+  profile, and logout are declared with `HttpApi`. The workflow and account
+  administration endpoints use Effect `HttpRouter` and return
+  `HttpServerResponse` directly. In Effect 4.1.6, automatic payload decoding
+  sends its own 413 and 415 responses. The login endpoint uses `handleRaw`
+  with bounded input and Schema decoding to keep the shared Problem Details
+  responses. The BPMN routes preserve the original XML from bounded UTF-8
+  input.
 - The transport translates typed request, authorization and persistence failures
   into the shared Problem Details contract. The browser contract uses signed
   random session IDs with server-side expiry, CSRF tokens, origin checks, and rate
-  limits. An optional login identity provider can resolve credentials to an
+  limits via Effect `Cookies` and the in-memory `RateLimiter` store.
+  An optional login identity provider can resolve credentials to an
   existing account. Use cases still check the current account and its rights
   in the same transaction as the operation.
 - Storage and the service worker use Effect layers scoped to the server. The
@@ -48,18 +50,14 @@ database for this app. If no URL is set, the CLI uses database
   listener stops before the worker and storage are released. Once an HTTP
   operation enters its handler, shutdown lets its transaction settle. Effect
   HTTP APIs are marked unstable and their versions are pinned.
-- The scoped storage service uses the shared `node:sqlite` and `pg` adapters.
-  The native [Effect SQL client](https://effect.website/docs/v4/api/effect/sql/SqlClient)
-  masks interruption during transaction control. Its
-  [Node SQLite adapter](https://effect.website/docs/v4/api/sql-sqlite-node/SqliteClient)
-  serializes transactions with `BEGIN IMMEDIATE` on a writable connection. The
-  PostgreSQL adapter can use serializable transactions and checks whether
-  `COMMIT` returned `ROLLBACK`, but a native-driver connection failure is a
-  query error even when raised during `COMMIT`. Using it here would require a
-  separate boundary to classify uncertain commit outcomes and prove that they
-  cannot trigger retries. The shared adapters already report that outcome
-  separately from known conflicts and have tests on both databases.
-- OpenAPI generation for the full REST surface is outside this variant.
+- Each repository operation returns an Effect over a transaction record
+  interface. The app uses the official `@effect/sql-sqlite-node` and
+  `@effect/sql-pg` adapters. The transaction service preserves the common
+  storage format and distinguishes known aborts from unknown commit outcomes.
+  PostgreSQL uses the standard TLS handshake. URLs with
+  `sslnegotiation=direct` are rejected.
+  See the [storage design](docs/effect-design.md#native-storage).
+- OpenAPI describes the declared readiness and browser-session endpoints.
   The storage service uses the common record schema and its schema version
   check. Filtering and pagination follow the reference storage interface and
   run over namespace records. Sessions and rate limits are process local.
@@ -80,4 +78,5 @@ pnpm check
 Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable database to run the shared
 contract and variant cases for PostgreSQL. The variant tests cover rollback,
 unknown commit outcomes without a retry, alternate login identity, signed
-sessions, readiness failure and recovery, and worker shutdown.
+sessions, readiness failure and recovery, worker shutdown, and reopening
+the same database with both server variants.

@@ -44,15 +44,11 @@ export function defineServiceHandler<
   const O extends ServiceFields,
 >(
   contract: { readonly inputs: I; readonly outputs: O },
-  run: (
-    input: Values<I>,
-    context: ServiceContext,
-    signal: AbortSignal,
-  ) => Values<O> | Promise<Values<O>>,
+  run: (input: Values<I>, context: ServiceContext) => Values<O>,
 ): ServiceHandler {
   return defineEffectServiceHandler(contract, (input, context) =>
-    Effect.tryPromise({
-      try: async (signal) => run(input, context, signal),
+    Effect.try({
+      try: () => run(input, context),
       catch: (cause) => cause,
     }),
   );

@@ -1,10 +1,9 @@
 import type { BpmnCapability } from "@getriebe/bpmn";
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Clock, Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { retainUserReference } from "../auth/references.ts";
 import { selectStartableVersion } from "../models/versions.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import {
   driveInstance,
   InvalidStartData,
@@ -47,7 +46,7 @@ export const startProcessInstance = Effect.fn("Instances.start")(function* (
     ),
   );
   const progressed = yield* driveInstance(tx, started, version);
-  yield* storageOperation(() => saveProcessInstance(tx, progressed));
-  yield* storageOperation(() => retainUserReference(tx, actor.id));
+  yield* saveProcessInstance(tx, progressed);
+  yield* retainUserReference(tx, actor.id);
   return progressed;
 });

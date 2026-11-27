@@ -1,4 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Duration } from "effect";
+import { Cookies } from "effect/http";
 import type { SessionActor } from "../auth/accounts.ts";
 import { HttpProblem, unauthorized } from "./problems.ts";
 
@@ -23,7 +25,7 @@ function equalTokens(expected: string, received: string): boolean {
 
 export interface BrowserSession {
   readonly actor: SessionActor | undefined;
-  readonly cookie: string | undefined;
+  readonly cookie: Cookies.Cookie | undefined;
   csrf(): string;
   allows(token: string | undefined): boolean;
   signIn(actor: SessionActor): void;
@@ -37,7 +39,17 @@ export function browserSessions(
   const sessions = new Map<string, SessionRecord>();
   const signingKey = randomBytes(32);
   let scheduledSweep = 0;
-  const attributes = `Path=/api/v1; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
+  const attributes = {
+    path: "/api/v1",
+    httpOnly: true,
+    sameSite: "strict",
+    secure,
+  } as const;
+  const option = (value: string, maxAge: number) =>
+    Cookies.makeCookieUnsafe(cookieName, value, {
+      ...attributes,
+      maxAge: Duration.seconds(maxAge),
+    });
 
   function signature(id: string): string {
     return createHmac("sha256", signingKey).update(id).digest("base64url");
@@ -57,7 +69,7 @@ export function browserSessions(
   return {
     open(existing: string | undefined): BrowserSession {
       let id = verifyCookie(existing);
-      let cookie: string | undefined;
+      let cookie: Cookies.Cookie | undefined;
       const now = clock();
       if (now >= scheduledSweep) {
         for (const [key, record] of sessions) {
@@ -74,12 +86,12 @@ export function browserSessions(
         if (id !== undefined) sessions.delete(id);
         if (record === undefined) {
           id = undefined;
-          cookie = `${cookieName}=; ${attributes}; Max-Age=0`;
+          cookie = option("", 0);
         } else {
           id = randomToken();
           sessions.set(id, record);
           const maxAge = Math.ceil((record.expiresAt - clock()) / 1000);
-          cookie = `${cookieName}=${id}.${signature(id)}; ${attributes}; Max-Age=${maxAge}`;
+          cookie = option(`${id}.${signature(id)}`, maxAge);
         }
       }
       return {

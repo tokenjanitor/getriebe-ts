@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BpmnDataInput, BpmnDataOutput, BpmnNode } from "@getriebe/bpmn";
-import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import type { JsonValue } from "@getriebe/persistence";
 import type { WorkflowActivity } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
@@ -8,7 +8,7 @@ import { retainUserReference } from "../auth/references.ts";
 import { captureDataVersion, frozenInputs } from "../instances/data.ts";
 import type { InstanceData, ProcessInstance } from "../instances/repository.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 
 export type ServiceAttemptState =
   | "pending"
@@ -78,31 +78,30 @@ function readExecution(value: JsonValue, id: string): ServiceExecution {
   return parsed as ServiceExecution;
 }
 
-export async function getServiceExecution(
-  tx: StorageTransaction,
-  id: string,
-): Promise<ServiceExecution | undefined> {
-  const value = await tx.get(namespace, id);
-  return value === undefined ? undefined : readExecution(value, id);
-}
+export const getServiceExecution = Effect.fn("ServiceTask.getExecution")(
+  function* (tx: StorageTransaction, id: string) {
+    const value = yield* tx.get(namespace, id);
+    return value === undefined ? undefined : readExecution(value, id);
+  },
+);
 
-export async function listServiceExecutions(
-  tx: StorageTransaction,
-): Promise<ServiceExecution[]> {
-  return (await tx.list(namespace)).map(({ id, value }) =>
-    readExecution(value, id),
-  );
-}
+export const listServiceExecutions = Effect.fn("ServiceTask.listExecutions")(
+  function* (tx: StorageTransaction) {
+    return (yield* tx.list(namespace)).map(({ id, value }) =>
+      readExecution(value, id),
+    );
+  },
+);
 
-async function saveServiceExecution(
+const saveServiceExecution = Effect.fn("ServiceTask.saveExecution")(function* (
   tx: StorageTransaction,
   execution: ServiceExecution,
-): Promise<void> {
-  await tx.put(namespace, execution.id, {
+) {
+  yield* tx.put(namespace, execution.id, {
     format: 1,
     execution: JSON.stringify(execution),
   });
-}
+});
 
 export function currentAttempt(execution: ServiceExecution): ServiceAttempt {
   const latest = execution.attempts.at(-1);
@@ -110,18 +109,20 @@ export function currentAttempt(execution: ServiceExecution): ServiceAttempt {
   return latest;
 }
 
-export async function replaceCurrentAttempt(
+export const replaceCurrentAttempt = Effect.fn(
+  "ServiceTask.replaceCurrentAttempt",
+)(function* (
   tx: StorageTransaction,
   execution: ServiceExecution,
   attempt: ServiceAttempt,
-): Promise<void> {
+) {
   if (currentAttempt(execution).id !== attempt.id)
     throw new TypeError("Service attempt changed");
-  await saveServiceExecution(tx, {
+  yield* saveServiceExecution(tx, {
     ...execution,
     attempts: [...execution.attempts.slice(0, -1), attempt],
   });
-}
+});
 
 const retryCaution = {
   severity: "warning",
@@ -164,10 +165,7 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
   activity: WorkflowActivity,
 ) {
   const key = [process.id, activity.id].join(":");
-  if (
-    (yield* storageOperation(() => tx.get(activationIndex, key))) !== undefined
-  )
-    return;
+  if ((yield* tx.get(activationIndex, key)) !== undefined) return;
   const node = version.definition.nodes.find(
     (candidate): candidate is Extract<BpmnNode, { kind: "serviceTask" }> =>
       candidate.id === activity.nodeId && candidate.kind === "serviceTask",
@@ -186,10 +184,8 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
   const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
   const attempt = prepareAttempt(spec, process, createdAt);
   if (!attempt) throw new TypeError("Active service task lacks input values");
-  yield* storageOperation(() => tx.put(activationIndex, key, spec.id));
-  yield* storageOperation(() =>
-    saveServiceExecution(tx, { ...spec, attempts: [attempt] }),
-  );
+  yield* tx.put(activationIndex, key, spec.id);
+  yield* saveServiceExecution(tx, { ...spec, attempts: [attempt] });
 });
 
 export class ServiceRetryRejected extends Data.TaggedError(
@@ -229,13 +225,11 @@ export const retryServiceTask = Effect.fn("ServiceTask.retryAttempt")(
       return yield* new ServiceRetryRejected({
         reason: "service-awaiting-inputs",
       });
-    yield* storageOperation(() => retainUserReference(tx, actor.id));
-    yield* storageOperation(() =>
-      saveServiceExecution(tx, {
-        ...execution,
-        attempts: [...execution.attempts, attempt],
-      }),
-    );
+    yield* retainUserReference(tx, actor.id);
+    yield* saveServiceExecution(tx, {
+      ...execution,
+      attempts: [...execution.attempts, attempt],
+    });
     return attempt;
   },
 );

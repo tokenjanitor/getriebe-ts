@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Effect } from "effect";
 import { test } from "vitest";
 import {
   json,
@@ -15,21 +16,24 @@ import { listen, openStorage } from "./fixture.ts";
 const memory = { kind: "sqlite", path: ":memory:" } as const;
 
 test("local and alternate login issuers have the same worklist permissions and obey account deactivation", async (t) => {
-  const persistence = await openStorage(memory);
-  t.onTestFinished(() => persistence.close());
-  const local = await listen(t, { persistence });
+  const store = await openStorage(memory);
+  const { transactions } = store;
+  t.onTestFinished(() => store.close());
+  const local = await listen(t, { transactions });
   const { reviewer, admin, worklistPath } = await startPoolOrder(local.origin);
   const original = await profile(reviewer);
-  const identity = await persistence.transaction((tx) =>
-    getAccount(tx, original.user.id),
+  const identity = await Effect.runPromise(
+    transactions.run((tx) => getAccount(tx, original.user.id)),
   );
   assert.ok(identity);
   const alternate = await listen(t, {
-    persistence,
-    loginIdentityProvider: async ({ username, password }) =>
-      username === "external-reviewer" && password === "fixture-proof"
-        ? { userId: identity.id, sessionVersion: identity.sessionVersion }
-        : undefined,
+    transactions,
+    loginIdentityProvider: ({ username, password }) =>
+      Effect.succeed(
+        username === "external-reviewer" && password === "fixture-proof"
+          ? { userId: identity.id, sessionVersion: identity.sessionVersion }
+          : undefined,
+      ),
   });
   const remoteReviewer = await signIn(
     alternate.origin,

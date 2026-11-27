@@ -1,10 +1,9 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import { AssignmentError, seesWorkItem } from "@getriebe/resource";
 import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import {
   type StorageFailure,
-  storageOperation,
+  type StorageTransaction,
   type TransactionService,
   Transactions,
 } from "../persistence/transactions.ts";
@@ -33,7 +32,7 @@ import {
   problemDetails,
   unauthorized,
 } from "./problems.ts";
-import type { RequestContext, Routes } from "./transport.ts";
+import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
 
 type TaskPath = { taskId: string };
 type WorklistQuery = PageQuery & { roleKey?: string; instanceId?: string };
@@ -147,7 +146,7 @@ export function registerWorklistRoutes(
           );
         }
         const resourceActor = taskActor(actor);
-        const tasks = (yield* storageOperation(() => listTasks(tx))).filter(
+        const tasks = (yield* listTasks(tx)).filter(
           (task) =>
             seesWorkItem(task, resourceActor) &&
             (roleKey === undefined || task.role?.key === roleKey) &&
@@ -162,29 +161,28 @@ export function registerWorklistRoutes(
           ),
         );
       }),
-    ),
+    ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Params: TaskPath }>("/api/v1/tasks/:taskId", (request) =>
     withTask(request, (_tx, task, actor) =>
       Effect.sync(() => taskDetail(task, actor)),
-    ),
+    ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Params: TaskPath; Querystring: PageQuery }>(
     "/api/v1/tasks/:taskId/history",
-    (request, reply) =>
-      withTask(request, (_tx, task) => {
-        reply.header("Cache-Control", "no-store");
-        return httpEffect(() =>
+    (request) =>
+      withTask(request, (_tx, task) =>
+        httpEffect(() =>
           paginate(
             `task-history:${task.id}`,
             task.history,
             ({ sequence }) => String(sequence).padStart(16, "0"),
             request.query,
           ),
-        );
-      }),
+        ),
+      ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   for (const action of ["claim", "release"] as const) {
@@ -195,14 +193,14 @@ export function registerWorklistRoutes(
           changeTaskAssignment(tx, task, actor, action).pipe(
             Effect.map((updated) => taskDetail(updated, actor)),
           ),
-        ),
+        ).pipe(Effect.flatMap(jsonResponse)),
     );
   }
 
   app.post<{ Params: TaskPath; Body: typeof TaskCompletionBody.Type }>(
     "/api/v1/tasks/:taskId/complete",
     { schema: TaskCompletionBody },
-    (request, reply) =>
+    (request) =>
       Effect.gen(function* () {
         const detail = yield* completeTask(
           request.params.taskId,
@@ -213,22 +211,18 @@ export function registerWorklistRoutes(
           Effect.mapError(completionProblem),
         );
         if (detail.status === "invalid-task-recipient") {
-          return reply
-            .code(422)
-            .type("application/problem+json")
-            .send(
-              problemDetails(
-                422,
-                "invalid-task-recipient",
-                "A task recipient could not be resolved",
-              ),
-            );
+          return yield* jsonResponse(
+            problemDetails(
+              422,
+              "invalid-task-recipient",
+              "A task recipient could not be resolved",
+            ),
+            { status: 422, contentType: "application/problem+json" },
+          );
         }
         if (detail.status === "data-conflict") {
-          return reply
-            .code(409)
-            .type("application/problem+json")
-            .send({
+          return yield* jsonResponse(
+            {
               ...problemDetails(
                 409,
                 "data-conflict",
@@ -236,38 +230,36 @@ export function registerWorklistRoutes(
               ),
               taskId: request.params.taskId,
               attemptId: request.body.attemptId,
-            });
+            },
+            { status: 409, contentType: "application/problem+json" },
+          );
         }
-        return taskDetail(detail.task, detail.actor);
+        return yield* jsonResponse(taskDetail(detail.task, detail.actor));
       }),
   );
 
-  app.post<{ Params: TaskPath }>(
-    "/api/v1/tasks/:taskId/attempts",
-    (request, reply) =>
-      withTask(request, (tx, task, actor) =>
-        startTaskAttempt(tx, task, actor).pipe(
-          Effect.map((attempt) => ({ task, attempt })),
-        ),
-      ).pipe(
-        Effect.map(({ task, attempt }) =>
-          reply
-            .code(201)
-            .header(
-              "Location",
-              `/api/v1/tasks/${task.id}/attempts/${attempt.id}`,
-            )
-            .send(attemptView(task, attempt)),
-        ),
+  app.post<{ Params: TaskPath }>("/api/v1/tasks/:taskId/attempts", (request) =>
+    withTask(request, (tx, task, actor) =>
+      startTaskAttempt(tx, task, actor).pipe(
+        Effect.map((attempt) => ({ task, attempt })),
       ),
+    ).pipe(
+      Effect.flatMap(({ task, attempt }) =>
+        jsonResponse(attemptView(task, attempt), {
+          status: 201,
+          headers: {
+            location: `/api/v1/tasks/${task.id}/attempts/${attempt.id}`,
+          },
+        }),
+      ),
+    ),
   );
 
   app.get<{ Params: TaskPath & { attemptId: string } }>(
     "/api/v1/tasks/:taskId/attempts/:attemptId",
-    (request, reply) =>
+    (request) =>
       withTask(request, (_tx, task) =>
         Effect.gen(function* () {
-          reply.header("Cache-Control", "no-store");
           const attempt = task.attempts.find(
             ({ id }) => id === request.params.attemptId,
           );
@@ -281,6 +273,6 @@ export function registerWorklistRoutes(
             );
           return attemptView(task, attempt);
         }),
-      ),
+      ).pipe(Effect.flatMap(jsonResponse)),
   );
 }

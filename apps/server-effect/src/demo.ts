@@ -5,10 +5,7 @@ import { StartupConfigurationError } from "./auth/bootstrap.ts";
 import type { ModelRegistryConfiguration } from "./http/models.ts";
 import { bindModelRoles, inspectModel } from "./models/validation.ts";
 import { recordDeployment } from "./models/versions.ts";
-import {
-  storageOperation,
-  type TransactionService,
-} from "./persistence/transactions.ts";
+import type { TransactionService } from "./persistence/transactions.ts";
 import { defineServiceHandler } from "./services/handlers.ts";
 
 const zero = decodeProcessValue("decimal", "0");
@@ -40,9 +37,9 @@ export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
     registry: ModelRegistryConfiguration,
   ) {
     const installed = transactions.run((tx) =>
-      storageOperation(() => tx.get("server", bootstrapKey)).pipe(
-        Effect.map((value) => value === true),
-      ),
+      tx
+        .get("server", bootstrapKey)
+        .pipe(Effect.map((value) => value === true)),
     );
     if (yield* installed) return;
 
@@ -76,11 +73,7 @@ export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
 
     yield* transactions.run((tx) =>
       Effect.gen(function* () {
-        if (
-          (yield* storageOperation(() => tx.get("server", bootstrapKey))) ===
-          true
-        )
-          return;
+        if ((yield* tx.get("server", bootstrapKey)) === true) return;
 
         for (const { filename, inspection } of models) {
           if (inspection.status !== "imported")
@@ -112,7 +105,7 @@ export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
             roleBindings,
           );
         }
-        yield* storageOperation(() => tx.put("server", bootstrapKey, true));
+        yield* tx.put("server", bootstrapKey, true);
       }),
     );
   },

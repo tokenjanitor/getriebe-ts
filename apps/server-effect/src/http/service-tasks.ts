@@ -1,8 +1,8 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import type {
   StorageFailure,
+  StorageTransaction,
   TransactionService,
 } from "../persistence/transactions.ts";
 import {
@@ -18,7 +18,7 @@ import {
 } from "../services/task-operations.ts";
 import { requireActorEffect } from "./auth.ts";
 import { HttpProblem, httpFailure } from "./problems.ts";
-import type { RequestContext, Routes } from "./transport.ts";
+import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
 
 interface ExecutionParams {
   readonly executionId: string;
@@ -77,23 +77,19 @@ export function registerServiceTaskRoutes(
       .pipe(Effect.mapError(serviceProblem));
 
   const path = "/api/v1/service-tasks/:executionId";
-  app.get<{ Params: ExecutionParams }>(path, (request, reply) =>
+  app.get<{ Params: ExecutionParams }>(path, (request) =>
     withActor(request, (tx, actor) =>
       readableExecution(tx, request.params.executionId, actor).pipe(
-        Effect.map(({ execution }) => {
-          reply.header("Cache-Control", "no-store");
-          return serviceExecutionView(execution);
-        }),
+        Effect.map(({ execution }) => serviceExecutionView(execution)),
       ),
-    ),
+    ).pipe(Effect.flatMap(jsonResponse)),
   );
 
   app.get<{ Params: ExecutionParams & { readonly attemptId: string } }>(
     `${path}/attempts/:attemptId`,
-    (request, reply) =>
+    (request) =>
       withActor(request, (tx, actor) =>
         Effect.gen(function* () {
-          reply.header("Cache-Control", "no-store");
           const { execution } = yield* readableExecution(
             tx,
             request.params.executionId,
@@ -115,10 +111,10 @@ export function registerServiceTaskRoutes(
             actor.permissions.includes("admin"),
           );
         }),
-      ),
+      ).pipe(Effect.flatMap(jsonResponse)),
   );
 
-  app.post<{ Params: ExecutionParams }>(`${path}/attempts`, (request, reply) =>
+  app.post<{ Params: ExecutionParams }>(`${path}/attempts`, (request) =>
     Effect.gen(function* () {
       if (request.body !== undefined)
         return yield* Effect.fail(
@@ -131,19 +127,17 @@ export function registerServiceTaskRoutes(
       const attempt = yield* withActor(request, (tx, actor) =>
         retryServiceExecution(tx, request.params.executionId, actor),
       );
-      return reply
-        .code(201)
-        .header("Cache-Control", "no-store")
-        .header(
-          "Location",
-          [
+      return yield* jsonResponse(serviceAttemptView(attempt), {
+        status: 201,
+        headers: {
+          location: [
             "/api/v1/service-tasks",
             attempt.executionId,
             "attempts",
             attempt.id,
           ].join("/"),
-        )
-        .send(serviceAttemptView(attempt));
+        },
+      });
     }),
   );
 }

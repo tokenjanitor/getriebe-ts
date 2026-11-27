@@ -1,8 +1,7 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Clock, Data, Effect } from "effect";
-import {
-  storageOperation,
-  type TransactionService,
+import type {
+  StorageTransaction,
+  TransactionService,
 } from "../persistence/transactions.ts";
 import {
   findAccountByUsername,
@@ -16,12 +15,12 @@ export interface LoginCredentials {
   password: string;
 }
 
-type LoginIdentity = Omit<SessionActor, "expiresAt">;
+export type LoginIdentity = Omit<SessionActor, "expiresAt">;
 
 /** Resolve credentials to an existing account and its session version. */
 export type LoginIdentityProvider = (
   credentials: LoginCredentials,
-) => Promise<LoginIdentity | undefined>;
+) => Effect.Effect<LoginIdentity | undefined, IdentityProviderFailure>;
 
 export class InvalidLogin extends Data.TaggedError("InvalidLogin") {}
 export class SessionNotAuthenticated extends Data.TaggedError(
@@ -41,7 +40,7 @@ export const resolveActor = Effect.fn("Auth.resolveActor")(function* (
   )
     return yield* new SessionNotAuthenticated();
 
-  const account = yield* storageOperation(() => getActiveAccount(tx, actor));
+  const account = yield* getActiveAccount(tx, actor);
   if (account === undefined) return yield* new SessionNotAuthenticated();
   return account;
 });
@@ -51,24 +50,20 @@ export function makeLogin(
   sessionDurationMs: number,
   authenticate?: LoginIdentityProvider,
 ) {
-  const identify = authenticate
-    ? (credentials: LoginCredentials) =>
-        Effect.tryPromise({
-          try: () => authenticate(credentials),
-          catch: (cause) => new IdentityProviderFailure({ cause }),
-        })
-    : Effect.fn("Auth.identifyLocal")(function* ({
-        username,
-        password,
-      }: LoginCredentials) {
-        const account = yield* transactions.run((tx) =>
-          storageOperation(() => findAccountByUsername(tx, username)),
-        );
-        const valid = yield* verifyPassword(password, account?.passwordHash);
-        return valid && account?.active
-          ? { userId: account.id, sessionVersion: account.sessionVersion }
-          : undefined;
-      });
+  const identify =
+    authenticate ??
+    Effect.fn("Auth.identifyLocal")(function* ({
+      username,
+      password,
+    }: LoginCredentials) {
+      const account = yield* transactions.run((tx) =>
+        findAccountByUsername(tx, username),
+      );
+      const valid = yield* verifyPassword(password, account?.passwordHash);
+      return valid && account?.active
+        ? { userId: account.id, sessionVersion: account.sessionVersion }
+        : undefined;
+    });
 
   return Effect.fn("Auth.login")(function* (credentials: LoginCredentials) {
     const identity = yield* identify(credentials);
@@ -77,9 +72,7 @@ export function makeLogin(
       ...identity,
       expiresAt: (yield* Clock.currentTimeMillis) + sessionDurationMs,
     };
-    const active = yield* transactions.run((tx) =>
-      storageOperation(() => getActiveAccount(tx, actor)),
-    );
+    const active = yield* transactions.run((tx) => getActiveAccount(tx, actor));
     if (active === undefined) return yield* new InvalidLogin();
     return { actor, active };
   });

@@ -1,29 +1,28 @@
-import type { StorageTransaction } from "@getriebe/persistence";
+import { Effect } from "effect";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 
-export async function retainUserReference(
-  tx: StorageTransaction,
-  userId: string,
-): Promise<void> {
-  await tx.put("history-user-refs", userId, true);
-}
+export const retainUserReference = Effect.fn("References.retainUserReference")(
+  function* (tx: StorageTransaction, userId: string) {
+    yield* tx.put("history-user-refs", userId, true);
+  },
+);
 
-export async function retainRoleReference(
-  tx: StorageTransaction,
-  roleKey: string,
-): Promise<void> {
-  await tx.put("history-role-refs", roleKey, true);
-}
+export const retainRoleReference = Effect.fn("References.retainRoleReference")(
+  function* (tx: StorageTransaction, roleKey: string) {
+    yield* tx.put("history-role-refs", roleKey, true);
+  },
+);
 
-export async function userReferenced(
+export const userReferenced = Effect.fn("References.userReferenced")(function* (
   tx: StorageTransaction,
   id: string,
-): Promise<boolean> {
-  return (await tx.get("history-user-refs", id)) === true;
-}
+) {
+  return (yield* tx.get("history-user-refs", id)) === true;
+});
 
-export async function roleReferenced(
+export const roleReferenced = Effect.fn("References.roleReferenced")(function* (
   tx: StorageTransaction,
   key: string,
-): Promise<boolean> {
-  return (await tx.get("history-role-refs", key)) === true;
-}
+) {
+  return (yield* tx.get("history-role-refs", key)) === true;
+});

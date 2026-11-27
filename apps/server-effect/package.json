@@ -14,13 +14,15 @@
     "start": "node dist/cli.js"
   },
   "dependencies": {
-    "@getriebe/persistence": "workspace:*",
+    "@effect/platform-node": "4.1.6",
+    "@effect/sql-pg": "4.1.6",
+    "@effect/sql-sqlite-node": "4.1.6",
     "@getriebe/bpmn": "workspace:*",
     "@getriebe/model-check": "workspace:*",
+    "@getriebe/persistence": "workspace:*",
     "@getriebe/process-values": "workspace:*",
-    "@getriebe/workflow": "workspace:*",
     "@getriebe/resource": "workspace:*",
-    "effect": "4.1.6",
-    "@effect/platform-node": "4.1.6"
+    "@getriebe/workflow": "workspace:*",
+    "effect": "4.1.6"
   }
 }

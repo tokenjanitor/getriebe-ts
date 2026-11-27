@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { StorageTransaction } from "@getriebe/persistence";
 import {
   AssignmentError,
   assertCanAct,
@@ -12,7 +11,7 @@ import { canReadProcessInstance } from "../instances/access.ts";
 import { captureDataVersion, frozenInputs } from "../instances/data.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import {
   actorSnapshot,
   getTask,
@@ -39,12 +38,10 @@ export const visibleTask = Effect.fn("Worklist.visibleTask")(function* (
   id: string,
   actor: Account,
 ) {
-  const task = yield* storageOperation(() => getTask(tx, id));
+  const task = yield* getTask(tx, id);
   if (task === undefined) return yield* new TaskNotFound();
   if (seesWorkItem(task, taskActor(actor))) return task;
-  const instance = yield* storageOperation(() =>
-    getProcessInstance(tx, task.instanceId),
-  );
+  const instance = yield* getProcessInstance(tx, task.instanceId);
   if (
     instance === undefined ||
     !(yield* canReadProcessInstance(tx, actor, instance))
@@ -78,33 +75,25 @@ export const changeTaskAssignment = Effect.fn("Worklist.changeAssignment")(
     yield* assertAssignment(task, actor, action);
     const person = actorSnapshot(actor);
     if (action === "claim")
-      return yield* storageOperation(() =>
-        recordEvent(
-          tx,
-          { ...task, assignee: person },
-          { origin: "user", actor: person, event: "claimed" },
-        ),
+      return yield* recordEvent(
+        tx,
+        { ...task, assignee: person },
+        { origin: "user", actor: person, event: "claimed" },
       );
     const { assignee: _old, ...released } = task;
-    return yield* storageOperation(() =>
-      recordEvent(tx, released, {
-        origin: "user",
-        actor: person,
-        event: "released",
-        reason: "manual",
-      }),
-    );
+    return yield* recordEvent(tx, released, {
+      origin: "user",
+      actor: person,
+      event: "released",
+      reason: "manual",
+    });
   },
 );
 
 export const executionContext = Effect.fn("Worklist.executionContext")(
   function* (tx: StorageTransaction, task: UserTask) {
-    const instance = yield* storageOperation(() =>
-      getProcessInstance(tx, task.instanceId),
-    );
-    const version = yield* storageOperation(() =>
-      getModelVersion(tx, task.versionId),
-    );
+    const instance = yield* getProcessInstance(tx, task.instanceId);
+    const version = yield* getModelVersion(tx, task.versionId);
     if (
       instance === undefined ||
       version === undefined ||
@@ -156,17 +145,15 @@ export const startTaskAttempt = Effect.fn("Worklist.startAttempt")(function* (
     (record): TaskAttempt =>
       record.id === previous.id ? { ...record, state: "superseded" } : record,
   );
-  yield* storageOperation(() =>
-    recordEvent(
-      tx,
-      { ...cleared, attempts: [...attempts, attempt] },
-      {
-        event: "attempt_started",
-        origin: "user",
-        actor: actorSnapshot(actor),
-        attemptId: attempt.id,
-      },
-    ),
+  yield* recordEvent(
+    tx,
+    { ...cleared, attempts: [...attempts, attempt] },
+    {
+      event: "attempt_started",
+      origin: "user",
+      actor: actorSnapshot(actor),
+      attemptId: attempt.id,
+    },
   );
   return attempt;
 });

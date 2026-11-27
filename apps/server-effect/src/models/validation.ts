@@ -11,10 +11,9 @@ import {
   checkModelBehavior,
   deploymentDecision,
 } from "@getriebe/model-check";
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import { matchesPorts, type ServiceContract } from "../services/handlers.ts";
 
 type Diagnostic = {
@@ -119,7 +118,7 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
       !resolved.has(node.resourceId)
     ) {
       const resourceId = node.resourceId;
-      const role = yield* storageOperation(() => getRole(tx, resourceId));
+      const role = yield* getRole(tx, resourceId);
       if (role === undefined) {
         diagnostics.push({
           severity: "error",

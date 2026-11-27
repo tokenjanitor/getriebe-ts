@@ -3,23 +3,13 @@ import { once } from "node:events";
 import { type ClientRequest, createServer, request } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Effect, Exit, Scope } from "effect";
-import { HttpRouter } from "effect/http";
+import { HttpRouter, HttpServerResponse } from "effect/http";
 import { test } from "vitest";
 import { csrf, sessionHeaders } from "../../server-test/support/http-client.ts";
-import { Routes } from "../src/http/transport.ts";
+import { makeRoutes } from "../src/http/transport.ts";
 
 test("listener shutdown interrupts an unfinished upload before its handler starts", async (t) => {
-  const routes = new Routes(false, Effect.void, Date.now);
   let handled = false;
-  routes.get("/api/v1/session/csrf", ({ session }) =>
-    Effect.sync(() => ({ csrfToken: session.csrf() })),
-  );
-  routes.post("/api/v1/login", () =>
-    Effect.sync(() => {
-      handled = true;
-      return {};
-    }),
-  );
   const scope = Scope.makeUnsafe();
   let closing: Promise<void> | undefined;
   const close = () =>
@@ -30,6 +20,23 @@ test("listener shutdown interrupts an unfinished upload before its handler start
     await close();
   });
   const scoped = Effect.gen(function* () {
+    const routes = yield* makeRoutes(false, Effect.void);
+    routes.get("/api/v1/session/csrf", ({ session }) =>
+      Effect.sync(() => {
+        session.signIn({
+          userId: "test",
+          sessionVersion: "test",
+          expiresAt: Date.now() + 10_000,
+        });
+        return HttpServerResponse.jsonUnsafe({ csrfToken: session.csrf() });
+      }),
+    );
+    routes.post("/api/v1/test", () =>
+      Effect.sync(() => {
+        handled = true;
+        return HttpServerResponse.empty();
+      }),
+    );
     const app = yield* HttpRouter.toHttpEffect(routes.layer);
     const server = yield* NodeHttpServer.make(createServer, {
       host: "127.0.0.1",
@@ -44,7 +51,7 @@ test("listener shutdown interrupts an unfinished upload before its handler start
   const origin = `http://127.0.0.1:${address.port}`;
   const session = await csrf(origin);
   const deadline = AbortSignal.timeout(2_000);
-  upload = request(`${origin}/api/v1/login`, {
+  upload = request(`${origin}/api/v1/test`, {
     method: "POST",
     headers: {
       ...sessionHeaders(session),

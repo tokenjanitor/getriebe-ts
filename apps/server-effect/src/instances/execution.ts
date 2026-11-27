@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { StorageTransaction } from "@getriebe/persistence";
 import {
   decodeProcessData,
   encodeProcessValue,
@@ -13,6 +12,7 @@ import {
 } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
 import type { StoredModelVersion } from "../models/versions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import { openServiceTask } from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
 import type {

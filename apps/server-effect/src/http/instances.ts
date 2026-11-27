@@ -9,10 +9,7 @@ import {
 } from "../instances/repository.ts";
 import { startProcessInstance } from "../instances/start-instance.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
-import {
-  storageOperation,
-  type TransactionService,
-} from "../persistence/transactions.ts";
+import type { TransactionService } from "../persistence/transactions.ts";
 import {
   serviceExecutionView,
   serviceIssue,
@@ -25,7 +22,7 @@ import { requireActorEffect } from "./auth.ts";
 import { modelHttpFailure } from "./models.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, httpEffect, httpFailure } from "./problems.ts";
-import type { Routes } from "./transport.ts";
+import { jsonResponse, type Routes } from "./transport.ts";
 
 const StartRequest = Schema.Struct({
   versionId: Schema.optionalKey(
@@ -76,7 +73,7 @@ export function registerInstanceRoutes(
   app.post<{ Params: { modelId: string }; Body: typeof StartRequest.Type }>(
     "/api/v1/models/:modelId/instances",
     { schema: StartRequest },
-    (request, reply) =>
+    (request) =>
       Effect.gen(function* () {
         const { modelId } = request.params;
         const { versionId, data = {} } = request.body ?? {};
@@ -98,96 +95,86 @@ export function registerInstanceRoutes(
             ),
           )
           .pipe(Effect.mapError(startProblem));
-        return reply
-          .code(201)
-          .header("Cache-Control", "no-store")
-          .header("Location", `/api/v1/instances/${instance.id}`)
-          .send(viewOf(instance));
+        return yield* jsonResponse(viewOf(instance), {
+          status: 201,
+          headers: { location: `/api/v1/instances/${instance.id}` },
+        });
       }),
   );
 
-  app.get<{ Querystring: InstanceQuery }>(
-    "/api/v1/instances",
-    (request, reply) =>
-      Effect.gen(function* () {
-        const { modelId, status } = request.query;
-        if (
-          modelId !== undefined &&
-          (typeof modelId !== "string" ||
-            modelId.length === 0 ||
-            modelId.length > 128)
-        ) {
-          return yield* Effect.fail(
-            new HttpProblem(
-              400,
-              "invalid-model-filter",
-              "Model ID filter must be a nonempty identifier",
-            ),
-          );
-        }
-        if (
-          status !== undefined &&
-          status !== "active" &&
-          status !== "completed"
-        ) {
-          return yield* Effect.fail(
-            new HttpProblem(
-              400,
-              "invalid-status-filter",
-              "Instance status must be active or completed",
-            ),
-          );
-        }
-        reply.header("Cache-Control", "no-store");
+  app.get<{ Querystring: InstanceQuery }>("/api/v1/instances", (request) =>
+    Effect.gen(function* () {
+      const { modelId, status } = request.query;
+      if (
+        modelId !== undefined &&
+        (typeof modelId !== "string" ||
+          modelId.length === 0 ||
+          modelId.length > 128)
+      ) {
+        return yield* Effect.fail(
+          new HttpProblem(
+            400,
+            "invalid-model-filter",
+            "Model ID filter must be a nonempty identifier",
+          ),
+        );
+      }
+      if (
+        status !== undefined &&
+        status !== "active" &&
+        status !== "completed"
+      ) {
+        return yield* Effect.fail(
+          new HttpProblem(
+            400,
+            "invalid-status-filter",
+            "Instance status must be active or completed",
+          ),
+        );
+      }
 
-        return yield* transactions
-          .run((tx) =>
-            Effect.gen(function* () {
-              const actor = yield* requireActorEffect(tx, request);
-              const instances = yield* storageOperation(() =>
-                listProcessInstances(tx),
-              );
-              const visible: ProcessInstance[] = [];
-              for (const instance of instances) {
-                if (
-                  (modelId === undefined || instance.modelId === modelId) &&
-                  (status === undefined || instance.status === status) &&
-                  (yield* canReadProcessInstance(tx, actor, instance))
-                ) {
-                  visible.push(instance);
-                }
+      return yield* transactions
+        .run((tx) =>
+          Effect.gen(function* () {
+            const actor = yield* requireActorEffect(tx, request);
+            const instances = yield* listProcessInstances(tx);
+            const visible: ProcessInstance[] = [];
+            for (const instance of instances) {
+              if (
+                (modelId === undefined || instance.modelId === modelId) &&
+                (status === undefined || instance.status === status) &&
+                (yield* canReadProcessInstance(tx, actor, instance))
+              ) {
+                visible.push(instance);
               }
-              const page = yield* httpEffect(() =>
-                paginate(
-                  JSON.stringify([
-                    "instances",
-                    modelId ?? null,
-                    status ?? null,
-                  ]),
-                  visible,
-                  (instance) => `${instance.createdAt}/${instance.id}`,
-                  request.query,
-                  "descending",
-                ),
-              );
-              return { ...page, items: page.items.map(viewOf) };
-            }),
-          )
-          .pipe(Effect.mapError(httpFailure));
-      }),
+            }
+            const page = yield* httpEffect(() =>
+              paginate(
+                JSON.stringify(["instances", modelId ?? null, status ?? null]),
+                visible,
+                (instance) => `${instance.createdAt}/${instance.id}`,
+                request.query,
+                "descending",
+              ),
+            );
+            return { ...page, items: page.items.map(viewOf) };
+          }),
+        )
+        .pipe(Effect.mapError(httpFailure), Effect.flatMap(jsonResponse));
+    }),
   );
 
   app.get<{ Params: { instanceId: string } }>(
     "/api/v1/instances/:instanceId",
-    (request, reply) =>
+    (request) =>
       Effect.gen(function* () {
-        reply.header("Cache-Control", "no-store");
         return yield* transactions
           .run((tx) =>
             Effect.gen(function* () {
               const actor = yield* requireActorEffect(tx, request);
-              const record = yield* storageOperation(() =>
-                getProcessInstance(tx, request.params.instanceId),
+              const record = yield* getProcessInstance(
+                tx,
+                request.params.instanceId,
               );
               if (
                 record === undefined ||
@@ -201,15 +188,11 @@ export function registerInstanceRoutes(
                   ),
                 );
               }
-              const executions = yield* storageOperation(() =>
-                listServiceExecutions(tx),
-              );
+              const executions = yield* listServiceExecutions(tx);
               const services = executions.filter(
                 ({ instanceId }) => instanceId === record.id,
               );
-              const assignmentProblems = yield* storageOperation(() =>
-                assignmentIssues(tx, record.id),
-              );
+              const assignmentProblems = yield* assignmentIssues(tx, record.id);
               const serviceIssues = services.flatMap((execution) => {
                 const issue = serviceIssue(execution);
                 const currentAttemptId = execution.attempts.at(-1)?.id;
@@ -220,7 +203,7 @@ export function registerInstanceRoutes(
                 );
                 return issue === undefined || represented ? [] : [issue];
               });
-              const tasks = yield* storageOperation(() => listTasks(tx));
+              const tasks = yield* listTasks(tx);
               return {
                 ...viewOf(record),
                 data: record.data,
@@ -243,7 +226,7 @@ export function registerInstanceRoutes(
               };
             }),
           )
-          .pipe(Effect.mapError(httpFailure));
+          .pipe(Effect.mapError(httpFailure), Effect.flatMap(jsonResponse));
       }),
   );
 }

@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { HttpServerResponse } from "effect/http";
 import type { Account } from "../auth/accounts.ts";
 import {
   type AdministrationRejected,
@@ -22,7 +23,7 @@ import {
   toProblem,
   unauthorized,
 } from "./problems.ts";
-import type { RequestContext, Routes } from "./transport.ts";
+import { jsonResponse, type RequestContext, type Routes } from "./transport.ts";
 
 type UserPath = { userId: string };
 type RolePath = { roleKey: string };
@@ -141,6 +142,7 @@ export function registerAdminRoutes(
           ),
         ),
       ),
+      Effect.flatMap(jsonResponse),
     ),
   );
 
@@ -157,14 +159,14 @@ export function registerAdminRoutes(
         roles: Schema.optionalKey(roles),
       }),
     },
-    (request, reply) =>
+    (request) =>
       admin.createUser(session(request), request.body).pipe(
         Effect.mapError(adminProblem),
-        Effect.map((account) =>
-          reply
-            .code(201)
-            .header("Location", `${prefix}/users/${account.id}`)
-            .send(userView(account)),
+        Effect.flatMap((account) =>
+          jsonResponse(userView(account), {
+            status: 201,
+            headers: { Location: `${prefix}/users/${account.id}` },
+          }),
         ),
       ),
   );
@@ -172,7 +174,11 @@ export function registerAdminRoutes(
   app.get<{ Params: UserPath }>(`${prefix}/users/:userId`, (request) =>
     admin
       .getUser(session(request), request.params.userId)
-      .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+      .pipe(
+        Effect.mapError(adminProblem),
+        Effect.map(userView),
+        Effect.flatMap(jsonResponse),
+      ),
   );
 
   app.patch<{ Params: UserPath; Body: UpdateUser }>(
@@ -186,15 +192,19 @@ export function registerAdminRoutes(
     (request) =>
       admin
         .updateUser(session(request), request.params.userId, request.body)
-        .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+        .pipe(
+          Effect.mapError(adminProblem),
+          Effect.map(userView),
+          Effect.flatMap(jsonResponse),
+        ),
   );
 
-  app.delete<{ Params: UserPath }>(
-    `${prefix}/users/:userId`,
-    (request, reply) =>
-      admin.deleteUser(session(request), request.params.userId).pipe(
+  app.delete<{ Params: UserPath }>(`${prefix}/users/:userId`, (request) =>
+    admin
+      .deleteUser(session(request), request.params.userId)
+      .pipe(
         Effect.mapError(adminProblem),
-        Effect.map(() => reply.code(204).send()),
+        Effect.as(HttpServerResponse.empty({ status: 204 })),
       ),
   );
 
@@ -208,7 +218,11 @@ export function registerAdminRoutes(
           request.params.userId,
           request.body.roles,
         )
-        .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+        .pipe(
+          Effect.mapError(adminProblem),
+          Effect.map(userView),
+          Effect.flatMap(jsonResponse),
+        ),
   );
 
   app.post<{ Body: { currentPassword: string; newPassword: string } }>(
@@ -219,7 +233,7 @@ export function registerAdminRoutes(
         newPassword: password,
       }),
     },
-    (request, reply) =>
+    (request) =>
       admin
         .changePassword(
           session(request),
@@ -228,14 +242,14 @@ export function registerAdminRoutes(
         )
         .pipe(
           Effect.mapError(adminProblem),
-          Effect.map(() => reply.code(204).send()),
+          Effect.as(HttpServerResponse.empty({ status: 204 })),
         ),
   );
 
   app.post<{ Params: UserPath; Body: { newPassword: string } }>(
     `${prefix}/users/:userId/password`,
     { schema: Schema.Struct({ newPassword: password }) },
-    (request, reply) =>
+    (request) =>
       admin
         .resetPassword(
           session(request),
@@ -244,7 +258,7 @@ export function registerAdminRoutes(
         )
         .pipe(
           Effect.mapError(adminProblem),
-          Effect.map(() => reply.code(204).send()),
+          Effect.as(HttpServerResponse.empty({ status: 204 })),
         ),
   );
 
@@ -256,26 +270,27 @@ export function registerAdminRoutes(
           paginate("roles", roles, ({ key }) => key, request.query),
         ),
       ),
+      Effect.flatMap(jsonResponse),
     ),
   );
 
   app.get<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, (request) =>
     admin
       .getRole(session(request), request.params.roleKey)
-      .pipe(Effect.mapError(adminProblem)),
+      .pipe(Effect.mapError(adminProblem), Effect.flatMap(jsonResponse)),
   );
 
   app.post<{ Body: Role }>(
     `${prefix}/roles`,
     { schema: Schema.Struct({ key, name }) },
-    (request, reply) =>
+    (request) =>
       admin.createRole(session(request), request.body).pipe(
         Effect.mapError(adminProblem),
-        Effect.map((role) =>
-          reply
-            .code(201)
-            .header("Location", `${prefix}/roles/${role.key}`)
-            .send(role),
+        Effect.flatMap((role) =>
+          jsonResponse(role, {
+            status: 201,
+            headers: { Location: `${prefix}/roles/${role.key}` },
+          }),
         ),
       ),
   );
@@ -286,15 +301,15 @@ export function registerAdminRoutes(
     (request) =>
       admin
         .renameRole(session(request), request.params.roleKey, request.body.name)
-        .pipe(Effect.mapError(adminProblem)),
+        .pipe(Effect.mapError(adminProblem), Effect.flatMap(jsonResponse)),
   );
 
-  app.delete<{ Params: RolePath }>(
-    `${prefix}/roles/:roleKey`,
-    (request, reply) =>
-      admin.deleteRole(session(request), request.params.roleKey).pipe(
+  app.delete<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, (request) =>
+    admin
+      .deleteRole(session(request), request.params.roleKey)
+      .pipe(
         Effect.mapError(adminProblem),
-        Effect.map(() => reply.code(204).send()),
+        Effect.as(HttpServerResponse.empty({ status: 204 })),
       ),
   );
 }

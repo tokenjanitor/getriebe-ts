@@ -8,7 +8,6 @@ import {
 } from "../../server-test/support/http-client.ts";
 import {
   browserSessions,
-  cookieName,
   sessionDurationMs,
 } from "../src/http/browser-session.ts";
 import { listen } from "./fixture.ts";
@@ -52,8 +51,7 @@ test("reading the actor and requesting a CSRF token do not extend the login life
   };
   signedIn.signIn(actor);
   assert.ok(signedIn.cookie);
-  const [pair] = signedIn.cookie.split(";");
-  const value = pair?.slice(cookieName.length + 1);
+  const value = signedIn.cookie.value;
   assert.ok(value);
 
   now = sessionDurationMs - 1;

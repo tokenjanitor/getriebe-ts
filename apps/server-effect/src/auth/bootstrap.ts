@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Effect } from "effect";
-import {
-  storageOperation,
-  type TransactionService,
+import type {
+  StorageTransaction,
+  TransactionService,
 } from "../persistence/transactions.ts";
 import { type Account, saveAccount } from "./accounts.ts";
 import { hashPassword } from "./password.ts";
@@ -29,9 +28,9 @@ export class StartupConfigurationError extends Error {
 }
 
 export function hasInitialized(tx: StorageTransaction) {
-  return storageOperation(() => tx.get("server", "initialized")).pipe(
-    Effect.map((marker) => marker === true),
-  );
+  return tx
+    .get("server", "initialized")
+    .pipe(Effect.map((marker) => marker === true));
 }
 
 type InitialAccount = Pick<
@@ -131,7 +130,7 @@ export const bootstrapAccounts = Effect.fn("Auth.bootstrapAccounts")(function* (
   yield* transactions.run((tx) =>
     Effect.gen(function* () {
       if (yield* hasInitialized(tx)) return;
-      if ((yield* storageOperation(() => tx.list("accounts"))).length > 0) {
+      if ((yield* tx.list("accounts")).length > 0) {
         return yield* Effect.fail(
           new StartupConfigurationError(
             "Existing accounts lack the server initialization marker",
@@ -140,17 +139,13 @@ export const bootstrapAccounts = Effect.fn("Auth.bootstrapAccounts")(function* (
       }
 
       if (demo) {
-        yield* storageOperation(() =>
-          tx.put("roles", "requester", { name: "Requester" }),
-        );
-        yield* storageOperation(() =>
-          tx.put("roles", "reviewer", { name: "Reviewer" }),
-        );
+        yield* tx.put("roles", "requester", { name: "Requester" });
+        yield* tx.put("roles", "reviewer", { name: "Reviewer" });
       }
       for (const account of accounts) {
-        yield* storageOperation(() => saveAccount(tx, account));
+        yield* saveAccount(tx, account);
       }
-      yield* storageOperation(() => tx.put("server", "initialized", true));
+      yield* tx.put("server", "initialized", true);
     }),
   );
 });

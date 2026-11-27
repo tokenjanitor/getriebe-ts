@@ -1,7 +1,6 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Effect } from "effect";
 import { getAccount } from "../auth/accounts.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import { actorSnapshot } from "./repository.ts";
 
 export class RecipientResolutionError extends Error {
@@ -23,7 +22,7 @@ export const resolveRecipient = Effect.fn("Worklist.resolveRecipient")(
       value !== value.trim()
     )
       return yield* Effect.fail(new RecipientResolutionError(bpmnElementId));
-    const account = yield* storageOperation(() => getAccount(tx, value));
+    const account = yield* getAccount(tx, value);
     if (account === undefined)
       return yield* Effect.fail(new RecipientResolutionError(bpmnElementId));
     return actorSnapshot(account);

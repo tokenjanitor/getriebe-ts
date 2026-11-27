@@ -1,11 +1,10 @@
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
 import { compileVersion } from "../instances/execution.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import {
   getServiceExecution,
   retryServiceTask,
@@ -22,13 +21,9 @@ export class ServiceRetryForbidden extends Data.TaggedError(
 
 export const readableExecution = Effect.fn("ServiceTask.readableExecution")(
   function* (tx: StorageTransaction, id: string, actor: Account) {
-    const execution = yield* storageOperation(() =>
-      getServiceExecution(tx, id),
-    );
+    const execution = yield* getServiceExecution(tx, id);
     if (execution === undefined) return yield* new ServiceExecutionNotFound();
-    const instance = yield* storageOperation(() =>
-      getProcessInstance(tx, execution.instanceId),
-    );
+    const instance = yield* getProcessInstance(tx, execution.instanceId);
     if (
       instance === undefined ||
       !(yield* canReadProcessInstance(tx, actor, instance))
@@ -43,9 +38,7 @@ export const retryServiceExecution = Effect.fn("ServiceTask.retryExecution")(
     if (!actor.permissions.includes("admin"))
       return yield* new ServiceRetryForbidden();
     const { execution, instance } = yield* readableExecution(tx, id, actor);
-    const version = yield* storageOperation(() =>
-      getModelVersion(tx, execution.versionId),
-    );
+    const version = yield* getModelVersion(tx, execution.versionId);
     const workflow =
       version && compileVersion(version).restore(instance.workflowSnapshot);
     if (

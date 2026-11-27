@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import {
-  type Persistence,
-  PersistenceError,
-  type StorageTransaction,
-} from "@getriebe/persistence";
+import { PersistenceError } from "@getriebe/persistence";
+import { Effect } from "effect";
 import { test } from "vitest";
 import { json, problem } from "../../server-test/support/http-client.ts";
 import { startPoolOrder } from "../../server-test/support/pool-order.ts";
@@ -12,6 +9,12 @@ import {
   postgresStorage,
   postgresUrl,
 } from "../../server-test/support/storage-fixture.ts";
+import {
+  CommitUnknown,
+  StorageConflict,
+  StorageFault,
+  type TransactionService,
+} from "../src/persistence/transactions.ts";
 import { listen, openStorage } from "./fixture.ts";
 
 type Fault =
@@ -20,64 +23,81 @@ type Fault =
   | "commit-lost-after-rollback"
   | "commit-lost-after-commit";
 
-function faultInjection(store: Persistence) {
-  const conflicted = new PersistenceError(
-    "conflict",
-    "known serialization abort",
-  );
-  const aborted = new PersistenceError("storage", "aborted fixture mutation");
-  const uncertain = new PersistenceError(
-    "commit-unknown",
-    "lost fixture commit acknowledgement",
-  );
+function faultInjection(store: TransactionService) {
+  const conflicted = new StorageConflict({
+    cause: new PersistenceError("conflict", "known serialization abort"),
+  });
+  const aborted = new StorageFault({
+    cause: new PersistenceError("storage", "aborted fixture mutation"),
+  });
+  const uncertain = new CommitUnknown({
+    cause: new PersistenceError(
+      "commit-unknown",
+      "lost fixture commit acknowledgement",
+    ),
+  });
   let armed: { fault: Fault; taskId: string } | undefined;
   let attempts = 0;
-  const wrapped: Persistence = {
-    capabilities: store.capabilities,
-    close: () => store.close(),
-    async transaction<T>(
-      work: (tx: StorageTransaction) => T | Promise<T>,
-    ): Promise<T> {
-      const probe = armed;
-      if (probe === undefined) return store.transaction(work);
-      const { fault, taskId } = probe;
-      let observed = false;
-      let writing = false;
-      try {
-        const result = await store.transaction(async (tx) => {
-          const result = await work({
-            ...tx,
-            get(namespace, id) {
-              if (!observed && namespace === "user-tasks" && id === taskId) {
-                observed = true;
-                attempts++;
-              }
-              return tx.get(namespace, id);
-            },
-            async put(namespace, id, value) {
-              await tx.put(namespace, id, value);
-              if (observed) {
-                writing = true;
-                if (fault === "after-write") throw aborted;
-              }
-            },
-          });
-          if (writing && fault === "commit-lost-after-rollback") throw aborted;
-          if (writing && fault === "retry-known-conflict" && attempts === 1)
-            throw conflicted;
-          return result;
-        });
-        if (writing && fault === "commit-lost-after-commit") throw uncertain;
-        return result;
-      } catch (error) {
-        if (fault === "commit-lost-after-rollback" && error === aborted)
-          throw uncertain;
-        throw error;
-      }
+  const transactions: TransactionService = {
+    run(work) {
+      return Effect.suspend(() => {
+        const probe = armed;
+        if (probe === undefined) return store.run(work);
+        const { fault, taskId } = probe;
+        let observed = false;
+        let writing = false;
+        return store
+          .run((tx) =>
+            Effect.gen(function* () {
+              const result = yield* work({
+                ...tx,
+                get(namespace, id) {
+                  if (
+                    !observed &&
+                    namespace === "user-tasks" &&
+                    id === taskId
+                  ) {
+                    observed = true;
+                    attempts++;
+                  }
+                  return tx.get(namespace, id);
+                },
+                put(namespace, id, value) {
+                  return tx.put(namespace, id, value).pipe(
+                    Effect.flatMap(() => {
+                      if (!observed) return Effect.void;
+                      writing = true;
+                      return fault === "after-write"
+                        ? Effect.fail(aborted)
+                        : Effect.void;
+                    }),
+                  );
+                },
+              });
+              if (writing && fault === "commit-lost-after-rollback")
+                return yield* Effect.fail(aborted);
+              if (writing && fault === "retry-known-conflict" && attempts === 1)
+                return yield* Effect.fail(conflicted);
+              return result;
+            }),
+          )
+          .pipe(
+            Effect.mapError((error) =>
+              fault === "commit-lost-after-rollback" && error === aborted
+                ? uncertain
+                : error,
+            ),
+            Effect.flatMap((result) =>
+              writing && fault === "commit-lost-after-commit"
+                ? Effect.fail(uncertain)
+                : Effect.succeed(result),
+            ),
+          );
+      });
     },
   };
   return {
-    store: wrapped,
+    transactions,
     arm(fault: Fault, taskId: string) {
       armed = { fault, taskId };
     },
@@ -99,9 +119,10 @@ async function snapshot(order: Awaited<ReturnType<typeof startPoolOrder>>) {
 
 durableStorageSuite("HTTP transaction rollback", (storage) => {
   test("a write followed by an error leaves task, attempt, data, workflow and audit unchanged", async (t) => {
-    const faults = faultInjection(await openStorage(await storage(t)));
-    t.onTestFinished(() => faults.store.close());
-    const { origin } = await listen(t, { persistence: faults.store });
+    const store = await openStorage(await storage(t));
+    t.onTestFinished(() => store.close());
+    const faults = faultInjection(store.transactions);
+    const { origin } = await listen(t, { transactions: faults.transactions });
     const order = await startPoolOrder(origin);
     await json(await order.claim());
     const before = await snapshot(order);
@@ -111,9 +132,10 @@ durableStorageSuite("HTTP transaction rollback", (storage) => {
     assert.deepEqual(await snapshot(order), before);
   });
   test("a known abort replays once and commits a single completion event", async (t) => {
-    const faults = faultInjection(await openStorage(await storage(t)));
-    t.onTestFinished(() => faults.store.close());
-    const { origin } = await listen(t, { persistence: faults.store });
+    const store = await openStorage(await storage(t));
+    t.onTestFinished(() => store.close());
+    const faults = faultInjection(store.transactions);
+    const { origin } = await listen(t, { transactions: faults.transactions });
     const order = await startPoolOrder(origin);
     await json(await order.claim());
     faults.arm("retry-known-conflict", order.task.id);
@@ -133,11 +155,10 @@ for (const fault of [
   test.skipIf(!postgresUrl)(
     `a lost commit acknowledgement is returned once with atomic state (${fault})`,
     async (t) => {
-      const faults = faultInjection(
-        await openStorage(await postgresStorage(t)),
-      );
-      t.onTestFinished(() => faults.store.close());
-      const { origin } = await listen(t, { persistence: faults.store });
+      const store = await openStorage(await postgresStorage(t));
+      t.onTestFinished(() => store.close());
+      const faults = faultInjection(store.transactions);
+      const { origin } = await listen(t, { transactions: faults.transactions });
       const order = await startPoolOrder(origin);
       await json(await order.claim());
       const before = await snapshot(order);

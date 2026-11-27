@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Data, Effect } from "effect";
-import {
-  storageOperation,
-  type TransactionService,
+import type {
+  StorageTransaction,
+  TransactionService,
 } from "../persistence/transactions.ts";
 import { actorSnapshot, releaseClaims } from "../worklist/repository.ts";
 import {
@@ -67,7 +66,7 @@ const requireUser = Effect.fn("Administration.requireUser")(function* (
   tx: StorageTransaction,
   id: string,
 ) {
-  const user = yield* storageOperation(() => getAccount(tx, id));
+  const user = yield* getAccount(tx, id);
   if (user === undefined)
     return yield* new AdministrationRejected({ reason: "user-not-found" });
   return user;
@@ -77,7 +76,7 @@ const requireRole = Effect.fn("Administration.requireRole")(function* (
   tx: StorageTransaction,
   key: string,
 ) {
-  const role = yield* storageOperation(() => getRole(tx, key));
+  const role = yield* getRole(tx, key);
   if (role === undefined)
     return yield* new AdministrationRejected({ reason: "role-not-found" });
   return role;
@@ -98,7 +97,7 @@ const preserveAdministrator = Effect.fn("Administration.preserveAdministrator")(
     )
       return;
 
-    const accounts = yield* storageOperation(() => listAccounts(tx));
+    const accounts = yield* listAccounts(tx);
     if (
       !accounts.some(
         (candidate) =>
@@ -160,7 +159,7 @@ export function makeAdministration(transactions: TransactionService) {
 
   return {
     listUsers: (session: CurrentSession) =>
-      asAdmin(session, (tx) => storageOperation(() => listAccounts(tx))),
+      asAdmin(session, (tx) => listAccounts(tx)),
     getUser: (session: CurrentSession, userId: string) =>
       asAdmin(session, (tx) => requireUser(tx, userId)),
 
@@ -197,14 +196,12 @@ export function makeAdministration(transactions: TransactionService) {
       };
       yield* asAdmin(session, (tx) =>
         Effect.gen(function* () {
-          if (
-            yield* storageOperation(() => findAccountByUsername(tx, username))
-          )
+          if (yield* findAccountByUsername(tx, username))
             return yield* new AdministrationRejected({
               reason: "username-exists",
             });
           yield* ensureRolesExist(tx, roles);
-          yield* storageOperation(() => saveAccount(tx, account));
+          yield* saveAccount(tx, account);
         }),
       );
       return account;
@@ -235,16 +232,14 @@ export function makeAdministration(transactions: TransactionService) {
           };
           yield* preserveAdministrator(tx, before, changed);
           if (deactivated) {
-            yield* storageOperation(() =>
-              releaseClaims(
-                tx,
-                before.id,
-                actorSnapshot(actor),
-                "user_deactivated",
-              ),
+            yield* releaseClaims(
+              tx,
+              before.id,
+              actorSnapshot(actor),
+              "user_deactivated",
             );
           }
-          yield* storageOperation(() => saveAccount(tx, changed));
+          yield* saveAccount(tx, changed);
           return changed;
         }),
       ),
@@ -254,9 +249,9 @@ export function makeAdministration(transactions: TransactionService) {
         Effect.gen(function* () {
           const before = yield* requireUser(tx, userId);
           yield* preserveAdministrator(tx, before);
-          if (yield* storageOperation(() => userReferenced(tx, before.id)))
+          if (yield* userReferenced(tx, before.id))
             return yield* new AdministrationRejected({ reason: "user-in-use" });
-          yield* storageOperation(() => deleteAccount(tx, before.id));
+          yield* deleteAccount(tx, before.id);
         }),
       ),
 
@@ -274,16 +269,14 @@ export function makeAdministration(transactions: TransactionService) {
             before.roles.filter((role) => !changed.roles.includes(role)),
           );
           if (revoked.size > 0)
-            yield* storageOperation(() =>
-              releaseClaims(
-                tx,
-                before.id,
-                actorSnapshot(actor),
-                "role_revoked",
-                revoked,
-              ),
+            yield* releaseClaims(
+              tx,
+              before.id,
+              actorSnapshot(actor),
+              "role_revoked",
+              revoked,
             );
-          yield* storageOperation(() => saveAccount(tx, changed));
+          yield* saveAccount(tx, changed);
           return changed;
         }),
       ),
@@ -309,9 +302,7 @@ export function makeAdministration(transactions: TransactionService) {
             return yield* new SessionNotAuthenticated();
 
           const sessionVersion = yield* Effect.sync(randomUUID);
-          yield* storageOperation(() =>
-            saveAccount(tx, { ...current, passwordHash, sessionVersion }),
-          );
+          yield* saveAccount(tx, { ...current, passwordHash, sessionVersion });
         }),
       );
     }),
@@ -327,24 +318,22 @@ export function makeAdministration(transactions: TransactionService) {
         Effect.gen(function* () {
           const current = yield* requireUser(tx, userId);
           const sessionVersion = yield* Effect.sync(randomUUID);
-          yield* storageOperation(() =>
-            saveAccount(tx, { ...current, passwordHash, sessionVersion }),
-          );
+          yield* saveAccount(tx, { ...current, passwordHash, sessionVersion });
         }),
       );
     }),
 
     listRoles: (session: CurrentSession) =>
-      asRoleReader(session, (tx) => storageOperation(() => listRoles(tx))),
+      asRoleReader(session, (tx) => listRoles(tx)),
     getRole: (session: CurrentSession, key: string) =>
       asRoleReader(session, (tx) => requireRole(tx, key)),
 
     createRole: (session: CurrentSession, role: Role) =>
       asAdmin(session, (tx) =>
         Effect.gen(function* () {
-          if (yield* storageOperation(() => getRole(tx, role.key)))
+          if (yield* getRole(tx, role.key))
             return yield* new AdministrationRejected({ reason: "role-exists" });
-          yield* storageOperation(() => saveRole(tx, role));
+          yield* saveRole(tx, role);
           return role;
         }),
       ),
@@ -354,7 +343,7 @@ export function makeAdministration(transactions: TransactionService) {
         Effect.gen(function* () {
           const role = yield* requireRole(tx, key);
           const changed = { ...role, name };
-          yield* storageOperation(() => saveRole(tx, changed));
+          yield* saveRole(tx, changed);
           return changed;
         }),
       ),
@@ -364,14 +353,14 @@ export function makeAdministration(transactions: TransactionService) {
         Effect.gen(function* () {
           const role = yield* requireRole(tx, key);
           if (
-            (yield* storageOperation(() => roleReferenced(tx, role.key))) ||
-            (yield* storageOperation(() => listAccounts(tx))).some((account) =>
+            (yield* roleReferenced(tx, role.key)) ||
+            (yield* listAccounts(tx)).some((account) =>
               account.roles.includes(role.key),
             )
           )
             return yield* new AdministrationRejected({ reason: "role-in-use" });
 
-          yield* storageOperation(() => deleteRole(tx, role.key));
+          yield* deleteRole(tx, role.key);
         }),
       ),
   };

@@ -1,11 +1,10 @@
 import type { BpmnCapability } from "@getriebe/bpmn";
 import type { BehaviorLimits } from "@getriebe/model-check";
-import type { StorageTransaction } from "@getriebe/persistence";
 import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
-import {
-  type StorageFailure,
-  storageOperation,
+import type {
+  StorageFailure,
+  StorageTransaction,
 } from "../persistence/transactions.ts";
 import type { ServiceContract } from "../services/handlers.ts";
 
@@ -13,10 +12,7 @@ export interface ModelRegistryOptions {
   readonly availableCapabilities?: ReadonlySet<BpmnCapability>;
   readonly serviceHandlerContracts?: ReadonlyMap<string, ServiceContract>;
   readonly behaviorLimits?: Partial<BehaviorLimits>;
-  readonly authorizedVersionIds?: (
-    tx: StorageTransaction,
-    actor: Account,
-  ) => Promise<ReadonlySet<string>>;
+  readonly authorizedVersionIds?: VersionVisibility;
 }
 
 type VersionVisibility = (
@@ -78,7 +74,7 @@ function combineVisibility(
     actor: Account,
   ) {
     const versions = yield* builtIn(tx, actor);
-    const additional = yield* storageOperation(() => extra(tx, actor));
+    const additional = yield* extra(tx, actor);
     return new Set([...versions, ...additional]);
   });
 }

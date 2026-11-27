@@ -1,12 +1,11 @@
 import type { BpmnNode } from "@getriebe/bpmn";
-import type { StorageTransaction } from "@getriebe/persistence";
 import type { WorkflowActivity } from "@getriebe/workflow";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
 import { captureDataVersion, frozenInputs } from "../instances/data.ts";
 import type { ProcessInstance } from "../instances/repository.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
-import { storageOperation } from "../persistence/transactions.ts";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 import { resolveRecipient } from "./recipient.ts";
 import { ensureUserTask, getTask } from "./repository.ts";
 
@@ -17,13 +16,14 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
     version: StoredModelVersion,
     activity: WorkflowActivity,
   ) {
-    const existing = yield* storageOperation(() =>
-      tx.get("user-task-activations", `${process.id}:${activity.id}`),
+    const existing = yield* tx.get(
+      "user-task-activations",
+      `${process.id}:${activity.id}`,
     );
     if (existing !== undefined) {
       if (
         typeof existing !== "string" ||
-        (yield* storageOperation(() => getTask(tx, existing))) === undefined
+        (yield* getTask(tx, existing)) === undefined
       )
         throw new TypeError("Invalid task for activation");
       return Effect.void;
@@ -40,9 +40,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
     if (node.resourceId !== undefined && binding === undefined)
       throw new TypeError("User activity has no role binding");
     const role =
-      binding === undefined
-        ? undefined
-        : yield* storageOperation(() => getRole(tx, binding.roleKey));
+      binding === undefined ? undefined : yield* getRole(tx, binding.roleKey);
     if (binding !== undefined && role === undefined)
       throw new TypeError("Deployed role binding is unavailable");
     const inputs = frozenInputs(process.data, node.inputs);
@@ -56,22 +54,20 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
             process.data[node.recipientField],
             node.id,
           );
-    return storageOperation(() =>
-      ensureUserTask(
-        tx,
-        {
-          instanceId: process.id,
-          modelId: process.modelId,
-          versionId: version.id,
-          activityId: activity.id,
-          bpmnElementId: node.id,
-          ...(role === undefined ? {} : { role }),
-          outputs: node.outputs,
-        },
-        inputs,
-        captureDataVersion(process, node.inputs, node.outputs),
-        recipient,
-      ),
+    return ensureUserTask(
+      tx,
+      {
+        instanceId: process.id,
+        modelId: process.modelId,
+        versionId: version.id,
+        activityId: activity.id,
+        bpmnElementId: node.id,
+        ...(role === undefined ? {} : { role }),
+        outputs: node.outputs,
+      },
+      inputs,
+      captureDataVersion(process, node.inputs, node.outputs),
+      recipient,
     ).pipe(Effect.asVoid);
   },
 );
