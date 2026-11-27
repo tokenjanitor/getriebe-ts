@@ -1,0 +1,24 @@
+{
+  "name": "@getriebe/server-nest",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --project tsconfig.json && tsc --project tsconfig.test.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@getriebe/bpmn": "workspace:*",
+    "@getriebe/model-check": "workspace:*",
+    "@getriebe/persistence": "workspace:*",
+    "@getriebe/process-values": "workspace:*",
+    "@getriebe/resource": "workspace:*",
+    "@getriebe/workflow": "workspace:*",
+    "@nestjs/common": "12.6.3",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/platform-node": "12.6.3",
+    "ajv": "8.20.0",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  }
+}

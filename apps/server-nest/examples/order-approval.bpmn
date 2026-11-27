@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:getriebe:examples" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
+  <bpmn:itemDefinition id="DecimalValue" structureRef="xsd:decimal" />
+  <bpmn:itemDefinition id="BooleanValue" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="AccountId" structureRef="xsd:string" />
+  <bpmn:resource id="reviewer" name="Reviewer" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:process id="orderApproval" name="Order approval" isExecutable="true">
+    <bpmn:dataObject id="amount" itemSubjectRef="DecimalValue" />
+    <bpmn:dataObject id="approved" itemSubjectRef="BooleanValue" />
+    <bpmn:dataObject id="withdraw" itemSubjectRef="BooleanValue" />
+    <bpmn:dataObject id="requesterId" itemSubjectRef="AccountId" />
+    <bpmn:startEvent id="startOrder" name="Order submitted" />
+    <bpmn:exclusiveGateway id="reviewEntry" name="Ready for review" gatewayDirection="Converging" />
+    <bpmn:userTask id="reviewOrder" name="Review order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="reviewAmount" name="amount" itemSubjectRef="DecimalValue" />
+        <bpmn:dataOutput id="reviewApproval" name="approved" itemSubjectRef="BooleanValue" />
+        <bpmn:inputSet>
+          <bpmn:dataInputRefs>reviewAmount</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>reviewApproval</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>reviewAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>reviewApproval</bpmn:sourceRef>
+        <bpmn:targetRef>approved</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:potentialOwner>
+        <bpmn:resourceRef>reviewer</bpmn:resourceRef>
+      </bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="reviewChoice" name="Order approved?" gatewayDirection="Diverging" default="needsChanges" />
+    <bpmn:userTask id="reviseOrder" name="Revise or withdraw">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="previousAmount" name="amount" itemSubjectRef="DecimalValue" />
+        <bpmn:dataOutput id="revisedAmount" name="amount" itemSubjectRef="DecimalValue" />
+        <bpmn:dataOutput id="withdrawOrder" name="withdraw" itemSubjectRef="BooleanValue" />
+        <bpmn:inputSet>
+          <bpmn:dataInputRefs>previousAmount</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>revisedAmount</bpmn:dataOutputRefs>
+          <bpmn:dataOutputRefs>withdrawOrder</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>previousAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>revisedAmount</bpmn:sourceRef>
+        <bpmn:targetRef>amount</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>withdrawOrder</bpmn:sourceRef>
+        <bpmn:targetRef>withdraw</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:humanPerformer>
+        <bpmn:resourceAssignmentExpression>
+          <bpmn:formalExpression>requesterId</bpmn:formalExpression>
+        </bpmn:resourceAssignmentExpression>
+      </bpmn:humanPerformer>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="reviewJoin" name="Review resolved" gatewayDirection="Converging" />
+    <bpmn:exclusiveGateway id="repeatChoice" name="Review again?" gatewayDirection="Diverging" default="decideOutcome" />
+    <bpmn:exclusiveGateway id="orderOutcome" name="Order outcome" gatewayDirection="Diverging" default="finishWithdrawn" />
+    <bpmn:endEvent id="orderApproved" name="Order approved" />
+    <bpmn:endEvent id="orderWithdrawn" name="Order withdrawn" />
+    <bpmn:sequenceFlow id="submitOrder" sourceRef="startOrder" targetRef="reviewEntry" />
+    <bpmn:sequenceFlow id="assignReview" sourceRef="reviewEntry" targetRef="reviewOrder" />
+    <bpmn:sequenceFlow id="decideReview" sourceRef="reviewOrder" targetRef="reviewChoice" />
+    <bpmn:sequenceFlow id="approvedReview" sourceRef="reviewChoice" targetRef="reviewJoin" name="Approved">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approved</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="needsChanges" sourceRef="reviewChoice" targetRef="reviseOrder" name="Needs changes" />
+    <bpmn:sequenceFlow id="finishRevision" sourceRef="reviseOrder" targetRef="reviewJoin" />
+    <bpmn:sequenceFlow id="routeReview" sourceRef="reviewJoin" targetRef="repeatChoice" />
+    <bpmn:sequenceFlow id="resubmitOrder" sourceRef="repeatChoice" targetRef="reviewEntry" name="Resubmit order">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">not(approved) and not(withdraw)</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="decideOutcome" sourceRef="repeatChoice" targetRef="orderOutcome" />
+    <bpmn:sequenceFlow id="finishApproved" sourceRef="orderOutcome" targetRef="orderApproved" name="Approved">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approved</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="finishWithdrawn" sourceRef="orderOutcome" targetRef="orderWithdrawn" name="Withdrawn" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="orderApprovalDiagram">
+    <bpmndi:BPMNPlane id="orderApprovalPlane" bpmnElement="orderApproval">
+      <bpmndi:BPMNShape id="startOrderShape" bpmnElement="startOrder">
+        <dc:Bounds x="70" y="160" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewEntryShape" bpmnElement="reviewEntry" isMarkerVisible="true">
+        <dc:Bounds x="150" y="153" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewOrderShape" bpmnElement="reviewOrder">
+        <dc:Bounds x="245" y="138" width="146" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewChoiceShape" bpmnElement="reviewChoice" isMarkerVisible="true">
+        <dc:Bounds x="440" y="153" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviseOrderShape" bpmnElement="reviseOrder">
+        <dc:Bounds x="565" y="266" width="160" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewJoinShape" bpmnElement="reviewJoin" isMarkerVisible="true">
+        <dc:Bounds x="782" y="153" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="repeatChoiceShape" bpmnElement="repeatChoice" isMarkerVisible="true">
+        <dc:Bounds x="918" y="153" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="orderOutcomeShape" bpmnElement="orderOutcome" isMarkerVisible="true">
+        <dc:Bounds x="1060" y="153" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="orderApprovedShape" bpmnElement="orderApproved">
+        <dc:Bounds x="1190" y="119" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="orderWithdrawnShape" bpmnElement="orderWithdrawn">
+        <dc:Bounds x="1190" y="246" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="submitOrderEdge" bpmnElement="submitOrder">
+        <di:waypoint x="106" y="178" />
+        <di:waypoint x="150" y="178" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="assignReviewEdge" bpmnElement="assignReview">
+        <di:waypoint x="200" y="178" />
+        <di:waypoint x="245" y="178" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="decideReviewEdge" bpmnElement="decideReview">
+        <di:waypoint x="391" y="178" />
+        <di:waypoint x="440" y="178" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="approvedReviewEdge" bpmnElement="approvedReview">
+        <di:waypoint x="490" y="178" />
+        <di:waypoint x="782" y="178" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="600" y="155" width="70" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="needsChangesEdge" bpmnElement="needsChanges">
+        <di:waypoint x="465" y="203" />
+        <di:waypoint x="465" y="306" />
+        <di:waypoint x="565" y="306" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="473" y="231" width="90" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishRevisionEdge" bpmnElement="finishRevision">
+        <di:waypoint x="725" y="306" />
+        <di:waypoint x="807" y="306" />
+        <di:waypoint x="807" y="203" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="routeReviewEdge" bpmnElement="routeReview">
+        <di:waypoint x="832" y="178" />
+        <di:waypoint x="918" y="178" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="resubmitOrderEdge" bpmnElement="resubmitOrder">
+        <di:waypoint x="943" y="153" />
+        <di:waypoint x="943" y="78" />
+        <di:waypoint x="175" y="78" />
+        <di:waypoint x="175" y="153" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="510" y="54" width="100" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="decideOutcomeEdge" bpmnElement="decideOutcome">
+        <di:waypoint x="968" y="178" />
+        <di:waypoint x="1060" y="178" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishApprovedEdge" bpmnElement="finishApproved">
+        <di:waypoint x="1110" y="178" />
+        <di:waypoint x="1150" y="178" />
+        <di:waypoint x="1150" y="137" />
+        <di:waypoint x="1190" y="137" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1126" y="99" width="64" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishWithdrawnEdge" bpmnElement="finishWithdrawn">
+        <di:waypoint x="1085" y="203" />
+        <di:waypoint x="1085" y="264" />
+        <di:waypoint x="1190" y="264" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1100" y="240" width="70" height="16" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
