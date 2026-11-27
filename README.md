@@ -23,8 +23,7 @@ two sample users, and two deployed BPMN models. See the
 [server guide](apps/server/README.md#demo-models) for capabilities, credentials,
 and the order approval walkthrough. Only use the sample credentials locally.
 
-The [backoffice guide](apps/backoffice/README.md) explains how to run the
-administrative process-problem list against this server.
+The separate Getriebe UI workspace contains the administrative process-problem list.
 
 ## Develop locally
 
