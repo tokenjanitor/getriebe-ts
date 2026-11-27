@@ -19,6 +19,7 @@ import {
 } from "./auth/bootstrap.ts";
 import { bootstrapDemoModels, demoServiceHandlers } from "./demo.ts";
 import { registerAdminRoutes } from "./http/admin.ts";
+import { registerAdminProblemRoutes } from "./http/admin-problems.ts";
 import {
   registerAuthRoutes,
   requireActor,
@@ -164,6 +165,7 @@ export async function createServer(
 
     registerAuthRoutes(app, persistence);
     registerAdminRoutes(app, persistence);
+    registerAdminProblemRoutes(app, persistence);
     const modelRegistry = configureModelRegistry({
       ...options.modelRegistry,
       serviceHandlerContracts: handlers,

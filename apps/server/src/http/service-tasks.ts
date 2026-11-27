@@ -65,10 +65,11 @@ export function registerServiceTaskRoutes(
     (request, reply) => {
       reply.header("Cache-Control", "no-store");
       return persistence.transaction(async (tx) => {
+        const actor = await requireActor(tx, request);
         const { execution } = await readableExecution(
           tx,
           request.params.executionId,
-          await requireActor(tx, request),
+          actor,
         );
         const attempt = execution.attempts.find(
           ({ id }) => id === request.params.attemptId,
@@ -79,7 +80,7 @@ export function registerServiceTaskRoutes(
             "service-attempt-not-found",
             "Service attempt not found",
           );
-        return serviceAttemptView(attempt);
+        return serviceAttemptView(attempt, actor.permissions.includes("admin"));
       });
     },
   );

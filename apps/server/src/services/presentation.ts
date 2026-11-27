@@ -5,6 +5,19 @@ import {
   type ServiceExecution,
 } from "./repository.ts";
 
+const safeDiagnostics: Readonly<Record<string, string>> = {
+  "service-handler-failed": "The service handler reported a technical failure",
+  "invalid-service-result": "The service returned an invalid result",
+  "service-handler-unavailable": "The service handler is unavailable",
+  "service-not-active": "The service task is no longer active",
+  "service-storage-conflict": "The service result could not be saved",
+  "external-effect-possible":
+    "A previous attempt may already have affected an external system",
+  "service-data-conflict": "Process data changed after the attempt started",
+  "service-outcome-unknown":
+    "The service outcome is unknown; an external action may have occurred",
+};
+
 export function serviceExecutionView(execution: ServiceExecution) {
   const state = currentAttempt(execution).state;
   return {
@@ -26,9 +39,23 @@ export function serviceExecutionView(execution: ServiceExecution) {
   };
 }
 
-export function serviceAttemptView(attempt: ServiceAttempt) {
+export function serviceAttemptView(
+  attempt: ServiceAttempt,
+  includeDiagnostics = true,
+) {
   const { capturedVersion: _internalVersion, ...view } = attempt;
-  return view;
+  return includeDiagnostics
+    ? view
+    : {
+        ...view,
+        diagnostics: attempt.diagnostics.map(({ severity, code }) => ({
+          severity,
+          code: Object.hasOwn(safeDiagnostics, code)
+            ? code
+            : "service-needs-attention",
+          message: safeDiagnostics[code] ?? "A service task needs attention",
+        })),
+      };
 }
 
 export function serviceIssue(
@@ -42,10 +69,10 @@ export function serviceIssue(
   )
     return;
   const finding = attempt.diagnostics.at(-1);
-  if (!finding) return;
   return {
-    type: `https://tokenjanitor.github.io/getriebe/problems/${finding.code}`,
-    title: finding.message,
+    type: `https://tokenjanitor.github.io/getriebe/problems/${finding?.code ?? "service-needs-attention"}`,
+    title: finding?.message ?? "A service task needs attention",
+    lastOccurredAt: attempt.endedAt ?? attempt.createdAt,
     bpmnElementId: execution.bpmnElementId,
     serviceExecutionId: execution.id,
   };

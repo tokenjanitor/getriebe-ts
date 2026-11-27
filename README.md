@@ -23,6 +23,9 @@ two sample users, and two deployed BPMN models. See the
 [server guide](apps/server/README.md#demo-models) for capabilities, credentials,
 and the order approval walkthrough. Only use the sample credentials locally.
 
+The [backoffice guide](apps/backoffice/README.md) explains how to run the
+administrative process-problem list against this server.
+
 ## Develop locally
 
 Use [Node.js](https://nodejs.org/) 26.13.1 and [pnpm](https://pnpm.io/) 12.23.0.

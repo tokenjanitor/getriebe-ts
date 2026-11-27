@@ -88,25 +88,29 @@ export function initializeInstance(
 
 function executionIssue(failure: WorkflowFailure): InstanceIssue {
   const type = `https://tokenjanitor.github.io/getriebe/problems/${failure.code}`;
+  const lastOccurredAt = new Date().toISOString();
   switch (failure.code) {
     case "deadlock":
-      return { type, title: "Workflow is blocked" };
+      return { type, title: "Workflow is blocked", lastOccurredAt };
     case "firing-rejected":
       return {
         type,
         title: "Workflow transition was not applied",
+        lastOccurredAt,
         bpmnElementId: failure.nodeId,
       };
     case "no-matching-route":
       return {
         type,
         title: "No exclusive branch matched",
+        lastOccurredAt,
         bpmnElementId: failure.nodeId,
       };
     case "condition-error":
       return {
         type,
         title: "Condition evaluation failed",
+        lastOccurredAt,
         bpmnElementId: failure.nodeId,
       };
   }

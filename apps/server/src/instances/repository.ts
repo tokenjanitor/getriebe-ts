@@ -48,11 +48,19 @@ function readIssue(value: JsonValue): InstanceIssue {
   ) {
     throw new TypeError("Invalid stored instance issue");
   }
-  const { type, title, detail, bpmnElementId, taskId, serviceExecutionId } =
-    value;
+  const {
+    type,
+    title,
+    detail,
+    bpmnElementId,
+    taskId,
+    serviceExecutionId,
+    lastOccurredAt,
+  } = value;
   return {
     type,
     title,
+    ...(typeof lastOccurredAt === "string" ? { lastOccurredAt } : {}),
     ...(typeof detail === "string" ? { detail } : {}),
     ...(typeof bpmnElementId === "string" ? { bpmnElementId } : {}),
     ...(typeof taskId === "string" ? { taskId } : {}),

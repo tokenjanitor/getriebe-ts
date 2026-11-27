@@ -4,6 +4,7 @@ import { retainUserReference } from "../auth/references.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
 import { assignmentIssues } from "../instances/assignment-issues.ts";
 import { driveInstance, initializeInstance } from "../instances/execution.ts";
+import { publicIssue } from "../instances/issue-view.ts";
 import {
   getProcessInstance,
   listProcessInstances,
@@ -181,7 +182,13 @@ export function registerInstanceRoutes(
         return {
           ...viewOf(record),
           data: record.data,
-          issues: [...record.issues, ...serviceIssues, ...assignmentProblems],
+          issues: [
+            ...record.issues,
+            ...serviceIssues,
+            ...assignmentProblems,
+          ].map((issue) =>
+            actor.permissions.includes("admin") ? issue : publicIssue(issue),
+          ),
           userTasks: (await listTasks(tx))
             .filter(
               (task) => task.instanceId === record.id && task.state === "open",
