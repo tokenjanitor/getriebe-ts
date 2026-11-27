@@ -21,6 +21,7 @@ import { bootstrapDemoModels, demoServiceHandlers } from "./demo.ts";
 import { registerAdminRoutes } from "./http/admin.ts";
 import { registerAdminProblemRoutes } from "./http/admin-problems.ts";
 import {
+  type LoginIdentityProvider,
   registerAuthRoutes,
   requireActor,
   sessionDurationMs,
@@ -61,6 +62,7 @@ export interface ServerOptions {
   readonly persistence?: Persistence;
   readonly bootstrap?: BootstrapOptions;
   readonly secureCookies?: boolean;
+  readonly loginIdentityProvider?: LoginIdentityProvider;
   readonly modelRegistry?: ModelRegistryOptions;
   readonly serviceHandlers?: ReadonlyMap<string, ServiceHandler>;
   readonly registerRoutes?: (
@@ -163,7 +165,7 @@ export async function createServer(
     await app.register(rateLimit, { global: false });
     await registerBrowserSession(app);
 
-    registerAuthRoutes(app, persistence);
+    registerAuthRoutes(app, persistence, options.loginIdentityProvider);
     registerAdminRoutes(app, persistence);
     registerAdminProblemRoutes(app, persistence);
     const modelRegistry = configureModelRegistry({

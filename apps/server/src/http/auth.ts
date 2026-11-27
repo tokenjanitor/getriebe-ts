@@ -19,9 +19,27 @@ declare module "fastify" {
 
 export const sessionDurationMs = 8 * 60 * 60 * 1000;
 
-interface LoginBody {
+export interface LoginCredentials {
   username: string;
   password: string;
+}
+
+/** Resolve credentials to an existing account and its session version at authentication time. */
+export type LoginIdentityProvider = (
+  credentials: LoginCredentials,
+) => Promise<Omit<SessionActor, "expiresAt"> | undefined>;
+
+function localPasswordProvider(
+  persistence: Persistence,
+): LoginIdentityProvider {
+  return async ({ username, password }) => {
+    const account = await persistence.transaction((tx) =>
+      findAccountByUsername(tx, username),
+    );
+    const valid = await verifyPassword(password, account?.passwordHash);
+    if (!valid || account === undefined || !account.active) return undefined;
+    return { userId: account.id, sessionVersion: account.sessionVersion };
+  };
 }
 
 export async function requireActor(
@@ -51,8 +69,9 @@ export function currentSession(
 export function registerAuthRoutes(
   app: FastifyInstance,
   persistence: Persistence,
+  authenticate: LoginIdentityProvider = localPasswordProvider(persistence),
 ): void {
-  app.post<{ Body: LoginBody }>(
+  app.post<{ Body: LoginCredentials }>(
     "/api/v1/login",
     {
       bodyLimit: 8192,
@@ -92,12 +111,8 @@ export function registerAuthRoutes(
       },
     },
     async (request, reply) => {
-      const { username, password } = request.body;
-      const account = await persistence.transaction((tx) =>
-        findAccountByUsername(tx, username),
-      );
-      const valid = await verifyPassword(password, account?.passwordHash);
-      if (!valid || account === undefined || !account.active) {
+      const identity = await authenticate(request.body);
+      if (identity === undefined) {
         throw new HttpProblem(
           401,
           "invalid-credentials",
@@ -106,8 +121,8 @@ export function registerAuthRoutes(
       }
 
       const actor: SessionActor = {
-        userId: account.id,
-        sessionVersion: account.sessionVersion,
+        userId: identity.userId,
+        sessionVersion: identity.sessionVersion,
         expiresAt: Date.now() + sessionDurationMs,
       };
       const active = await persistence.transaction((tx) =>

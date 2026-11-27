@@ -12,8 +12,8 @@ import {
   type PersistenceErrorCode,
   type StorageTransaction,
 } from "@getriebe/persistence";
-import pg from "pg";
 import { describe, type TestContext, test } from "vitest";
+import { postgresSchema } from "../test-support/postgres-schema.ts";
 
 interface Fixture {
   open(): Promise<Persistence>;
@@ -43,30 +43,13 @@ async function postgres(
   context: TestContext,
   connectionString: string,
 ): Promise<PostgresFixture> {
-  const schema = `getriebe_test_${randomUUID().replaceAll("-", "")}`;
-  const client = new pg.Client({ connectionString });
-  await client.connect();
-  try {
-    await client.query(`CREATE SCHEMA ${schema}`);
-  } catch (error) {
-    await client.end();
-    throw error;
-  }
-  context.onTestFinished(async () => {
-    try {
-      await client.query(`DROP SCHEMA ${schema} CASCADE`);
-    } finally {
-      await client.end();
-    }
-  });
-  const scoped = new URL(connectionString);
-  const options = scoped.searchParams.get("options") ?? "";
-  scoped.searchParams.set(
-    "options",
-    `${options} -c search_path=${schema}`.trim(),
-  );
+  const {
+    name: schema,
+    connectionString: scoped,
+    client,
+  } = await postgresSchema(context, connectionString);
   return {
-    open: () => openPostgres({ connectionString: scoped.href }),
+    open: () => openPostgres({ connectionString: scoped }),
     async setSchemaVersion(version) {
       await client.query(`UPDATE ${schema}.getriebe_schema SET version = $1`, [
         version,

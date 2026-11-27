@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "@getriebe/bpmn";
 import type { FastifyInstance } from "fastify";
@@ -11,6 +8,7 @@ import {
   defineServiceHandler,
   type ServiceHandler,
 } from "../src/index.ts";
+import { durableStorageSuite } from "../test-support/server-fixture.ts";
 import {
   type ClientSession,
   injectCsrf,
@@ -442,52 +440,76 @@ test("an asynchronous result does not commit when a parallel user task changes t
   assert.equal(calls, 2);
 });
 
-test("shutdown records an unfinished external attempt as unknown and reopening does not rerun it", async (t) => {
-  const gate = Promise.withResolvers<void>();
-  let calls = 0;
-  const handler = defineServiceHandler(ports, async ({ amount }) => {
-    ++calls;
-    if (calls === 1) await gate.promise;
-    return { receipt: { kind: "string", value: amount.value } };
-  });
-  const dir = await mkdtemp(join(tmpdir(), "getriebe-service-restart-"));
-  const path = join(dir, "state.sqlite");
-  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  const storage = { kind: "sqlite", path } as const;
-  const serviceHandlers = handlers(handler);
-  const app = await createServer({ storage, serviceHandlers });
-  let instanceId: string;
-  let execution: Execution;
-  try {
-    const admin = client(app, await login(app, "admin"));
-    instanceId = await started(admin, await deploy(admin), { amount: "10" });
-    execution = await withState(admin, instanceId, "running");
-  } finally {
+durableStorageSuite("Service dispatch across shutdown", (storage) => {
+  test("pending work starts again while interrupted calls require an explicit retry", async (t) => {
+    const gate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const late = Promise.withResolvers<void>();
+    let shuttingDown = false;
+    let released = 0;
+    const handler = defineServiceHandler(ports, async ({ amount }) => {
+      calls.push(amount.value);
+      if (!shuttingDown) {
+        await gate.promise;
+        released++;
+        if (released === 4) late.resolve();
+      }
+      return { receipt: { kind: "string", value: amount.value } };
+    });
+    const options = {
+      storage: await storage(t),
+      serviceHandlers: handlers(handler),
+    };
+    const app = await createServer(options);
+    t.onTestFinished(async () => {
+      gate.resolve();
+      await app.close();
+    });
+    const first = client(app, await login(app, "admin"));
+    const modelId = await deploy(first);
+    const running = [];
+    for (const amount of ["1", "2", "3", "4"]) {
+      const id = await started(first, modelId, { amount });
+      running.push({ id, execution: await withState(first, id, "running") });
+    }
+    const pending = await started(first, modelId, { amount: "5" });
+    await withState(first, pending, "waiting");
+    assert.deepEqual(calls, ["1", "2", "3", "4"]);
     await app.close();
-  }
 
-  const restarted = await createServer({ storage, serviceHandlers });
-  try {
+    shuttingDown = true;
+    const restarted = await createServer(options);
+    t.onTestFinished(() => restarted.close());
     const admin = client(restarted, await login(restarted, "admin"));
-    const observed = await withState(admin, instanceId, "unknown");
-    assert.equal(observed.id, execution.id);
-    assert.equal(observed.attempts.length, 1);
-    assert.equal(calls, 1);
-    const route = `/service-tasks/${execution.id}`;
-    const retry = await admin.post(`${route}/attempts`);
+    await withState(admin, pending, "completed");
+    for (const { id, execution } of running) {
+      const unknown = await withState(admin, id, "unknown");
+      assert.equal(unknown.id, execution.id);
+      assert.equal(unknown.attempts.length, 1);
+    }
+    assert.deepEqual(calls, ["1", "2", "3", "4", "5"]);
+
+    gate.resolve();
+    await late.promise;
+    const [target] = running;
+    assert.ok(target);
+    const executionPath = `/service-tasks/${target.execution.id}`;
+    const oldAttempt = target.execution.attempts[0];
+    assert.ok(oldAttempt);
+    const before = await admin.get(
+      `${executionPath}/attempts/${oldAttempt.id}`,
+    );
+    assert.equal(before.statusCode, 200, before.payload);
+    assert.equal(before.json<Attempt>().state, "unknown");
+    assert.equal(before.json<Attempt>().result, undefined);
+
+    const retry = await admin.post(`${executionPath}/attempts`);
     assert.equal(retry.statusCode, 201, retry.payload);
-    await withState(admin, instanceId, "completed");
-    gate.resolve();
-    const previousId = execution.attempts[0]?.id;
-    assert.ok(previousId);
-    const oldAttempt = (
-      await admin.get(`${route}/attempts/${previousId}`)
-    ).json<Attempt>();
-    assert.equal(oldAttempt.state, "unknown");
-    assert.equal(oldAttempt.result, undefined);
-    assert.equal(calls, 2);
-  } finally {
-    gate.resolve();
-    await restarted.close();
-  }
+    const completed = await withState(admin, target.id, "completed");
+    assert.equal(completed.attempts.length, 2);
+    assert.notEqual(completed.attempts.at(-1)?.id, oldAttempt.id);
+    const after = await admin.get(`${executionPath}/attempts/${oldAttempt.id}`);
+    assert.deepEqual(after.json<Attempt>(), before.json<Attempt>());
+    assert.deepEqual(calls, ["1", "2", "3", "4", "5", "1"]);
+  });
 });

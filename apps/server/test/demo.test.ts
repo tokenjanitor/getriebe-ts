@@ -5,46 +5,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "vitest";
 import { createServer } from "../src/index.ts";
-import { csrf, sessionHeaders } from "../test-support/session-client.ts";
-
-type Method = "GET" | "POST";
-type Client = (
-  method: Method,
-  path: string,
-  payload?: object,
-) => Promise<Response>;
-
-async function signIn(origin: string, username: string): Promise<Client> {
-  const initial = await csrf(origin);
-  const signedIn = await fetch(`${origin}/api/v1/login`, {
-    method: "POST",
-    headers: { ...sessionHeaders(initial), "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password: username }),
-    signal: AbortSignal.timeout(5_000),
-  });
-  assert.equal(signedIn.status, 200);
-  const cookie = signedIn.headers.get("Set-Cookie")?.split(";")[0];
-  assert.ok(cookie);
-  const session = await csrf(origin, cookie);
-  return (method, path, payload) =>
-    fetch(`${origin}/api/v1${path}`, {
-      method,
-      headers: {
-        ...sessionHeaders(session),
-        ...(payload === undefined
-          ? {}
-          : { "Content-Type": "application/json" }),
-      },
-      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-      signal: AbortSignal.timeout(5_000),
-    });
-}
-
-async function json<T>(response: Response, status = 200): Promise<T> {
-  const body = await response.text();
-  assert.equal(response.status, status, body);
-  return JSON.parse(body) as T;
-}
+import { launchCli } from "../test-support/cli-fixture.ts";
+import {
+  type HttpClient as Client,
+  json,
+  signIn,
+} from "../test-support/http-client.ts";
+import { durableStorageSuite, listen } from "../test-support/server-fixture.ts";
 
 type DemoModel = {
   id: string;
@@ -208,33 +175,96 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
   );
 });
 
-test("AND sample waits for both a service result and human document review", async (t) => {
-  const app = await createServer({
-    examples: true,
-    storage: { kind: "sqlite", path: ":memory:" },
+durableStorageSuite("Executable demo", (storage) => {
+  test("SIGTERM and CLI restart preserve a claimed order and its audit trail", async (t) => {
+    const settings = await storage(t);
+    const first = await launchCli(t, settings);
+    const firstOrigin = await first.origin();
+    const requester = await signIn(firstOrigin, "requester");
+    const reviewer = await signIn(firstOrigin, "reviewer");
+    const { user } = await json<{ user: { id: string } }>(
+      await requester("GET", "/profile"),
+    );
+    const version = await model(requester, "orderApproval");
+    const order = await startOrder(requester, version, "42.5", user.id);
+    const offered = await openTask(reviewer, order.id, "reviewOrder");
+    await claim(reviewer, offered);
+    await first.stop();
+
+    const second = await launchCli(t, settings);
+    const secondOrigin = await second.origin();
+    const currentRequester = await signIn(secondOrigin, "requester");
+    const currentReviewer = await signIn(secondOrigin, "reviewer");
+    assert.deepEqual(await model(currentRequester, "orderApproval"), version);
+    const resumed = await openTask(currentReviewer, order.id, "reviewOrder");
+    assert.equal(resumed.id, offered.id);
+    assert.deepEqual(resumed.currentAttempt, offered.currentAttempt);
+    await complete(currentReviewer, resumed, { approved: true });
+    const completed = await json<Instance>(
+      await currentRequester("GET", `/instances/${order.id}`),
+    );
+    assert.equal(completed.status, "completed");
+    assert.equal(completed.versionId, order.versionId);
+    assert.equal(completed.data.approved, true);
+    const { items } = await json<{ items: { event: string }[] }>(
+      await currentRequester("GET", `/tasks/${resumed.id}/history`),
+    );
+    assert.deepEqual(
+      items.map(({ event }) => event),
+      ["created", "claimed", "completed"],
+    );
+    await second.stop();
   });
-  t.onTestFinished(() => app.close());
-  const address = await app.listen({ host: "127.0.0.1", port: 0 });
-  const requester = await signIn(address, "requester");
-  const reviewer = await signIn(address, "reviewer");
-  const entry = await model(requester, "parallelReview");
-  const started = await startOrder(requester, entry, "400.125");
-  const documents = await openTask(reviewer, started.id, "checkDocuments");
-  let details: Instance | undefined;
-  for (let i = 0; i < 50; i++) {
-    details = await json<Instance>(
+
+  test("AND sample waits for both a service result and human document review", async (t) => {
+    const { origin: address } = await listen(t, {
+      examples: true,
+      storage: await storage(t),
+    });
+    const requester = await signIn(address, "requester");
+    const reviewer = await signIn(address, "reviewer");
+    const entry = await model(requester, "parallelReview");
+    const started = await startOrder(requester, entry, "400.125");
+    const documents = await openTask(reviewer, started.id, "checkDocuments");
+    let details: Instance | undefined;
+    for (let i = 0; i < 50; i++) {
+      details = await json<Instance>(
+        await requester("GET", `/instances/${started.id}`),
+      );
+      if (details.data.eligible === true) break;
+      await delay(20);
+    }
+    assert.equal(details?.status, "active");
+    assert.equal(details.data.eligible, true);
+    await claim(reviewer, documents);
+    await complete(reviewer, documents, {});
+    const result = await json<Instance>(
       await requester("GET", `/instances/${started.id}`),
     );
-    if (details.data.eligible === true) break;
-    await delay(20);
-  }
-  assert.equal(details?.status, "active");
-  assert.equal(details.data.eligible, true);
-  await claim(reviewer, documents);
-  await complete(reviewer, documents, {});
-  const result = await json<Instance>(
-    await requester("GET", `/instances/${started.id}`),
-  );
-  assert.equal(result.status, "completed");
-  assert.equal(result.data.eligible, true);
+    assert.equal(result.status, "completed");
+    assert.equal(result.data.eligible, true);
+    const detail = await json<{
+      serviceTasks: { id: string; attempts: { id: string }[] }[];
+    }>(await requester("GET", `/instances/${started.id}`));
+    const [execution] = detail.serviceTasks;
+    const attempt = execution?.attempts[0];
+    assert.ok(execution && attempt);
+    const service = await json<{ state: string; result: unknown }>(
+      await requester(
+        "GET",
+        `/service-tasks/${execution.id}/attempts/${attempt.id}`,
+      ),
+    );
+    assert.deepEqual(
+      [service.state, service.result],
+      ["completed", { eligible: true }],
+    );
+    const { items } = await json<{ items: { event: string }[] }>(
+      await requester("GET", `/tasks/${documents.id}/history`),
+    );
+    assert.deepEqual(
+      items.map(({ event }) => event),
+      ["created", "claimed", "completed"],
+    );
+  });
 });
