@@ -23,6 +23,7 @@ export interface ProcessInstance {
   readonly status: InstanceStatus;
   readonly workflowSnapshot: string;
   readonly data: InstanceData;
+  readonly dataVersion: number;
   readonly issues: readonly InstanceIssue[];
 }
 
@@ -68,6 +69,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     status,
     workflowSnapshot,
     data,
+    dataVersion = 0,
     issues,
   } = value;
   if (
@@ -79,6 +81,9 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     (status !== "active" && status !== "completed") ||
     typeof workflowSnapshot !== "string" ||
     !isRecord(data) ||
+    typeof dataVersion !== "number" ||
+    !Number.isSafeInteger(dataVersion) ||
+    dataVersion < 0 ||
     !Array.isArray(issues)
   ) {
     throw new TypeError("Invalid stored process instance");
@@ -102,6 +107,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     status,
     workflowSnapshot,
     data: Object.fromEntries(fields),
+    dataVersion,
     issues: issues.map(readIssue),
   };
 }

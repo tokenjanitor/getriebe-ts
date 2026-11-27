@@ -2,6 +2,7 @@ import type { BpmnNode } from "@getriebe/bpmn";
 import type { StorageTransaction } from "@getriebe/persistence";
 import type { WorkflowActivity } from "@getriebe/workflow";
 import { getRole } from "../auth/roles.ts";
+import { captureDataVersion, frozenInputs } from "../instances/data.ts";
 import type { ProcessInstance } from "../instances/repository.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
 import { ensureUserTask } from "./repository.ts";
@@ -26,14 +27,9 @@ export async function openUserTask(
   const role = await getRole(tx, binding.roleKey);
   if (role === undefined)
     throw new TypeError("Deployed role binding is unavailable");
-  const inputs = node.inputs.map(({ name, source }) => {
-    const value = Object.hasOwn(process.data, source)
-      ? process.data[source]
-      : undefined;
-    if (value === undefined)
-      throw new TypeError("Activated user task lacks a required input");
-    return [name, value] as const;
-  });
+  const inputs = frozenInputs(process.data, node.inputs);
+  if (inputs === undefined)
+    throw new TypeError("Activated user task lacks a required input");
   await ensureUserTask(
     tx,
     {
@@ -45,6 +41,7 @@ export async function openUserTask(
       role,
       outputs: node.outputs,
     },
-    Object.fromEntries(inputs),
+    inputs,
+    captureDataVersion(process, node.inputs, node.outputs),
   );
 }

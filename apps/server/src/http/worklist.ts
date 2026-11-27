@@ -1,4 +1,8 @@
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
+import {
+  type Persistence,
+  PersistenceError,
+  type StorageTransaction,
+} from "@getriebe/persistence";
 import {
   AssignmentError,
   assertCanAct,
@@ -7,18 +11,24 @@ import {
 } from "@getriebe/resource";
 import type { FastifyInstance } from "fastify";
 import type { Account } from "../auth/accounts.ts";
-import { taskDetail, taskSummary } from "../worklist/presentation.ts";
+import {
+  attemptView,
+  taskDetail,
+  taskSummary,
+} from "../worklist/presentation.ts";
 import {
   actorSnapshot,
   getTask,
   listTasks,
   recordEvent,
+  type TaskAttempt,
   taskActor,
   type UserTask,
 } from "../worklist/repository.ts";
+import type { Completion } from "../worklist/service.ts";
 import { requireActor } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem } from "./problems.ts";
+import { HttpProblem, problemDetails } from "./problems.ts";
 
 type TaskPath = { taskId: string };
 type WorklistQuery = PageQuery & { roleKey?: string; instanceId?: string };
@@ -35,7 +45,12 @@ export interface WorklistServices {
     task: UserTask,
     actor: Account,
     request: TaskCompletionRequest,
-  ): Promise<UserTask>;
+  ): Promise<Completion>;
+  startAttempt(
+    tx: StorageTransaction,
+    task: UserTask,
+    actor: Account,
+  ): Promise<TaskAttempt>;
 }
 
 function notFound(): HttpProblem {
@@ -188,8 +203,53 @@ export function registerWorklistRoutes(
         },
       },
     },
-    async (request) =>
-      persistence.transaction(async (tx) => {
+    async (request, reply) => {
+      const run = () =>
+        persistence.transaction(async (tx) => {
+          const actor = await requireActor(tx, request);
+          const task = await visibleTask(
+            tx,
+            request.params.taskId,
+            actor,
+            services.canViewInstance,
+          );
+          assertAssignment(task, actor, "complete");
+          const result = await services.complete(tx, task, actor, request.body);
+          return result.status === "accepted"
+            ? taskDetail(result.task, actor)
+            : undefined;
+        });
+      let detail: Awaited<ReturnType<typeof run>>;
+      try {
+        detail = await run();
+      } catch (error) {
+        if (!(error instanceof PersistenceError) || error.code !== "conflict")
+          throw error;
+        // A known serialization abort has no external effects and can be checked again.
+        detail = await run();
+      }
+      if (detail === undefined) {
+        return reply
+          .code(409)
+          .type("application/problem+json")
+          .send({
+            ...problemDetails(
+              409,
+              "data-conflict",
+              "Process data changed after this attempt started",
+            ),
+            taskId: request.params.taskId,
+            attemptId: request.body.attemptId,
+          });
+      }
+      return detail;
+    },
+  );
+
+  app.post<{ Params: TaskPath }>(
+    "/api/v1/tasks/:taskId/attempts",
+    async (request, reply) => {
+      const { task, attempt } = await persistence.transaction(async (tx) => {
         const actor = await requireActor(tx, request);
         const task = await visibleTask(
           tx,
@@ -198,10 +258,37 @@ export function registerWorklistRoutes(
           services.canViewInstance,
         );
         assertAssignment(task, actor, "complete");
-        return taskDetail(
-          await services.complete(tx, task, actor, request.body),
+        return { task, attempt: await services.startAttempt(tx, task, actor) };
+      });
+      return reply
+        .code(201)
+        .header("Location", `/api/v1/tasks/${task.id}/attempts/${attempt.id}`)
+        .send(attemptView(task, attempt));
+    },
+  );
+  app.get<{ Params: TaskPath & { attemptId: string } }>(
+    "/api/v1/tasks/:taskId/attempts/:attemptId",
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return persistence.transaction(async (tx) => {
+        const actor = await requireActor(tx, request);
+        const task = await visibleTask(
+          tx,
+          request.params.taskId,
           actor,
+          services.canViewInstance,
         );
-      }),
+        const attempt = task.attempts.find(
+          ({ id }) => id === request.params.attemptId,
+        );
+        if (attempt === undefined)
+          throw new HttpProblem(
+            404,
+            "attempt-not-found",
+            "Task attempt not found",
+          );
+        return attemptView(task, attempt);
+      });
+    },
   );
 }

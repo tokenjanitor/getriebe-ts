@@ -33,6 +33,11 @@ export function taskSummary(task: UserTask, actor: Account) {
     createdAt,
     role,
   } = task;
+  const actions = availableActions(task, taskActor(actor)).map((action) =>
+    action === "complete" && task.conflictedAttemptId !== undefined
+      ? "start_attempt"
+      : action,
+  );
   return {
     id,
     instanceId,
@@ -43,7 +48,7 @@ export function taskSummary(task: UserTask, actor: Account) {
     createdAt,
     role,
     ...(assignee === undefined ? {} : { assignee }),
-    actions: availableActions(task, taskActor(actor)),
+    actions,
   };
 }
 

@@ -78,6 +78,7 @@ export function initializeInstance(
     createdAt,
     updatedAt: createdAt,
     data,
+    dataVersion: 0,
     issues: [],
     status: "active",
     workflowSnapshot: compileVersion(version).start().snapshot(),

@@ -175,3 +175,10 @@ bound role see an item in `GET /api/v1/worklist`. Its detail at
 and its result schema. Claim and release take no request body. Complete sends
 the current `attemptId` and the typed `result`. Assignment and accepted
 results are committed together with their history and workflow state.
+
+A task attempt that reads or writes process data captures the version of the
+instance's flat dataset. Completing another task that writes data advances
+that version. A stale completion returns `409 data-conflict` and keeps its
+assignment, inputs, and workflow position. The assignee can start a fresh
+attempt with a bodyless `POST /api/v1/tasks/{taskId}/attempts` and decide again
+from the new inputs. Attempt resources remain available by their IDs.

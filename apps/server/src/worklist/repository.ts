@@ -21,7 +21,7 @@ export interface TaskAttempt {
   readonly versionId: string;
   readonly inputs: WireData;
   readonly state: "current" | "completed" | "superseded";
-  readonly capturedVersions?: Readonly<Record<string, number>>;
+  readonly datasetVersion?: number;
   readonly result?: WireData;
 }
 
@@ -57,6 +57,7 @@ export interface UserTask extends TaskAssignment {
   readonly createdAt: string;
   readonly outputs: readonly BpmnDataOutput[];
   readonly attempts: readonly TaskAttempt[];
+  readonly conflictedAttemptId?: string;
   readonly history: readonly TaskEvent[];
 }
 
@@ -164,6 +165,7 @@ export async function ensureUserTask(
   tx: StorageTransaction,
   spec: NewTask,
   inputs: WireData,
+  datasetVersion: number | undefined,
 ): Promise<UserTask> {
   const key = `${spec.instanceId}:${spec.activityId}`;
   const existingId = await tx.get("user-task-activations", key);
@@ -180,6 +182,7 @@ export async function ensureUserTask(
     versionId: spec.versionId,
     inputs,
     state: "current",
+    ...(datasetVersion === undefined ? {} : { datasetVersion }),
   };
   await retainRoleReference(tx, spec.role.key);
   await tx.put("user-task-activations", key, id);

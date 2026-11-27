@@ -34,7 +34,11 @@ import {
 import { registerProblems } from "./http/problems.ts";
 import { registerWorklistRoutes } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
-import { canViewInstance, completeUserTask } from "./worklist/service.ts";
+import {
+  canViewInstance,
+  completeUserTask,
+  startTaskAttempt,
+} from "./worklist/service.ts";
 
 export type StorageOptions =
   | { readonly kind: "sqlite"; readonly path?: string }
@@ -153,6 +157,7 @@ export async function createServer(
     registerWorklistRoutes(app, persistence, {
       canViewInstance,
       complete: completeUserTask,
+      startAttempt: startTaskAttempt,
     });
     app.get("/api/v1/health/ready", async (_request, reply) => {
       let ready: boolean;
