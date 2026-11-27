@@ -256,3 +256,41 @@ requested a retry.
 Lists return a `nextCursor` when more visible items are available. Keep the
 same filters when resuming a list. Instances sort by creation time descending.
 Worklist items sort by creation time ascending. The resource ID breaks ties.
+
+## Demo models
+
+The standard CLI starts in local demo mode. It deploys these models on its
+first demo startup using the regular import, capability, behavior, and role
+checks. Subsequent starts keep the deployed versions and the state of waiting
+tasks. The saved original XML includes model diagrams.
+
+| Model                                            | Scenario                                                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Order approval](examples/order-approval.bpmn)   | A requester submits an amount, and a reviewer decides. After rejection, the requester may revise the amount and resubmit, or withdraw the order. |
+| [Parallel review](examples/parallel-review.bpmn) | A reviewer checks documents while the registered `check-amount` handler evaluates the amount. The process completes after both branches finish.  |
+
+1. Start the server with `node apps/server/dist/cli.js` after building
+   the workspace. Call `GET /api/v1/health/ready` to check startup.
+2. Use the [session and CSRF flow](#verify-over-http) to log in as
+   `requester` with password `requester`. List models at `GET /api/v1/models`
+   and choose the model with process ID `orderApproval`.
+3. Start the displayed model version with
+   `POST /api/v1/models/{modelId}/instances`. Send `versionId` and
+   `data: { "amount": "125.50" }`.
+4. As `reviewer` with password `reviewer`, open the review task in
+   `GET /api/v1/worklist` and claim it. Save the task ID and current attempt ID
+   from its detail. You can stop and restart the server at this point, sign
+   in again, and continue using the same attempt.
+5. Complete the review with the current attempt ID and
+   `result: { "approved": false }`. The requester now sees the revision task.
+   Complete it with a revised `amount` (a decimal string) and
+   `withdraw: false` to return it for review, or `withdraw: true` to finish
+   the order as withdrawn. The requester can inspect the outcome at
+   `GET /api/v1/instances/{instanceId}` and view the task's history.
+
+The parallel review handler returns `eligible: true` for amounts greater
+than zero and at most 10,000. Document review takes an empty result object.
+Use `GETRIEBE_EXAMPLES=false` to skip demo model provisioning on a new
+installation, or `GETRIEBE_DEMO=false` for a separate installation with
+operator-provided initial credentials. The programmatic server factory
+enables model provisioning explicitly through `createServer({ examples: true })`.

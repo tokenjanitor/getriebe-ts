@@ -66,6 +66,7 @@ async function main(): Promise<void> {
   const app = await createServer({
     storage: parseStorage(),
     bootstrap,
+    examples: parseBool("GETRIEBE_EXAMPLES", demo),
     secureCookies,
   });
   try {

@@ -17,6 +17,7 @@ import {
   hasInitialized,
   StartupConfigurationError,
 } from "./auth/bootstrap.ts";
+import { bootstrapDemoModels, demoServiceHandlers } from "./demo.ts";
 import { registerAdminRoutes } from "./http/admin.ts";
 import {
   registerAuthRoutes,
@@ -55,6 +56,7 @@ export interface ServerServices {
 
 export interface ServerOptions {
   readonly storage?: StorageOptions;
+  readonly examples?: boolean;
   readonly persistence?: Persistence;
   readonly bootstrap?: BootstrapOptions;
   readonly secureCookies?: boolean;
@@ -102,6 +104,9 @@ export async function createServer(
     );
   }
 
+  if (options.examples === true && options.bootstrap?.demo === false) {
+    throw new StartupConfigurationError("Demo models require demo mode");
+  }
   const secureCookies = options.secureCookies ?? false;
   const app = fastify({
     trustProxy: secureCookies ? "loopback" : false,
@@ -117,6 +122,11 @@ export async function createServer(
   const persistence =
     options.persistence ?? (await openStorage(options.storage));
   const handlers = new Map(options.serviceHandlers);
+  if (options.examples === true) {
+    for (const [name, handler] of demoServiceHandlers) {
+      if (!handlers.has(name)) handlers.set(name, handler);
+    }
+  }
   const runner = new ServiceRunner({
     persistence,
     handlers,
@@ -166,6 +176,8 @@ export async function createServer(
           : new Set([...instanceVersions, ...additionalVersions]);
       },
     });
+    if (options.examples === true)
+      await bootstrapDemoModels(persistence, modelRegistry);
     await app.register(async (scope) =>
       registerModelRoutes(scope, persistence, modelRegistry),
     );

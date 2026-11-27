@@ -2,11 +2,26 @@
 
 Getriebe is an experimental study of workflow execution and formal verification.
 Its TypeScript workspace keeps standalone libraries in `packages/` and
-applications in `apps/`. The Petri net library and server have separate ESM
-entry points. In this first workspace revision those entry points establish the
-build and package layout.
+applications in `apps/`. The libraries cover Petri net firing, workflow execution,
+process data, expressions, resources, persistence, and BPMN model checks.
+The server composes them behind an HTTP API.
 
 APIs and persisted formats may change as the study progresses.
+
+## Try the local server
+
+Use Node.js 26.13.1 and pnpm 12.23.0. From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node apps/server/dist/cli.js
+```
+
+The demo starts on `http://127.0.0.1:3000` with SQLite, an administrator,
+two sample users, and two deployed BPMN models. See the
+[server guide](apps/server/README.md#demo-models) for capabilities, credentials,
+and the order approval walkthrough. Only use the sample credentials locally.
 
 ## Develop locally
 
