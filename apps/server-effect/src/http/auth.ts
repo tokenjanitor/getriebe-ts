@@ -1,88 +1,60 @@
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
-import { Schema } from "effect";
-import {
-  type Account,
-  findAccountByUsername,
-  getActiveAccount,
-  profileOf,
-  type SessionActor,
-} from "../auth/accounts.ts";
+import type { StorageTransaction } from "@getriebe/persistence";
+import { Effect, Schema } from "effect";
+import { profileOf } from "../auth/accounts.ts";
 import { maxPasswordLength, maxUsernameLength } from "../auth/bootstrap.ts";
-import { verifyPassword } from "../auth/password.ts";
+import {
+  type LoginCredentials,
+  type LoginIdentityProvider,
+  makeLogin,
+  resolveActor,
+} from "../auth/identity.ts";
+import type { TransactionService } from "../persistence/transactions.ts";
 import { sessionDurationMs } from "./browser-session.ts";
-import { HttpProblem, unauthorized } from "./problems.ts";
+import {
+  HttpProblem,
+  httpFailure,
+  toProblem,
+  unauthorized,
+} from "./problems.ts";
 import type { RequestContext, Routes } from "./transport.ts";
 
-export interface LoginCredentials {
-  username: string;
-  password: string;
-}
+export type { LoginCredentials, LoginIdentityProvider };
 
-/** Resolve credentials to an existing account and its session version at authentication time. */
-export type LoginIdentityProvider = (
-  credentials: LoginCredentials,
-) => Promise<Omit<SessionActor, "expiresAt"> | undefined>;
-
-function localPasswordProvider(
-  persistence: Persistence,
-): LoginIdentityProvider {
-  return async ({ username, password }) => {
-    const account = await persistence.transaction((tx) =>
-      findAccountByUsername(tx, username),
-    );
-    const valid = await verifyPassword(password, account?.passwordHash);
-    if (!valid || account === undefined || !account.active) return undefined;
-    return { userId: account.id, sessionVersion: account.sessionVersion };
-  };
-}
-
-export async function requireActor(
+export function requireActorEffect(
   tx: StorageTransaction,
   request: RequestContext,
-): Promise<Account> {
-  const actor = currentSession(request);
-  if (actor === undefined) {
-    throw unauthorized();
-  }
-  const account = await getActiveAccount(tx, actor);
-  if (account === undefined) {
-    throw unauthorized();
-  }
-  return account;
-}
-
-export function currentSession(
-  request: RequestContext,
-): SessionActor | undefined {
-  const actor = request.session.actor;
-  return actor !== undefined && actor.expiresAt > Date.now()
-    ? actor
-    : undefined;
+) {
+  return Effect.suspend(() => resolveActor(tx, request.session.actor)).pipe(
+    Effect.mapError((error) =>
+      error._tag === "SessionNotAuthenticated" ? unauthorized() : error,
+    ),
+  );
 }
 
 export function registerAuthRoutes(
   app: Routes,
-  persistence: Persistence,
-  authenticate: LoginIdentityProvider = localPasswordProvider(persistence),
+  transactions: TransactionService,
+  authenticate?: LoginIdentityProvider,
 ): void {
+  const login = makeLogin(transactions, sessionDurationMs, authenticate);
   app.post<{ Body: LoginCredentials }>(
     "/api/v1/login",
     {
       bodyLimit: 8192,
       requestsPerMinute: 20,
-      async preValidation(request) {
-        if (
-          request.headers["content-type"]
-            ?.split(";")[0]
-            ?.trim()
-            .toLowerCase() !== "application/json"
-        ) {
-          throw new HttpProblem(
-            415,
-            "unsupported-media-type",
-            "Login requires a JSON request",
-          );
-        }
+      preValidation(request) {
+        return request.headers["content-type"]
+          ?.split(";")[0]
+          ?.trim()
+          .toLowerCase() === "application/json"
+          ? Effect.void
+          : Effect.fail(
+              new HttpProblem(
+                415,
+                "unsupported-media-type",
+                "Login requires a JSON request",
+              ),
+            );
       },
       schema: Schema.Struct({
         username: Schema.String.check(
@@ -95,49 +67,52 @@ export function registerAuthRoutes(
         ),
       }),
     },
-    async (request, reply) => {
-      const identity = await authenticate(request.body);
-      if (identity === undefined) {
-        throw new HttpProblem(
-          401,
-          "invalid-credentials",
-          "Invalid username or password",
-        );
-      }
-
-      const actor: SessionActor = {
-        userId: identity.userId,
-        sessionVersion: identity.sessionVersion,
-        expiresAt: Date.now() + sessionDurationMs,
-      };
-      const active = await persistence.transaction((tx) =>
-        getActiveAccount(tx, actor),
-      );
-      if (active === undefined) {
-        throw new HttpProblem(
-          401,
-          "invalid-credentials",
-          "Invalid username or password",
-        );
-      }
-
-      request.session.signIn(actor);
-      reply.header("Cache-Control", "no-store");
-      return profileOf(active);
-    },
+    (request, reply) =>
+      login(request.body).pipe(
+        Effect.mapError((error) => {
+          switch (error._tag) {
+            case "InvalidLogin":
+              return new HttpProblem(
+                401,
+                "invalid-credentials",
+                "Invalid username or password",
+              );
+            case "PasswordFailure":
+            case "IdentityProviderFailure":
+              return toProblem(error.cause);
+            default:
+              return httpFailure(error);
+          }
+        }),
+        Effect.map(({ actor, active }) => {
+          request.session.signIn(actor);
+          reply.header("Cache-Control", "no-store");
+          return profileOf(active);
+        }),
+      ),
   );
 
-  app.get("/api/v1/profile", async (request, reply) => {
-    const profile = await persistence.transaction(async (tx) =>
-      profileOf(await requireActor(tx, request)),
-    );
-    reply.header("Cache-Control", "no-store");
-    return profile;
-  });
+  app.get("/api/v1/profile", (request, reply) =>
+    transactions
+      .run((tx) => requireActorEffect(tx, request))
+      .pipe(
+        Effect.mapError(httpFailure),
+        Effect.map((account) => {
+          reply.header("Cache-Control", "no-store");
+          return profileOf(account);
+        }),
+      ),
+  );
 
-  app.post("/api/v1/logout", async (request, reply) => {
-    await persistence.transaction((tx) => requireActor(tx, request));
-    request.session.signOut();
-    void reply.code(204).header("Cache-Control", "no-store").send();
-  });
+  app.post("/api/v1/logout", (request, reply) =>
+    transactions
+      .run((tx) => requireActorEffect(tx, request))
+      .pipe(
+        Effect.mapError(httpFailure),
+        Effect.map(() => {
+          request.session.signOut();
+          return reply.code(204).header("Cache-Control", "no-store").send();
+        }),
+      ),
+  );
 }

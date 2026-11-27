@@ -12,7 +12,12 @@ import {
   cookieName,
   verifyBrowserWrite,
 } from "./browser-session.ts";
-import { HttpProblem, problemDetails, toProblem } from "./problems.ts";
+import {
+  HttpProblem,
+  httpEffect,
+  problemDetails,
+  toProblem,
+} from "./problems.ts";
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
@@ -82,19 +87,16 @@ export class Reply {
 type Handler<G extends Input> = (
   request: RequestContext<G>,
   reply: Reply,
-) => unknown | Promise<unknown>;
-
-type EffectHandler<G extends Input> = (
-  request: RequestContext<G>,
-  reply: Reply,
 ) => Effect.Effect<unknown, HttpProblem>;
 
 interface RouteOptions<G extends Input> {
   readonly bodyLimit?: number;
   readonly input?: "xml";
-  readonly schema?: Schema.ConstraintDecoder<unknown>;
+  readonly schema?: Schema.ConstraintDecoder<G["Body"]>;
   readonly requestsPerMinute?: number;
-  readonly preValidation?: (request: RequestContext<G>) => unknown;
+  readonly preValidation?: (
+    request: RequestContext<G>,
+  ) => Effect.Effect<void, HttpProblem>;
 }
 
 interface Register {
@@ -223,24 +225,18 @@ export class Routes {
   readonly #sessions: ReturnType<typeof browserSessions>;
   readonly #secure: boolean;
   readonly #wake: Effect.Effect<void>;
+  readonly #now: () => number;
   readonly get: Register = this.#register("GET");
   readonly post: Register = this.#register("POST");
   readonly patch: Register = this.#register("PATCH");
   readonly put: Register = this.#register("PUT");
   readonly delete: Register = this.#register("DELETE");
 
-  constructor(secure: boolean, wake: Effect.Effect<void>) {
+  constructor(secure: boolean, wake: Effect.Effect<void>, now: () => number) {
     this.#secure = secure;
-    this.#sessions = browserSessions(secure);
+    this.#sessions = browserSessions(secure, now);
     this.#wake = wake;
-  }
-
-  postEffect<G extends Input>(
-    path: HttpRouter.PathInput,
-    options: RouteOptions<G>,
-    handler: EffectHandler<G>,
-  ): void {
-    this.#add("POST", path, options, handler);
+    this.#now = now;
   }
 
   get layer() {
@@ -260,12 +256,7 @@ export class Routes {
           ? optionsOrHandler
           : explicitHandler;
       if (handler === undefined) throw new TypeError("Missing route handler");
-      this.#add(method, path, options, (request, reply) =>
-        Effect.tryPromise({
-          try: async () => handler(request, reply),
-          catch: toProblem,
-        }),
-      );
+      this.#add(method, path, options, handler);
     };
   }
 
@@ -273,7 +264,7 @@ export class Routes {
     method: Method,
     path: HttpRouter.PathInput,
     options: RouteOptions<G>,
-    handler: EffectHandler<G>,
+    handler: Handler<G>,
   ): void {
     const decode =
       options.schema &&
@@ -288,34 +279,30 @@ export class Routes {
         const params = yield* HttpRouter.params;
         const query = yield* HttpServerRequest.ParsedSearchParams;
         const session = this.#sessions.open(incoming.cookies[cookieName]);
-        yield* Effect.try({
-          try: () => {
-            verifyBrowserWrite(
-              incoming.method,
-              path === "/api/v1/login",
-              incoming.headers,
-              requestOrigin(incoming, this.#secure),
-              session,
-            );
-            if (quota !== undefined) {
-              const now = Date.now();
-              if (now >= windowEnd) {
-                counts.clear();
-                windowEnd = now + 60_000;
-              }
-              const ip =
-                Option.getOrUndefined(incoming.peerAddress) ?? "unknown";
-              const attempts = (counts.get(ip) ?? 0) + 1;
-              counts.set(ip, attempts);
-              if (attempts > quota)
-                throw new HttpProblem(
-                  429,
-                  "too-many-requests",
-                  "Too many requests",
-                );
+        yield* httpEffect(() => {
+          verifyBrowserWrite(
+            incoming.method,
+            path === "/api/v1/login",
+            incoming.headers,
+            requestOrigin(incoming, this.#secure),
+            session,
+          );
+          if (quota !== undefined) {
+            const now = this.#now();
+            if (now >= windowEnd) {
+              counts.clear();
+              windowEnd = now + 60_000;
             }
-          },
-          catch: toProblem,
+            const ip = Option.getOrUndefined(incoming.peerAddress) ?? "unknown";
+            const attempts = (counts.get(ip) ?? 0) + 1;
+            counts.set(ip, attempts);
+            if (attempts > quota)
+              throw new HttpProblem(
+                429,
+                "too-many-requests",
+                "Too many requests",
+              );
+          }
         });
         const raw = yield* readInput(
           incoming,
@@ -329,10 +316,8 @@ export class Routes {
           headers: incoming.headers,
           session,
         } as RequestContext<G>;
-        yield* Effect.tryPromise({
-          try: async () => options.preValidation?.(context),
-          catch: toProblem,
-        });
+        if (options.preValidation !== undefined)
+          yield* options.preValidation(context);
         const body =
           decode === undefined
             ? raw
@@ -345,10 +330,7 @@ export class Routes {
         return yield* Effect.uninterruptible(
           Effect.gen({ self: this }, function* () {
             const result = yield* handler(request, reply);
-            const response = yield* Effect.try({
-              try: () => reply.response(result, session.cookie),
-              catch: toProblem,
-            });
+            const response = reply.response(result, session.cookie);
             if (
               method === "POST" &&
               response.status >= 200 &&

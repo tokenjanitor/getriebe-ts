@@ -1,14 +1,13 @@
-import { mkdir } from "node:fs/promises";
 import { createServer as createNodeServer } from "node:http";
 import { dirname } from "node:path";
-import { NodeHttpServer } from "@effect/platform-node";
+import { NodeFileSystem, NodeHttpServer } from "@effect/platform-node";
 import {
   openPostgres,
   openSqlite,
   type Persistence,
   PersistenceError,
 } from "@getriebe/persistence";
-import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { Clock, Context, Effect, Exit, FileSystem, Layer, Scope } from "effect";
 import { HttpRouter, HttpServerError } from "effect/http";
 import {
   type BootstrapOptions,
@@ -31,10 +30,13 @@ import { registerServiceTaskRoutes } from "./http/service-tasks.ts";
 import { problemResponse, Routes } from "./http/transport.ts";
 import { registerWorklistRoutes } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
-import { makeTransactions, Transactions } from "./persistence/transactions.ts";
+import {
+  makeTransactions,
+  storageOperation,
+  Transactions,
+} from "./persistence/transactions.ts";
 import type { ServiceHandler } from "./services/handlers.ts";
-import { makeServiceRunner, type ServiceRunner } from "./services/runner.ts";
-import { canViewInstance, startTaskAttempt } from "./worklist/service.ts";
+import { makeServiceRunner } from "./services/runner.ts";
 
 export type StorageOptions =
   | { readonly kind: "sqlite"; readonly path?: string }
@@ -60,54 +62,77 @@ export interface Server {
 }
 
 const Storage = Context.Service<Persistence>("getriebe/server-effect/Storage");
-const Dispatch = Context.Service<ServiceRunner>(
-  "getriebe/server-effect/Dispatch",
-);
-
 export const defaultPostgresUrl =
   "postgresql://postgres:postgres@127.0.0.1:55432/getriebe_effect";
 
-async function openStorage(
+const openStorage = Effect.fn("Server.openStorage")(function* (
   options: StorageOptions | undefined,
-): Promise<Persistence> {
+) {
   if (options?.kind === "postgres") {
-    return openPostgres({
-      connectionString: options.connectionString ?? defaultPostgresUrl,
-    });
+    return yield* storageOperation(() =>
+      openPostgres({
+        connectionString: options.connectionString ?? defaultPostgresUrl,
+      }),
+    ).pipe(Effect.mapError(({ cause }) => cause));
   }
+
   const path = options?.path ?? "./.getriebe-effect/getriebe.sqlite";
   if (path !== ":memory:" && path !== "") {
-    try {
-      await mkdir(dirname(path), { recursive: true });
-    } catch (cause) {
-      throw new PersistenceError(
-        "unavailable",
-        "Could not create the SQLite data directory",
-        { cause },
+    const filesystem = yield* FileSystem.FileSystem;
+    yield* filesystem
+      .makeDirectory(dirname(path), { recursive: true })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new PersistenceError(
+              "unavailable",
+              "Could not create the SQLite data directory",
+              { cause },
+            ),
+        ),
       );
-    }
   }
-  return openSqlite({ path });
-}
+  return yield* storageOperation(() => openSqlite({ path })).pipe(
+    Effect.mapError(({ cause }) => cause),
+  );
+});
 
-export async function createServer(
+export const makeServer = Effect.fn("Server.make")(function* (
   options: ServerOptions = {},
-): Promise<Server> {
+) {
   if (options.persistence !== undefined && options.storage !== undefined) {
-    throw new StartupConfigurationError(
-      "Supply either a persistence instance or storage settings",
+    return yield* Effect.fail(
+      new StartupConfigurationError(
+        "Supply either a persistence instance or storage settings",
+      ),
     );
   }
   if (options.examples === true && options.bootstrap?.demo === false) {
-    throw new StartupConfigurationError("Demo models require demo mode");
+    return yield* Effect.fail(
+      new StartupConfigurationError("Demo models require demo mode"),
+    );
   }
 
-  const scope = Scope.makeUnsafe();
-  let closing: Promise<void> | undefined;
-  const close = () =>
-    (closing ??= Effect.runPromise(Scope.close(scope, Exit.void)));
-  const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
-    Effect.runPromise(Scope.provide(effect, scope));
+  const scope = yield* Effect.scope;
+  const clock = yield* Clock.Clock;
+  const provided = options.persistence;
+  const storage = Layer.effect(
+    Storage,
+    provided === undefined
+      ? Effect.acquireRelease(
+          openStorage(options.storage).pipe(
+            Effect.provide(NodeFileSystem.layer),
+          ),
+          (persistence) => Effect.promise(() => persistence.close()),
+        )
+      : Effect.succeed(provided),
+  );
+  const resources = Layer.effect(
+    Transactions,
+    Effect.map(Storage, makeTransactions),
+  ).pipe(Layer.provide(storage));
+  const services = yield* Layer.build(resources);
+  const transactions = Context.get(services, Transactions);
 
   const handlers = new Map(options.serviceHandlers);
   if (options.examples === true) {
@@ -115,136 +140,102 @@ export async function createServer(
       if (!handlers.has(name)) handlers.set(name, handler);
     }
   }
-  const storage = Layer.effect(
-    Storage,
-    Effect.acquireRelease(
-      Effect.tryPromise({
-        try: () =>
-          options.persistence === undefined
-            ? openStorage(options.storage)
-            : Promise.resolve(options.persistence),
-        catch: (cause) => cause,
-      }),
-      (persistence) =>
-        options.persistence === undefined
-          ? Effect.promise(() => persistence.close())
-          : Effect.void,
-    ).pipe(
-      Effect.tap((persistence) =>
-        Effect.tryPromise({
-          try: () => bootstrapAccounts(persistence, options.bootstrap ?? {}),
-          catch: (cause) => cause,
+
+  yield* bootstrapAccounts(transactions, options.bootstrap ?? {});
+  const runner = yield* makeServiceRunner({ transactions, handlers }).pipe(
+    Effect.mapError((error) => error.cause),
+  );
+  const app = new Routes(options.secureCookies ?? false, runner.wake, () =>
+    clock.currentTimeMillisUnsafe(),
+  );
+  app.get("/api/v1/session/csrf", { requestsPerMinute: 60 }, (request) =>
+    Effect.sync(() => ({ csrfToken: request.session.csrf() })),
+  );
+  registerAuthRoutes(app, transactions, options.loginIdentityProvider);
+  registerAdminRoutes(app, transactions);
+  registerAdminProblemRoutes(app, transactions);
+  const modelRegistry = configureModelRegistry(
+    { ...options.modelRegistry, serviceHandlerContracts: handlers },
+    authorizedProcessVersionIds,
+  );
+  if (options.examples === true)
+    yield* bootstrapDemoModels(transactions, modelRegistry).pipe(
+      Effect.provide(NodeFileSystem.layer),
+    );
+  registerModelRoutes(app, transactions, modelRegistry);
+  registerInstanceRoutes(app, transactions, modelRegistry);
+  registerServiceTaskRoutes(app, transactions);
+  registerWorklistRoutes(app, transactions);
+  const routes = Layer.merge(app.layer, healthRoutes(transactions)).pipe(
+    Layer.provide(NodeHttpServer.layerHttpServices),
+  );
+  let started = false;
+  const listen = Effect.fn("Server.listen")(function* (address: {
+    readonly host: string;
+    readonly port: number;
+  }) {
+    if (started || scope.state._tag === "Closed")
+      return yield* Effect.fail(
+        new StartupConfigurationError("Server already started or closed"),
+      );
+    started = true;
+    const handler = yield* HttpRouter.toHttpEffect(routes);
+    const server = yield* NodeHttpServer.make(
+      () => createNodeServer(),
+      address,
+    );
+    yield* server.serve(
+      handler.pipe(
+        Effect.catch((error) => {
+          if (
+            error instanceof HttpServerError.HttpServerError &&
+            error.reason instanceof HttpServerError.RouteNotFound
+          ) {
+            return Effect.succeed(
+              problemResponse(
+                new HttpProblem(404, "not-found", "Resource not found"),
+              ),
+            );
+          }
+          return Effect.succeed(problemResponse(toProblem(error)));
         }),
+      ),
+    );
+    yield* runner.wake;
+    if (server.address._tag === "UnixPathAddress")
+      return yield* Effect.fail(
+        new StartupConfigurationError("Expected a TCP listener"),
+      );
+    const host = address.host.includes(":")
+      ? `[${address.host}]`
+      : address.host;
+    return `http://${host}:${server.address.port}`;
+  });
+  return {
+    listen: (address: Parameters<typeof listen>[0]) =>
+      Scope.provide(listen(address), scope),
+  };
+});
+
+export async function createServer(
+  options: ServerOptions = {},
+): Promise<Server> {
+  const scope = Scope.makeUnsafe();
+  const app = await Effect.runPromise(
+    Scope.provide(makeServer(options), scope).pipe(
+      Effect.onExit((exit) =>
+        Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void,
       ),
     ),
   );
-  const transactions = Layer.effect(
-    Transactions,
-    Effect.map(Storage, makeTransactions),
-  );
-  const dispatch = Layer.effect(
-    Dispatch,
-    Effect.gen(function* () {
-      const persistence = yield* Storage;
-      return yield* makeServiceRunner({ persistence, handlers }).pipe(
-        Effect.mapError((error) => error.cause),
-      );
-    }),
-  );
-  const resources = Layer.merge(transactions, dispatch).pipe(
-    Layer.provideMerge(storage),
-  );
 
-  try {
-    const services = await run(Layer.buildWithScope(resources, scope));
-    const persistence = Context.get(services, Storage);
-    const runner = Context.get(services, Dispatch);
-    const app = new Routes(options.secureCookies ?? false, runner.wake);
-    app.get("/api/v1/session/csrf", { requestsPerMinute: 60 }, (request) => ({
-      csrfToken: request.session.csrf(),
-    }));
-    registerAuthRoutes(app, persistence, options.loginIdentityProvider);
-    registerAdminRoutes(app, persistence);
-    registerAdminProblemRoutes(app, persistence);
-    const modelRegistry = configureModelRegistry({
-      ...options.modelRegistry,
-      serviceHandlerContracts: handlers,
-      authorizedVersionIds: async (tx, actor) => {
-        const instanceVersions = await authorizedProcessVersionIds(tx, actor);
-        const additionalVersions =
-          await options.modelRegistry?.authorizedVersionIds?.(tx, actor);
-        return additionalVersions === undefined
-          ? instanceVersions
-          : new Set([...instanceVersions, ...additionalVersions]);
-      },
-    });
-    if (options.examples === true)
-      await bootstrapDemoModels(persistence, modelRegistry);
-    registerModelRoutes(app, persistence, modelRegistry);
-    registerInstanceRoutes(app, persistence, modelRegistry);
-    registerServiceTaskRoutes(app, persistence);
-    registerWorklistRoutes(
-      app,
-      persistence,
-      {
-        canViewInstance,
-        startAttempt: startTaskAttempt,
-      },
-      Context.get(services, Transactions),
-    );
-    const routes = Layer.merge(app.layer, healthRoutes(persistence)).pipe(
-      Layer.provide(NodeHttpServer.layerHttpServices),
-    );
-    let started = false;
-    return {
-      close,
-      async listen(address) {
-        if (started || closing !== undefined) {
-          throw new StartupConfigurationError(
-            "Server already started or closed",
-          );
-        }
-        started = true;
-        return run(
-          Effect.gen(function* () {
-            const handler = yield* HttpRouter.toHttpEffect(routes);
-            const server = yield* NodeHttpServer.make(
-              () => createNodeServer(),
-              address,
-            );
-            yield* server.serve(
-              handler.pipe(
-                Effect.catch((error) => {
-                  if (
-                    error instanceof HttpServerError.HttpServerError &&
-                    error.reason instanceof HttpServerError.RouteNotFound
-                  ) {
-                    return Effect.succeed(
-                      problemResponse(
-                        new HttpProblem(404, "not-found", "Resource not found"),
-                      ),
-                    );
-                  }
-                  return Effect.succeed(problemResponse(toProblem(error)));
-                }),
-              ),
-            );
-            yield* runner.wake;
-            if (server.address._tag === "UnixPathAddress") {
-              return yield* Effect.fail(
-                new StartupConfigurationError("Expected a TCP listener"),
-              );
-            }
-            const host = address.host.includes(":")
-              ? `[${address.host}]`
-              : address.host;
-            return `http://${host}:${server.address.port}`;
-          }),
-        );
-      },
-    };
-  } catch (error) {
-    await close();
-    throw error;
-  }
+  let closing: Promise<void> | undefined;
+  return {
+    close: () => (closing ??= Effect.runPromise(Scope.close(scope, Exit.void))),
+    async listen(address) {
+      if (closing !== undefined)
+        throw new StartupConfigurationError("Server already started or closed");
+      return Effect.runPromise(app.listen(address));
+    },
+  };
 }

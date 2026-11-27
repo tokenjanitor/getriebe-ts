@@ -10,7 +10,7 @@ export type {
   ServerOptions,
   StorageOptions,
 } from "./server.ts";
-export { createServer } from "./server.ts";
+export { createServer, makeServer } from "./server.ts";
 export {
   defineEffectServiceHandler,
   defineServiceHandler,

@@ -1,126 +1,136 @@
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
+import type { StorageTransaction } from "@getriebe/persistence";
+import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
-import { canReadProcessInstance } from "../instances/access.ts";
-import { compileVersion } from "../instances/execution.ts";
-import { getProcessInstance } from "../instances/repository.ts";
-import { getModelVersion } from "../models/versions.ts";
+import type {
+  StorageFailure,
+  TransactionService,
+} from "../persistence/transactions.ts";
 import {
   serviceAttemptView,
   serviceExecutionView,
 } from "../services/presentation.ts";
+import { ServiceRetryRejected } from "../services/repository.ts";
 import {
-  getServiceExecution,
-  retryServiceTask,
-} from "../services/repository.ts";
-import { requireActor } from "./auth.ts";
-import { HttpProblem } from "./problems.ts";
-import type { Routes } from "./transport.ts";
+  readableExecution,
+  retryServiceExecution,
+  ServiceExecutionNotFound,
+  ServiceRetryForbidden,
+} from "../services/task-operations.ts";
+import { requireActorEffect } from "./auth.ts";
+import { HttpProblem, httpFailure } from "./problems.ts";
+import type { RequestContext, Routes } from "./transport.ts";
 
 interface ExecutionParams {
   readonly executionId: string;
 }
 
-async function readableExecution(
-  tx: StorageTransaction,
-  id: string,
-  actor: Account,
-) {
-  const execution = await getServiceExecution(tx, id);
-  const instance =
-    execution === undefined
-      ? undefined
-      : await getProcessInstance(tx, execution.instanceId);
-  if (
-    !execution ||
-    !instance ||
-    !(await canReadProcessInstance(tx, actor, instance))
-  )
-    throw new HttpProblem(
+type ServiceFailure =
+  | HttpProblem
+  | StorageFailure
+  | ServiceExecutionNotFound
+  | ServiceRetryForbidden
+  | ServiceRetryRejected;
+
+const retryRejectionTitles: Record<ServiceRetryRejected["reason"], string> = {
+  "attempt-already-running": "An attempt is already active",
+  "service-already-complete": "Service task has completed",
+  "service-not-active": "Service task is no longer active",
+  "service-awaiting-inputs": "Required service task inputs are not set",
+};
+
+function serviceProblem(error: ServiceFailure): HttpProblem {
+  if (error instanceof ServiceExecutionNotFound)
+    return new HttpProblem(
       404,
       "service-execution-not-found",
       "Service execution not found",
     );
-  return { execution, instance };
+  if (error instanceof ServiceRetryForbidden)
+    return new HttpProblem(
+      403,
+      "forbidden",
+      "Administrator permission required",
+    );
+  if (error instanceof ServiceRetryRejected)
+    return new HttpProblem(
+      409,
+      error.reason,
+      retryRejectionTitles[error.reason],
+    );
+  return httpFailure(error);
 }
 
 export function registerServiceTaskRoutes(
   app: Routes,
-  persistence: Persistence,
+  transactions: TransactionService,
 ): void {
+  const withActor = <A, E extends ServiceFailure>(
+    request: RequestContext,
+    run: (tx: StorageTransaction, actor: Account) => Effect.Effect<A, E>,
+  ) =>
+    transactions
+      .run((tx) =>
+        requireActorEffect(tx, request).pipe(
+          Effect.flatMap((actor) => run(tx, actor)),
+        ),
+      )
+      .pipe(Effect.mapError(serviceProblem));
+
   const path = "/api/v1/service-tasks/:executionId";
-  app.get<{ Params: ExecutionParams }>(path, (request, reply) => {
-    reply.header("Cache-Control", "no-store");
-    return persistence.transaction(async (tx) => {
-      const { execution } = await readableExecution(
-        tx,
-        request.params.executionId,
-        await requireActor(tx, request),
-      );
-      return serviceExecutionView(execution);
-    });
-  });
+  app.get<{ Params: ExecutionParams }>(path, (request, reply) =>
+    withActor(request, (tx, actor) =>
+      readableExecution(tx, request.params.executionId, actor).pipe(
+        Effect.map(({ execution }) => {
+          reply.header("Cache-Control", "no-store");
+          return serviceExecutionView(execution);
+        }),
+      ),
+    ),
+  );
 
   app.get<{ Params: ExecutionParams & { readonly attemptId: string } }>(
     `${path}/attempts/:attemptId`,
-    (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      return persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const { execution } = await readableExecution(
-          tx,
-          request.params.executionId,
-          actor,
-        );
-        const attempt = execution.attempts.find(
-          ({ id }) => id === request.params.attemptId,
-        );
-        if (!attempt)
-          throw new HttpProblem(
-            404,
-            "service-attempt-not-found",
-            "Service attempt not found",
+    (request, reply) =>
+      withActor(request, (tx, actor) =>
+        Effect.gen(function* () {
+          reply.header("Cache-Control", "no-store");
+          const { execution } = yield* readableExecution(
+            tx,
+            request.params.executionId,
+            actor,
           );
-        return serviceAttemptView(attempt, actor.permissions.includes("admin"));
-      });
-    },
+          const attempt = execution.attempts.find(
+            ({ id }) => id === request.params.attemptId,
+          );
+          if (!attempt)
+            return yield* Effect.fail(
+              new HttpProblem(
+                404,
+                "service-attempt-not-found",
+                "Service attempt not found",
+              ),
+            );
+          return serviceAttemptView(
+            attempt,
+            actor.permissions.includes("admin"),
+          );
+        }),
+      ),
   );
 
-  app.post<{ Params: ExecutionParams }>(
-    `${path}/attempts`,
-    async (request, reply) => {
+  app.post<{ Params: ExecutionParams }>(`${path}/attempts`, (request, reply) =>
+    Effect.gen(function* () {
       if (request.body !== undefined)
-        throw new HttpProblem(
-          400,
-          "unexpected-body",
-          "This operation takes no request body",
+        return yield* Effect.fail(
+          new HttpProblem(
+            400,
+            "unexpected-body",
+            "This operation takes no request body",
+          ),
         );
-      const attempt = await persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        if (!actor.permissions.includes("admin"))
-          throw new HttpProblem(
-            403,
-            "forbidden",
-            "Administrator permission required",
-          );
-        const { execution, instance } = await readableExecution(
-          tx,
-          request.params.executionId,
-          actor,
-        );
-        const version = await getModelVersion(tx, execution.versionId);
-        const workflow =
-          version && compileVersion(version).restore(instance.workflowSnapshot);
-        if (
-          workflow?.status !== "running" ||
-          !workflow.activities.some(({ id }) => id === execution.activityId)
-        )
-          throw new HttpProblem(
-            409,
-            "service-not-active",
-            "Service task is no longer active",
-          );
-        return retryServiceTask(tx, execution, actor, instance);
-      });
+      const attempt = yield* withActor(request, (tx, actor) =>
+        retryServiceExecution(tx, request.params.executionId, actor),
+      );
       return reply
         .code(201)
         .header("Cache-Control", "no-store")
@@ -134,6 +144,6 @@ export function registerServiceTaskRoutes(
           ].join("/"),
         )
         .send(serviceAttemptView(attempt));
-    },
+    }),
   );
 }

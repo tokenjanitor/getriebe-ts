@@ -1,6 +1,7 @@
 import type { StorageTransaction } from "@getriebe/persistence";
-import type { Person } from "@getriebe/resource";
+import { Effect } from "effect";
 import { getAccount } from "../auth/accounts.ts";
+import { storageOperation } from "../persistence/transactions.ts";
 import { actorSnapshot } from "./repository.ts";
 
 export class RecipientResolutionError extends Error {
@@ -14,18 +15,17 @@ export class RecipientResolutionError extends Error {
   }
 }
 
-export async function resolveRecipient(
-  tx: StorageTransaction,
-  value: unknown,
-  bpmnElementId?: string,
-): Promise<Person> {
-  if (
-    typeof value !== "string" ||
-    value.trim() === "" ||
-    value !== value.trim()
-  )
-    throw new RecipientResolutionError(bpmnElementId);
-  const account = await getAccount(tx, value);
-  if (account === undefined) throw new RecipientResolutionError(bpmnElementId);
-  return actorSnapshot(account);
-}
+export const resolveRecipient = Effect.fn("Worklist.resolveRecipient")(
+  function* (tx: StorageTransaction, value: unknown, bpmnElementId?: string) {
+    if (
+      typeof value !== "string" ||
+      value.trim() === "" ||
+      value !== value.trim()
+    )
+      return yield* Effect.fail(new RecipientResolutionError(bpmnElementId));
+    const account = yield* storageOperation(() => getAccount(tx, value));
+    if (account === undefined)
+      return yield* Effect.fail(new RecipientResolutionError(bpmnElementId));
+    return actorSnapshot(account);
+  },
+);

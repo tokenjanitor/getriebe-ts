@@ -1,46 +1,29 @@
-import { randomUUID } from "node:crypto";
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import type { Account } from "../auth/accounts.ts";
 import {
-  type Account,
-  deleteAccount,
-  findAccountByUsername,
-  getAccount,
-  listAccounts,
-  type Permission,
-  saveAccount,
-} from "../auth/accounts.ts";
+  type AdministrationRejected,
+  type CreateUser,
+  makeAdministration,
+  type UpdateUser,
+} from "../auth/administration.ts";
 import { maxPasswordLength, maxUsernameLength } from "../auth/bootstrap.ts";
-import { hashPassword, verifyPassword } from "../auth/password.ts";
-import { roleReferenced, userReferenced } from "../auth/references.ts";
-import {
-  deleteRole,
-  getRole,
-  listRoles,
-  type Role,
-  saveRole,
-} from "../auth/roles.ts";
-import { actorSnapshot, releaseClaims } from "../worklist/repository.ts";
-import { requireActor } from "./auth.ts";
+import type { SessionNotAuthenticated } from "../auth/identity.ts";
+import type { PasswordFailure } from "../auth/password.ts";
+import type { Role } from "../auth/roles.ts";
+import type {
+  StorageFailure,
+  TransactionService,
+} from "../persistence/transactions.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem, unauthorized } from "./problems.ts";
+import {
+  HttpProblem,
+  httpEffect,
+  httpFailure,
+  toProblem,
+  unauthorized,
+} from "./problems.ts";
 import type { RequestContext, Routes } from "./transport.ts";
 
-type WorkPermission = Exclude<Permission, "admin">;
-type CreateUser = {
-  username: string;
-  password: string;
-  displayName?: string;
-  roles?: string[];
-  administrator?: boolean;
-  permissions?: WorkPermission[];
-};
-type UpdateUser = {
-  displayName?: string;
-  active?: boolean;
-  administrator?: boolean;
-  permissions?: WorkPermission[];
-};
 type UserPath = { userId: string };
 type RolePath = { roleKey: string };
 
@@ -66,34 +49,58 @@ const userFields = {
   permissions: Schema.optionalKey(permissions),
 };
 
-async function requireAdmin(
-  tx: StorageTransaction,
-  request: RequestContext,
-): Promise<Account> {
-  const actor = await requireActor(tx, request);
-  if (!actor.permissions.includes("admin"))
-    throw new HttpProblem(
-      403,
-      "forbidden",
-      "Administrator permission required",
-    );
-  return actor;
-}
+const problems = {
+  "administrator-required": [
+    403,
+    "forbidden",
+    "Administrator permission required",
+  ],
+  "role-reader-required": [
+    403,
+    "forbidden",
+    "Administrator or modeling permission required",
+  ],
+  "user-not-found": [404, "user-not-found", "User not found"],
+  "role-not-found": [404, "role-not-found", "Role not found"],
+  "last-active-admin": [
+    409,
+    "last-active-admin",
+    "The last active administrator must be retained",
+  ],
+  "invalid-username": [400, "invalid-username", "Invalid username"],
+  "username-exists": [409, "username-exists", "Username is already in use"],
+  "user-in-use": [409, "user-in-use", "User is referenced by process history"],
+  "current-password-incorrect": [
+    403,
+    "invalid-credentials",
+    "Current password is incorrect",
+  ],
+  "role-exists": [409, "role-exists", "Role key is already in use"],
+  "role-in-use": [
+    409,
+    "role-in-use",
+    "Role is referenced by users, models or task history",
+  ],
+} satisfies Record<AdministrationRejected["reason"], [number, string, string]>;
 
-async function requireRoleReader(
-  tx: StorageTransaction,
-  request: RequestContext,
-): Promise<void> {
-  const actor = await requireActor(tx, request);
-  if (
-    !actor.permissions.includes("admin") &&
-    !actor.permissions.includes("model_manage")
-  ) {
-    throw new HttpProblem(
-      403,
-      "forbidden",
-      "Administrator or modeling permission required",
-    );
+function adminProblem(
+  error:
+    | AdministrationRejected
+    | SessionNotAuthenticated
+    | PasswordFailure
+    | StorageFailure,
+): HttpProblem {
+  switch (error._tag) {
+    case "AdministrationRejected": {
+      const [status, kind, title] = problems[error.reason];
+      return new HttpProblem(status, kind, title);
+    }
+    case "SessionNotAuthenticated":
+      return unauthorized();
+    case "PasswordFailure":
+      return toProblem(error.cause);
+    default:
+      return httpFailure(error);
   }
 }
 
@@ -110,87 +117,29 @@ function userView(account: Account) {
   };
 }
 
-function userMissing(): HttpProblem {
-  return new HttpProblem(404, "user-not-found", "User not found");
-}
-
-function roleMissing(): HttpProblem {
-  return new HttpProblem(404, "role-not-found", "Role not found");
-}
-
-async function requireUser(
-  tx: StorageTransaction,
-  id: string,
-): Promise<Account> {
-  const account = await getAccount(tx, id);
-  if (account === undefined) throw userMissing();
-  return account;
-}
-
-async function ensureRolesExist(
-  tx: StorageTransaction,
-  keys: readonly string[],
-): Promise<void> {
-  for (const role of keys) {
-    if ((await getRole(tx, role)) === undefined) throw roleMissing();
-  }
-}
-
-async function preserveAdministrator(
-  tx: StorageTransaction,
-  before: Account,
-  after?: Account,
-): Promise<void> {
-  if (
-    !before.active ||
-    !before.permissions.includes("admin") ||
-    (after?.active && after.permissions.includes("admin"))
-  )
-    return;
-  if (
-    !(await listAccounts(tx)).some(
-      (candidate) =>
-        candidate.id !== before.id &&
-        candidate.active &&
-        candidate.permissions.includes("admin"),
-    )
-  ) {
-    throw new HttpProblem(
-      409,
-      "last-active-admin",
-      "The last active administrator must be retained",
-    );
-  }
-}
-
-function userPermissions(
-  admin: boolean,
-  work: readonly WorkPermission[],
-): readonly Permission[] {
-  return admin ? ["admin", ...work] : [...work];
+function session(request: RequestContext) {
+  return Effect.sync(() => request.session.actor);
 }
 
 export function registerAdminRoutes(
   app: Routes,
-  persistence: Persistence,
+  transactions: TransactionService,
 ): void {
   const prefix = "/api/v1";
-  function asAdmin<T>(
-    request: RequestContext,
-    work: (tx: StorageTransaction, actor: Account) => Promise<T>,
-  ) {
-    return persistence.transaction(async (tx) =>
-      work(tx, await requireAdmin(tx, request)),
-    );
-  }
+  const admin = makeAdministration(transactions);
 
-  app.get<{ Querystring: PageQuery }>(`${prefix}/users`, async (request) =>
-    asAdmin(request, async (tx) =>
-      paginate(
-        "users",
-        (await listAccounts(tx)).map(userView),
-        ({ id }) => id,
-        request.query,
+  app.get<{ Querystring: PageQuery }>(`${prefix}/users`, (request) =>
+    admin.listUsers(session(request)).pipe(
+      Effect.mapError(adminProblem),
+      Effect.flatMap((accounts) =>
+        httpEffect(() =>
+          paginate(
+            "users",
+            accounts.map(userView),
+            ({ id }) => id,
+            request.query,
+          ),
+        ),
       ),
     ),
   );
@@ -208,50 +157,22 @@ export function registerAdminRoutes(
         roles: Schema.optionalKey(roles),
       }),
     },
-    async (request, reply) => {
-      const {
-        username,
-        password: secret,
-        displayName = username,
-        administrator = false,
-        roles: roleKeys = [],
-        permissions: work = [],
-      } = request.body;
-      await persistence.transaction((tx) => requireAdmin(tx, request));
-      if (username.trim() !== username || !username.trim())
-        throw new HttpProblem(400, "invalid-username", "Invalid username");
-      const passwordHash = await hashPassword(secret);
-      const account: Account = {
-        id: randomUUID(),
-        username,
-        displayName,
-        active: true,
-        roles: roleKeys,
-        permissions: userPermissions(administrator, work),
-        passwordHash,
-        sessionVersion: randomUUID(),
-      };
-      await asAdmin(request, async (tx) => {
-        if (await findAccountByUsername(tx, username))
-          throw new HttpProblem(
-            409,
-            "username-exists",
-            "Username is already in use",
-          );
-        await ensureRolesExist(tx, roleKeys);
-        await saveAccount(tx, account);
-      });
-      return reply
-        .code(201)
-        .header("Location", `${prefix}/users/${account.id}`)
-        .send(userView(account));
-    },
+    (request, reply) =>
+      admin.createUser(session(request), request.body).pipe(
+        Effect.mapError(adminProblem),
+        Effect.map((account) =>
+          reply
+            .code(201)
+            .header("Location", `${prefix}/users/${account.id}`)
+            .send(userView(account)),
+        ),
+      ),
   );
 
-  app.get<{ Params: UserPath }>(`${prefix}/users/:userId`, async (request) =>
-    asAdmin(request, async (tx) =>
-      userView(await requireUser(tx, request.params.userId)),
-    ),
+  app.get<{ Params: UserPath }>(`${prefix}/users/:userId`, (request) =>
+    admin
+      .getUser(session(request), request.params.userId)
+      .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
   );
 
   app.patch<{ Params: UserPath; Body: UpdateUser }>(
@@ -262,79 +183,32 @@ export function registerAdminRoutes(
         active: Schema.optionalKey(Schema.Boolean),
       }).check(Schema.isMinProperties(1)),
     },
-    async (request) =>
-      asAdmin(request, async (tx, actor) => {
-        const before = await requireUser(tx, request.params.userId);
-        const {
-          displayName = before.displayName,
-          active = before.active,
-          administrator = before.permissions.includes("admin"),
-          permissions: work = before.permissions.filter(
-            (permission) => permission !== "admin",
-          ),
-        } = request.body;
-        const changed: Account = {
-          ...before,
-          displayName,
-          active,
-          permissions: userPermissions(administrator, work),
-          sessionVersion:
-            !active && before.active ? randomUUID() : before.sessionVersion,
-        };
-        await preserveAdministrator(tx, before, changed);
-        if (before.active && !changed.active) {
-          await releaseClaims(
-            tx,
-            before.id,
-            actorSnapshot(actor),
-            "user_deactivated",
-          );
-        }
-        await saveAccount(tx, changed);
-        return userView(changed);
-      }),
+    (request) =>
+      admin
+        .updateUser(session(request), request.params.userId, request.body)
+        .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
   );
 
   app.delete<{ Params: UserPath }>(
     `${prefix}/users/:userId`,
-    async (request, reply) => {
-      await asAdmin(request, async (tx) => {
-        const before = await requireUser(tx, request.params.userId);
-        await preserveAdministrator(tx, before);
-        if (await userReferenced(tx, before.id))
-          throw new HttpProblem(
-            409,
-            "user-in-use",
-            "User is referenced by process history",
-          );
-        await deleteAccount(tx, before.id);
-      });
-      return reply.code(204).send();
-    },
+    (request, reply) =>
+      admin.deleteUser(session(request), request.params.userId).pipe(
+        Effect.mapError(adminProblem),
+        Effect.map(() => reply.code(204).send()),
+      ),
   );
 
-  app.put<{ Params: UserPath; Body: { roles: string[] } }>(
+  app.put<{ Params: UserPath; Body: { roles: readonly string[] } }>(
     `${prefix}/users/:userId/roles`,
     { schema: Schema.Struct({ roles }) },
-    async (request) =>
-      asAdmin(request, async (tx, actor) => {
-        const before = await requireUser(tx, request.params.userId);
-        await ensureRolesExist(tx, request.body.roles);
-        const changed = { ...before, roles: request.body.roles };
-        const revoked = new Set(
-          before.roles.filter((role) => !changed.roles.includes(role)),
-        );
-        if (revoked.size > 0)
-          await releaseClaims(
-            tx,
-            before.id,
-            actorSnapshot(actor),
-            "role_revoked",
-            revoked,
-          );
-        await saveAccount(tx, changed);
-        return userView(changed);
-      }),
+    (request) =>
+      admin
+        .replaceRoles(
+          session(request),
+          request.params.userId,
+          request.body.roles,
+        )
+        .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
   );
 
   app.post<{ Body: { currentPassword: string; newPassword: string } }>(
@@ -345,132 +219,82 @@ export function registerAdminRoutes(
         newPassword: password,
       }),
     },
-    async (request, reply) => {
-      const before = await persistence.transaction((tx) =>
-        requireActor(tx, request),
-      );
-      if (
-        !(await verifyPassword(
+    (request, reply) =>
+      admin
+        .changePassword(
+          session(request),
           request.body.currentPassword,
-          before.passwordHash,
-        ))
-      ) {
-        throw new HttpProblem(
-          403,
-          "invalid-credentials",
-          "Current password is incorrect",
-        );
-      }
-      const passwordHash = await hashPassword(request.body.newPassword);
-      await persistence.transaction(async (tx) => {
-        const current = await requireActor(tx, request);
-        if (current.passwordHash !== before.passwordHash) throw unauthorized();
-        await saveAccount(tx, {
-          ...current,
-          passwordHash,
-          sessionVersion: randomUUID(),
-        });
-      });
-      return reply.code(204).send();
-    },
+          request.body.newPassword,
+        )
+        .pipe(
+          Effect.mapError(adminProblem),
+          Effect.map(() => reply.code(204).send()),
+        ),
   );
 
   app.post<{ Params: UserPath; Body: { newPassword: string } }>(
     `${prefix}/users/:userId/password`,
     { schema: Schema.Struct({ newPassword: password }) },
-    async (request, reply) => {
-      await asAdmin(request, async (tx) =>
-        requireUser(tx, request.params.userId),
-      );
-      const passwordHash = await hashPassword(request.body.newPassword);
-      await asAdmin(request, async (tx) => {
-        const current = await requireUser(tx, request.params.userId);
-        await saveAccount(tx, {
-          ...current,
-          passwordHash,
-          sessionVersion: randomUUID(),
-        });
-      });
-      return reply.code(204).send();
-    },
+    (request, reply) =>
+      admin
+        .resetPassword(
+          session(request),
+          request.params.userId,
+          request.body.newPassword,
+        )
+        .pipe(
+          Effect.mapError(adminProblem),
+          Effect.map(() => reply.code(204).send()),
+        ),
   );
 
-  app.get<{ Querystring: PageQuery }>(`${prefix}/roles`, async (request) =>
-    persistence.transaction(async (tx) => {
-      await requireRoleReader(tx, request);
-      return paginate(
-        "roles",
-        await listRoles(tx),
-        (role) => role.key,
-        request.query,
-      );
-    }),
+  app.get<{ Querystring: PageQuery }>(`${prefix}/roles`, (request) =>
+    admin.listRoles(session(request)).pipe(
+      Effect.mapError(adminProblem),
+      Effect.flatMap((roles) =>
+        httpEffect(() =>
+          paginate("roles", roles, ({ key }) => key, request.query),
+        ),
+      ),
+    ),
   );
 
-  app.get<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, async (request) =>
-    persistence.transaction(async (tx) => {
-      await requireRoleReader(tx, request);
-      const role = await getRole(tx, request.params.roleKey);
-      if (role === undefined) throw roleMissing();
-      return role;
-    }),
+  app.get<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, (request) =>
+    admin
+      .getRole(session(request), request.params.roleKey)
+      .pipe(Effect.mapError(adminProblem)),
   );
 
   app.post<{ Body: Role }>(
     `${prefix}/roles`,
     { schema: Schema.Struct({ key, name }) },
-    async (request, reply) => {
-      const role = request.body;
-      await asAdmin(request, async (tx) => {
-        if (await getRole(tx, role.key))
-          throw new HttpProblem(
-            409,
-            "role-exists",
-            "Role key is already in use",
-          );
-        await saveRole(tx, role);
-      });
-      return reply
-        .code(201)
-        .header("Location", `${prefix}/roles/${role.key}`)
-        .send(role);
-    },
+    (request, reply) =>
+      admin.createRole(session(request), request.body).pipe(
+        Effect.mapError(adminProblem),
+        Effect.map((role) =>
+          reply
+            .code(201)
+            .header("Location", `${prefix}/roles/${role.key}`)
+            .send(role),
+        ),
+      ),
   );
 
   app.patch<{ Params: RolePath; Body: { name: string } }>(
     `${prefix}/roles/:roleKey`,
     { schema: Schema.Struct({ name }) },
-    async (request) =>
-      asAdmin(request, async (tx) => {
-        const role = await getRole(tx, request.params.roleKey);
-        if (role === undefined) throw roleMissing();
-        const changed = { ...role, name: request.body.name };
-        await saveRole(tx, changed);
-        return changed;
-      }),
+    (request) =>
+      admin
+        .renameRole(session(request), request.params.roleKey, request.body.name)
+        .pipe(Effect.mapError(adminProblem)),
   );
 
   app.delete<{ Params: RolePath }>(
     `${prefix}/roles/:roleKey`,
-    async (request, reply) => {
-      await asAdmin(request, async (tx) => {
-        const role = await getRole(tx, request.params.roleKey);
-        if (role === undefined) throw roleMissing();
-        if (
-          (await roleReferenced(tx, role.key)) ||
-          (await listAccounts(tx)).some((account) =>
-            account.roles.includes(role.key),
-          )
-        ) {
-          throw new HttpProblem(
-            409,
-            "role-in-use",
-            "Role is referenced by users, models or task history",
-          );
-        }
-        await deleteRole(tx, role.key);
-      });
-      return reply.code(204).send();
-    },
+    (request, reply) =>
+      admin.deleteRole(session(request), request.params.roleKey).pipe(
+        Effect.mapError(adminProblem),
+        Effect.map(() => reply.code(204).send()),
+      ),
   );
 }

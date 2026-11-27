@@ -1,8 +1,8 @@
 # Effect application design
 
-The task completion command and service dispatcher exercise Effect in two
-places where types and lifecycle change how Getriebe code is composed. The
-comparison keeps the same HTTP contract, state schema, and database adapters.
+The HTTP handlers, application commands and service dispatcher compose Effect
+programs. The comparison keeps the same HTTP contract, state schema, and
+database adapters.
 The APIs below were checked against the v4 reference and the installed 4.1.6
 source and declarations.
 
@@ -34,6 +34,28 @@ source and declarations.
   integration would need to establish commit-phase classification and the same
   behavior on both databases. The current adapters already distinguish a known
   abort from an unknown commit outcome.
+
+## HTTP and application operations
+
+Model preflight and deployment, model queries and lifecycle changes, instance
+start and access, worklist actions, account and role management, and service task
+queries and retry compose Effect handlers. The router accepts only Effect
+handlers. Expected storage and domain failures map to Problem Details at that
+edge. Existing repository operations are lifted individually before they are
+composed and continue to use the shared storage transaction.
+
+Authentication resolves a session to the current account where business
+authorization is required, inside the operation's transaction. Password
+hashing uses an Effect callback over Node's scrypt. Alternate Promise-based
+identity providers are adapted at the provider boundary. Session state is
+process local and transport timing reads the server's Effect clock.
+
+The CLI reads its environment with [Config](https://effect.website/docs/v4/api/effect/Config).
+The server uses [FileSystem](https://effect.website/docs/v4/api/effect/FileSystem)
+for the SQLite directory and demo model files. [NodeRuntime](https://effect.website/docs/v4/platform/runtime)
+owns the main fiber and interrupts it on a shutdown signal. Its scope releases
+the listener, then the worker and storage. The Promise-based `createServer`
+entry point remains available for embeddings and integrates at the same scope.
 
 ## Task completion
 
@@ -78,5 +100,5 @@ receives an `AbortSignal`. It stops underlying work only if the implementation
 cooperates. The worker discards late results regardless. A cancellation signal
 does not establish whether a remote operation took effect.
 
-The remaining application paths still use the existing Promise handlers. The
-pure engine and process-data modules remain usable without Effect.
+The shared record APIs still use Promises, and pure engine, BPMN and
+process-data functions remain framework independent.

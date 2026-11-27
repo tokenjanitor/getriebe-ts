@@ -1,16 +1,9 @@
 import type { StorageTransaction } from "@getriebe/persistence";
 import { ValueError } from "@getriebe/process-values";
-import {
-  AssignmentError,
-  assertCanAct,
-  seesWorkItem,
-} from "@getriebe/resource";
-import { Clock, Data, Effect, Schema } from "effect";
-import {
-  type Account,
-  getActiveAccount,
-  type SessionActor,
-} from "../auth/accounts.ts";
+import type { AssignmentError } from "@getriebe/resource";
+import { Data, Effect, Schema } from "effect";
+import type { Account, SessionActor } from "../auth/accounts.ts";
+import { resolveActor } from "../auth/identity.ts";
 import {
   clearAssignmentIssue,
   recordAssignmentIssue,
@@ -20,33 +13,22 @@ import { compileVersion, driveInstance } from "../instances/execution.ts";
 import { saveProcessInstance } from "../instances/repository.ts";
 import { storageOperation, Transactions } from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "./recipient.ts";
+import { actorSnapshot, recordEvent, type UserTask } from "./repository.ts";
 import {
-  actorSnapshot,
-  getTask,
-  recordEvent,
-  taskActor,
-  type UserTask,
-} from "./repository.ts";
-import { canViewInstance, executionContext } from "./service.ts";
+  AttemptNotCurrent,
+  assertAssignment,
+  executionContext,
+  visibleTask,
+} from "./service.ts";
 
 export const TaskCompletionBody = Schema.Struct({
   attemptId: Schema.String.check(Schema.isMinLength(1)),
   result: Schema.Record(Schema.String, Schema.Unknown),
 });
 
-export class AuthenticationRequired extends Data.TaggedError(
-  "AuthenticationRequired",
-) {}
-
-export class TaskNotFound extends Data.TaggedError("TaskNotFound") {}
-
 export class CompletionNotAllowed extends Data.TaggedError(
   "CompletionNotAllowed",
 )<{ readonly reason: AssignmentError }> {}
-
-export class AttemptNotCurrent extends Data.TaggedError("AttemptNotCurrent")<{
-  readonly reason: "missing" | "superseded";
-}> {}
 
 export class InvalidTaskResult extends Data.TaggedError("InvalidTaskResult") {}
 
@@ -70,32 +52,11 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     session: SessionActor | undefined,
     request: typeof TaskCompletionBody.Type,
   ) {
-    const now = yield* Clock.currentTimeMillis;
-    if (session === undefined || session.expiresAt <= now)
-      return yield* new AuthenticationRequired();
-    const actor = yield* storageOperation(() => getActiveAccount(tx, session));
-    if (actor === undefined) return yield* new AuthenticationRequired();
-
-    const task = yield* storageOperation(() => getTask(tx, taskId));
-    const assignee = taskActor(actor);
-    if (
-      task === undefined ||
-      (!seesWorkItem(task, assignee) &&
-        !(yield* storageOperation(() =>
-          canViewInstance(tx, task.instanceId, actor),
-        )))
-    )
-      return yield* new TaskNotFound();
-
-    yield* Effect.try({
-      try: () => assertCanAct(task, assignee, "complete"),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.catch((cause) =>
-        cause instanceof AssignmentError
-          ? Effect.fail(new CompletionNotAllowed({ reason: cause }))
-          : Effect.die(cause),
-      ),
+    const actor = yield* resolveActor(tx, session);
+    const task = yield* visibleTask(tx, taskId, actor);
+    yield* Effect.mapError(
+      assertAssignment(task, actor, "complete"),
+      (reason) => new CompletionNotAllowed({ reason }),
     );
 
     const attempt = task.attempts.find(({ state }) => state === "current");
@@ -104,9 +65,7 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     if (attempt.id !== request.attemptId)
       return yield* new AttemptNotCurrent({ reason: "superseded" });
 
-    const { instance, version } = yield* storageOperation(() =>
-      executionContext(tx, task),
-    );
+    const { instance, version } = yield* executionContext(tx, task);
     if (task.conflictedAttemptId === attempt.id)
       return { status: "data-conflict" } satisfies Completion;
     if (
@@ -145,18 +104,13 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       return yield* new CompletionRejected();
 
     const changed = applyResult(instance, task.outputs, result);
-    const progressed = yield* storageOperation(
-      () =>
-        driveInstance(
-          tx,
-          {
-            ...changed,
-            workflowSnapshot: completed.instance.snapshot(),
-          },
-          version,
-        ),
-      (cause) =>
-        cause instanceof RecipientResolutionError ? cause : undefined,
+    const progressed = yield* driveInstance(
+      tx,
+      {
+        ...changed,
+        workflowSnapshot: completed.instance.snapshot(),
+      },
+      version,
     ).pipe(
       Effect.catchIf(
         (error) => error instanceof RecipientResolutionError,

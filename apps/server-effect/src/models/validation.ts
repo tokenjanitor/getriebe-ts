@@ -12,7 +12,9 @@ import {
   deploymentDecision,
 } from "@getriebe/model-check";
 import type { StorageTransaction } from "@getriebe/persistence";
+import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
+import { storageOperation } from "../persistence/transactions.ts";
 import { matchesPorts, type ServiceContract } from "../services/handlers.ts";
 
 type Diagnostic = {
@@ -103,14 +105,11 @@ export function inspectModel(
   };
 }
 
-export async function bindModelRoles(
+export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
   tx: StorageTransaction,
   inspection: Extract<ModelInspection, { status: "imported" }>,
   handlers: ReadonlyMap<string, ServiceContract>,
-): Promise<{
-  readonly validation: ModelValidationReport;
-  readonly roleBindings: readonly ModelRoleBinding[];
-}> {
+) {
   const diagnostics = [...inspection.report.diagnostics];
   const resolved = new Map<string, ModelRoleBinding>();
   for (const node of inspection.model.nodes) {
@@ -119,7 +118,8 @@ export async function bindModelRoles(
       node.resourceId !== undefined &&
       !resolved.has(node.resourceId)
     ) {
-      const role = await getRole(tx, node.resourceId);
+      const resourceId = node.resourceId;
+      const role = yield* storageOperation(() => getRole(tx, resourceId));
       if (role === undefined) {
         diagnostics.push({
           severity: "error",
@@ -167,4 +167,4 @@ export async function bindModelRoles(
     },
     roleBindings: [...resolved.values()],
   };
-}
+});

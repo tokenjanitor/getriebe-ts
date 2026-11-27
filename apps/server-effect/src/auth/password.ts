@@ -1,4 +1,5 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { Data, Effect } from "effect";
 
 const saltLength = 16;
 const keyLength = 32;
@@ -7,32 +8,38 @@ const algorithm = "scrypt-v1";
 const dummySalt = randomBytes(saltLength);
 const dummyKey = randomBytes(keyLength);
 
-function derive(password: string, salt: Buffer): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
+export class PasswordFailure extends Data.TaggedError("PasswordFailure")<{
+  readonly cause: Error;
+}> {}
+
+function derive(password: string, salt: Buffer) {
+  return Effect.callback<Buffer, PasswordFailure>((resume) => {
     scrypt(password, salt, keyLength, parameters, (error, key) => {
-      if (error !== null) {
-        reject(error);
-      } else {
-        resolve(key);
-      }
+      resume(
+        error === null
+          ? Effect.succeed(key)
+          : Effect.fail(new PasswordFailure({ cause: error })),
+      );
     });
   });
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(saltLength);
-  const key = await derive(password, salt);
+export const hashPassword = Effect.fn("Auth.hashPassword")(function* (
+  password: string,
+) {
+  const salt = yield* Effect.sync(() => randomBytes(saltLength));
+  const key = yield* derive(password, salt);
   return [
     algorithm,
     salt.toString("base64url"),
     key.toString("base64url"),
   ].join("$");
-}
+});
 
-export async function verifyPassword(
+export const verifyPassword = Effect.fn("Auth.verifyPassword")(function* (
   password: string,
   hash: string | undefined,
-): Promise<boolean> {
+) {
   const [tag, saltText, keyText, ...tail] = hash?.split("$") ?? [];
   const salt = Buffer.from(saltText ?? "", "base64url");
   const key = Buffer.from(keyText ?? "", "base64url");
@@ -42,7 +49,7 @@ export async function verifyPassword(
     salt.length === saltLength &&
     key.length === keyLength;
 
-  const computed = await derive(password, valid ? salt : dummySalt);
+  const computed = yield* derive(password, valid ? salt : dummySalt);
   const matches = timingSafeEqual(computed, valid ? key : dummyKey);
   return valid && matches;
-}
+});

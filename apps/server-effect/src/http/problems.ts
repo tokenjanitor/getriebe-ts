@@ -1,4 +1,6 @@
 import { PersistenceError } from "@getriebe/persistence";
+import { Effect } from "effect";
+import type { StorageFailure } from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "../worklist/recipient.ts";
 
 export class HttpProblem extends Error {
@@ -58,4 +60,16 @@ export function toProblem(error: unknown): HttpProblem {
     }
   }
   return new HttpProblem(500, "internal-error", "Internal server error");
+}
+
+export function httpFailure(error: StorageFailure | HttpProblem): HttpProblem {
+  return error instanceof HttpProblem ? error : toProblem(error.cause);
+}
+
+export function httpEffect<A>(run: () => A): Effect.Effect<A, HttpProblem> {
+  return Effect.try({ try: run, catch: (cause) => cause }).pipe(
+    Effect.catch((cause) =>
+      cause instanceof HttpProblem ? Effect.fail(cause) : Effect.die(cause),
+    ),
+  );
 }

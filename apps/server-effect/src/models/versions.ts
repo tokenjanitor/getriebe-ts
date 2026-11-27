@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { BpmnCapability, BpmnModel } from "@getriebe/bpmn";
 import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import { Clock, Data, Effect } from "effect";
 import { retainRoleReference } from "../auth/references.ts";
-import { HttpProblem } from "../http/problems.ts";
+import { storageOperation } from "../persistence/transactions.ts";
 import type { ModelRoleBinding, ModelValidationReport } from "./validation.ts";
 
 interface BpmnIdentity {
@@ -187,55 +188,52 @@ export function newestStartableVersion(
   );
 }
 
-export function missingModel(): HttpProblem {
-  return new HttpProblem(404, "model-not-found", "Model not found");
-}
+export class ModelNotFound extends Data.TaggedError("ModelNotFound") {}
+export class ModelVersionNotFound extends Data.TaggedError(
+  "ModelVersionNotFound",
+) {}
+export class ModelVersionArchived extends Data.TaggedError(
+  "ModelVersionArchived",
+) {}
+export class ModelVersionNotStartable extends Data.TaggedError(
+  "ModelVersionNotStartable",
+) {}
+export class NoStartableVersion extends Data.TaggedError(
+  "NoStartableVersion",
+) {}
 
-export function missingVersion(): HttpProblem {
-  return new HttpProblem(
-    404,
-    "model-version-not-found",
-    "Model version not found",
-  );
-}
+export type ModelVersionFailure =
+  | ModelNotFound
+  | ModelVersionNotFound
+  | ModelVersionArchived
+  | ModelVersionNotStartable
+  | NoStartableVersion;
 
-export async function selectStartableVersion(
+export const selectStartableVersion = Effect.fn(
+  "Models.selectStartableVersion",
+)(function* (
   tx: StorageTransaction,
   modelId: string,
   requestedVersionId?: string,
   availableCapabilities?: ReadonlySet<BpmnCapability>,
-): Promise<StoredModelVersion> {
-  const model = await getModel(tx, modelId);
-  if (!model) throw missingModel();
+) {
+  const model = yield* storageOperation(() => getModel(tx, modelId));
+  if (!model) return yield* new ModelNotFound();
   if (requestedVersionId !== undefined) {
-    const version = await getModelVersion(tx, requestedVersionId);
-    if (version?.modelId !== model.id) throw missingVersion();
-    if (version.archived)
-      throw new HttpProblem(
-        409,
-        "model-version-archived",
-        "Model version is archived",
-      );
+    const version = yield* storageOperation(() =>
+      getModelVersion(tx, requestedVersionId),
+    );
+    if (version?.modelId !== model.id) return yield* new ModelVersionNotFound();
+    if (version.archived) return yield* new ModelVersionArchived();
     if (!hasVersionCapabilities(version, availableCapabilities))
-      throw new HttpProblem(
-        409,
-        "model-version-not-startable",
-        "Model version requires unavailable runtime capabilities",
-      );
+      return yield* new ModelVersionNotStartable();
     return version;
   }
-  const version = newestStartableVersion(
-    await listModelVersions(tx, model),
-    availableCapabilities,
-  );
-  if (!version)
-    throw new HttpProblem(
-      409,
-      "no-startable-version",
-      "Model has no startable version",
-    );
+  const versions = yield* storageOperation(() => listModelVersions(tx, model));
+  const version = newestStartableVersion(versions, availableCapabilities);
+  if (!version) return yield* new NoStartableVersion();
   return version;
-}
+});
 
 async function saveVersion(
   tx: StorageTransaction,
@@ -311,24 +309,28 @@ export async function listModelHistory(
   });
 }
 
-export async function recordDeployment(
+export const recordDeployment = Effect.fn("Models.recordDeployment")(function* (
   tx: StorageTransaction,
   definition: BpmnModel,
   validation: ModelValidationReport,
   roleBindings: readonly ModelRoleBinding[],
   actor?: ModelActor,
-): Promise<StoredModelVersion> {
+) {
   if (!validation.deployable)
     throw new TypeError("Cannot record a rejected model");
   const { targetNamespace, processId } = definition;
   const key = createHash("sha256")
     .update(JSON.stringify([targetNamespace, processId]))
     .digest("hex");
-  const indexed = await tx.get("model-identities", key);
+  const indexed = yield* storageOperation(() =>
+    tx.get("model-identities", key),
+  );
   if (indexed !== undefined && typeof indexed !== "string")
     throw new Error("Invalid model identity index");
   const current =
-    indexed === undefined ? undefined : await getModel(tx, indexed);
+    indexed === undefined
+      ? undefined
+      : yield* storageOperation(() => getModel(tx, indexed));
   if (
     indexed !== undefined &&
     (!current ||
@@ -345,52 +347,55 @@ export async function recordDeployment(
     modelId,
     deploymentId: randomUUID(),
     versionNumber,
-    deployedAt: new Date().toISOString(),
+    deployedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
     archived: false,
     definition,
     validation,
     roleBindings,
   };
-  await tx.put("models", modelId, {
-    targetNamespace,
-    processId,
-    versionIds: [...versionIds, version.id],
-  });
-  if (indexed === undefined) await tx.put("model-identities", key, modelId);
-  await saveVersion(tx, version);
-  await tx.put("deployment-versions", version.deploymentId, version.id);
+  yield* storageOperation(() =>
+    tx.put("models", modelId, {
+      targetNamespace,
+      processId,
+      versionIds: [...versionIds, version.id],
+    }),
+  );
+  if (indexed === undefined)
+    yield* storageOperation(() => tx.put("model-identities", key, modelId));
+  yield* storageOperation(() => saveVersion(tx, version));
+  yield* storageOperation(() =>
+    tx.put("deployment-versions", version.deploymentId, version.id),
+  );
   for (const { roleKey } of roleBindings)
-    await retainRoleReference(tx, roleKey);
-  await writeEvent(
-    tx,
-    modelId,
-    version.id,
-    "deployed",
-    version.deployedAt,
-    actor,
+    yield* storageOperation(() => retainRoleReference(tx, roleKey));
+  yield* storageOperation(() =>
+    writeEvent(tx, modelId, version.id, "deployed", version.deployedAt, actor),
   );
   return version;
-}
+});
 
-export async function setArchived(
+export const setArchived = Effect.fn("Models.setArchived")(function* (
   tx: StorageTransaction,
   id: string,
   archived: boolean,
   actor: ModelActor,
-): Promise<void> {
-  const version = await getModelVersion(tx, id);
-  if (!version) throw missingVersion();
+) {
+  const version = yield* storageOperation(() => getModelVersion(tx, id));
+  if (!version) return yield* new ModelVersionNotFound();
   if (version.archived === archived) return;
-  await saveVersion(tx, { ...version, archived });
-  await writeEvent(
-    tx,
-    version.modelId,
-    version.id,
-    archived ? "archived" : "reactivated",
-    new Date().toISOString(),
-    actor,
+  yield* storageOperation(() => saveVersion(tx, { ...version, archived }));
+  const at = new Date(yield* Clock.currentTimeMillis).toISOString();
+  yield* storageOperation(() =>
+    writeEvent(
+      tx,
+      version.modelId,
+      version.id,
+      archived ? "archived" : "reactivated",
+      at,
+      actor,
+    ),
   );
-}
+});
 
 export function startSchemaFor(version: StoredModelVersion) {
   const properties = Object.fromEntries(

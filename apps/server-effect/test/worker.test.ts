@@ -7,6 +7,7 @@ import { test } from "vitest";
 import {
   type HttpClient,
   json,
+  problem,
   signIn,
 } from "../../server-test/support/http-client.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
@@ -22,6 +23,10 @@ import {
 } from "../src/instances/execution.ts";
 import { saveProcessInstance } from "../src/instances/repository.ts";
 import { listModels, listModelVersions } from "../src/models/versions.ts";
+import {
+  makeTransactions,
+  storageOperation,
+} from "../src/persistence/transactions.ts";
 import {
   currentAttempt,
   listServiceExecutions,
@@ -108,13 +113,23 @@ durableStorageSuite("Effect scope and service dispatch", (storage) => {
       blocked.resolve();
       await app.close();
     });
-    const admin = await signIn(
-      await app.listen({ host: "127.0.0.1", port: 0 }),
-      "admin",
-    );
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    const admin = await signIn(origin, "admin");
+    const requester = await signIn(origin, "requester");
     const model = await parallelModelId(admin);
     const { id } = await start(admin, model, "40");
     const running = await state(admin, id, "running");
+    const runningAttempts = `/service-tasks/${running.id}/attempts`;
+    await problem(await requester("POST", runningAttempts), 403, "forbidden");
+    await problem(
+      await admin("POST", runningAttempts),
+      409,
+      "attempt-already-running",
+    );
+    assert.deepEqual(
+      (await state(admin, id, "running")).attempts,
+      running.attempts,
+    );
     const otherInterrupted: string[] = [];
     for (const amount of ["41", "42", "43"]) {
       const next = await start(admin, model, amount);
@@ -279,17 +294,29 @@ test("worker scope uses the Effect clock to bound external invocation grace", as
   const bootstrap = await createServer({ persistence, examples: true });
   await bootstrap.close();
 
-  await persistence.transaction(async (tx) => {
-    const admin = await findAccountByUsername(tx, "admin");
-    const model = (await listModels(tx)).find(
-      ({ bpmnIdentity }) => bpmnIdentity.processId === "parallelReview",
-    );
-    assert.ok(admin && model);
-    const [version] = await listModelVersions(tx, model);
-    assert.ok(version);
-    const instance = initializeInstance(version, admin.id, { amount: "40" });
-    await saveProcessInstance(tx, await driveInstance(tx, instance, version));
-  });
+  const transactions = makeTransactions(persistence);
+  await Effect.runPromise(
+    transactions.run((tx) =>
+      Effect.gen(function* () {
+        const admin = yield* storageOperation(() =>
+          findAccountByUsername(tx, "admin"),
+        );
+        const model = (yield* storageOperation(() => listModels(tx))).find(
+          ({ bpmnIdentity }) => bpmnIdentity.processId === "parallelReview",
+        );
+        assert.ok(admin && model);
+        const [version] = yield* storageOperation(() =>
+          listModelVersions(tx, model),
+        );
+        assert.ok(version);
+        const instance = initializeInstance(version, admin.id, {
+          amount: "40",
+        });
+        const progressed = yield* driveInstance(tx, instance, version);
+        yield* storageOperation(() => saveProcessInstance(tx, progressed));
+      }),
+    ),
+  );
 
   const startTime = 1_800_000_000_000;
   await Effect.runPromise(
@@ -312,7 +339,7 @@ test("worker scope uses the Effect clock to bound external invocation grace", as
       const workerScope = yield* Scope.fork(yield* Effect.scope, "sequential");
       const runner = yield* Scope.provide(
         makeServiceRunner({
-          persistence,
+          transactions,
           handlers: new Map([["check-amount", handler]]),
         }),
         workerScope,

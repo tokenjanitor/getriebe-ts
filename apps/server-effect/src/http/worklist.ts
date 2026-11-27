@@ -1,116 +1,92 @@
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
-import {
-  AssignmentError,
-  assertCanAct,
-  seesWorkItem,
-  type TaskAction,
-} from "@getriebe/resource";
-import { type Context, Effect } from "effect";
+import type { StorageTransaction } from "@getriebe/persistence";
+import { AssignmentError, seesWorkItem } from "@getriebe/resource";
+import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
-import { Transactions } from "../persistence/transactions.ts";
+import {
+  type StorageFailure,
+  storageOperation,
+  type TransactionService,
+  Transactions,
+} from "../persistence/transactions.ts";
 import { completeTask, TaskCompletionBody } from "../worklist/complete-task.ts";
 import {
   attemptView,
   taskDetail,
   taskSummary,
 } from "../worklist/presentation.ts";
+import { listTasks, taskActor, type UserTask } from "../worklist/repository.ts";
 import {
-  actorSnapshot,
-  getTask,
-  listTasks,
-  recordEvent,
-  type TaskAttempt,
-  taskActor,
-  type UserTask,
-} from "../worklist/repository.ts";
-import { requireActor } from "./auth.ts";
+  AttemptNotCurrent,
+  changeTaskAssignment,
+  startTaskAttempt,
+  TaskAttemptUnneeded,
+  TaskInputsMissing,
+  TaskNotFound,
+  visibleTask,
+} from "../worklist/service.ts";
+import { requireActorEffect } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import {
   HttpProblem,
+  httpEffect,
+  httpFailure,
   problemDetails,
-  toProblem,
   unauthorized,
 } from "./problems.ts";
-import type { Routes } from "./transport.ts";
+import type { RequestContext, Routes } from "./transport.ts";
 
 type TaskPath = { taskId: string };
 type WorklistQuery = PageQuery & { roleKey?: string; instanceId?: string };
 
-export interface WorklistServices {
-  canViewInstance(
-    tx: StorageTransaction,
-    instanceId: string,
-    actor: Account,
-  ): Promise<boolean>;
-  startAttempt(
-    tx: StorageTransaction,
-    task: UserTask,
-    actor: Account,
-  ): Promise<TaskAttempt>;
-}
+type WorklistFailure =
+  | HttpProblem
+  | StorageFailure
+  | TaskNotFound
+  | AssignmentError
+  | AttemptNotCurrent
+  | TaskAttemptUnneeded
+  | TaskInputsMissing;
 
-function notFound(): HttpProblem {
-  return new HttpProblem(404, "task-not-found", "Task not found");
-}
-
-export async function visibleTask(
-  tx: StorageTransaction,
-  taskId: string,
-  actor: Account,
-  canViewInstance: WorklistServices["canViewInstance"],
-) {
-  const task = await getTask(tx, taskId);
-  if (
-    task === undefined ||
-    !(
-      seesWorkItem(task, taskActor(actor)) ||
-      (await canViewInstance(tx, task.instanceId, actor))
-    )
-  ) {
-    throw notFound();
-  }
-  return task;
-}
-
-export function assertAssignment(
-  task: UserTask,
-  account: Account,
-  action: TaskAction,
-): void {
-  try {
-    assertCanAct(task, taskActor(account), action);
-  } catch (error) {
-    if (!(error instanceof AssignmentError)) throw error;
-    throw new HttpProblem(
+function worklistProblem(error: WorklistFailure): HttpProblem {
+  if (error instanceof TaskNotFound)
+    return new HttpProblem(404, "task-not-found", "Task not found");
+  if (error instanceof AssignmentError)
+    return new HttpProblem(
       error.code === "forbidden" ? 403 : 409,
       error.code,
       error.message,
     );
-  }
+  if (error instanceof AttemptNotCurrent)
+    return new HttpProblem(
+      409,
+      "task-attempt-not-current",
+      error.reason === "missing"
+        ? "No current attempt"
+        : "Attempt is no longer current",
+    );
+  if (error instanceof TaskAttemptUnneeded)
+    return new HttpProblem(
+      409,
+      "task-attempt-unneeded",
+      "The current attempt has no data conflict",
+    );
+  if (error instanceof TaskInputsMissing)
+    return new HttpProblem(
+      409,
+      "task-inputs-missing",
+      "Current task inputs cannot be read",
+    );
+  return httpFailure(error);
 }
 
 function completionProblem(
   error: Effect.Error<ReturnType<typeof completeTask>>,
-) {
+): HttpProblem {
   switch (error._tag) {
-    case "AuthenticationRequired":
+    case "SessionNotAuthenticated":
       return unauthorized();
-    case "TaskNotFound":
-      return notFound();
     case "CompletionNotAllowed":
-      return new HttpProblem(
-        error.reason.code === "forbidden" ? 403 : 409,
-        error.reason.code,
-        error.reason.message,
-      );
-    case "AttemptNotCurrent":
-      return new HttpProblem(
-        409,
-        "task-attempt-not-current",
-        error.reason === "missing"
-          ? "No current attempt"
-          : "Attempt is no longer current",
-      );
+      return worklistProblem(error.reason);
     case "InvalidTaskResult":
       return new HttpProblem(
         422,
@@ -123,133 +99,107 @@ function completionProblem(
         "task-completion-rejected",
         "Workflow did not accept the activity result",
       );
-    case "StorageConflict":
-    case "CommitUnknown":
-    case "StorageUnavailable":
-    case "StorageFault":
-      return toProblem(error.cause);
+    default:
+      return worklistProblem(error);
   }
 }
 
 export function registerWorklistRoutes(
   app: Routes,
-  persistence: Persistence,
-  services: WorklistServices,
-  transactions: Context.Service.Shape<typeof Transactions>,
+  transactions: TransactionService,
 ): void {
-  app.get<{ Querystring: WorklistQuery }>("/api/v1/worklist", async (request) =>
-    persistence.transaction(async (tx) => {
-      const actor = await requireActor(tx, request);
-      const { roleKey, instanceId } = request.query;
-      if (
-        (roleKey !== undefined && typeof roleKey !== "string") ||
-        (instanceId !== undefined && typeof instanceId !== "string")
-      ) {
-        throw new HttpProblem(400, "invalid-filter", "Invalid worklist filter");
-      }
-      const resourceActor = taskActor(actor);
-      const tasks = (await listTasks(tx)).filter(
-        (task) =>
-          seesWorkItem(task, resourceActor) &&
-          (roleKey === undefined || task.role?.key === roleKey) &&
-          (instanceId === undefined || task.instanceId === instanceId),
-      );
-      return paginate(
-        JSON.stringify(["worklist", roleKey, instanceId]),
-        tasks.map((task) => taskSummary(task, actor)),
-        ({ createdAt, id }) => `${createdAt}/${id}`,
-        request.query,
-      );
-    }),
+  const withActor = <A, E extends WorklistFailure>(
+    request: RequestContext,
+    run: (tx: StorageTransaction, actor: Account) => Effect.Effect<A, E>,
+  ) =>
+    transactions
+      .run((tx) =>
+        requireActorEffect(tx, request).pipe(
+          Effect.flatMap((actor) => run(tx, actor)),
+        ),
+      )
+      .pipe(Effect.mapError(worklistProblem));
+
+  const withTask = <P extends TaskPath, A, E extends WorklistFailure>(
+    request: RequestContext<{ Params: P }>,
+    run: (
+      tx: StorageTransaction,
+      task: UserTask,
+      actor: Account,
+    ) => Effect.Effect<A, E>,
+  ) =>
+    withActor(request, (tx, actor) =>
+      visibleTask(tx, request.params.taskId, actor).pipe(
+        Effect.flatMap((task) => run(tx, task, actor)),
+      ),
+    );
+
+  app.get<{ Querystring: WorklistQuery }>("/api/v1/worklist", (request) =>
+    withActor(request, (tx, actor) =>
+      Effect.gen(function* () {
+        const { roleKey, instanceId } = request.query;
+        if (
+          (roleKey !== undefined && typeof roleKey !== "string") ||
+          (instanceId !== undefined && typeof instanceId !== "string")
+        ) {
+          return yield* Effect.fail(
+            new HttpProblem(400, "invalid-filter", "Invalid worklist filter"),
+          );
+        }
+        const resourceActor = taskActor(actor);
+        const tasks = (yield* storageOperation(() => listTasks(tx))).filter(
+          (task) =>
+            seesWorkItem(task, resourceActor) &&
+            (roleKey === undefined || task.role?.key === roleKey) &&
+            (instanceId === undefined || task.instanceId === instanceId),
+        );
+        return yield* httpEffect(() =>
+          paginate(
+            JSON.stringify(["worklist", roleKey, instanceId]),
+            tasks.map((task) => taskSummary(task, actor)),
+            ({ createdAt, id }) => `${createdAt}/${id}`,
+            request.query,
+          ),
+        );
+      }),
+    ),
   );
 
-  app.get<{ Params: TaskPath }>("/api/v1/tasks/:taskId", async (request) =>
-    persistence.transaction(async (tx) => {
-      const actor = await requireActor(tx, request);
-      return taskDetail(
-        await visibleTask(
-          tx,
-          request.params.taskId,
-          actor,
-          services.canViewInstance,
-        ),
-        actor,
-      );
-    }),
+  app.get<{ Params: TaskPath }>("/api/v1/tasks/:taskId", (request) =>
+    withTask(request, (_tx, task, actor) =>
+      Effect.sync(() => taskDetail(task, actor)),
+    ),
   );
 
   app.get<{ Params: TaskPath; Querystring: PageQuery }>(
     "/api/v1/tasks/:taskId/history",
-    async (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      return persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const task = await visibleTask(
-          tx,
-          request.params.taskId,
-          actor,
-          services.canViewInstance,
-        );
-        return paginate(
-          `task-history:${task.id}`,
-          task.history,
-          ({ sequence }) => String(sequence).padStart(16, "0"),
-          request.query,
-        );
-      });
-    },
-  );
-
-  app.post<{ Params: TaskPath }>(
-    "/api/v1/tasks/:taskId/claim",
-    async (request) =>
-      persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const task = await visibleTask(
-          tx,
-          request.params.taskId,
-          actor,
-          services.canViewInstance,
-        );
-        assertAssignment(task, actor, "claim");
-        const assignee = actorSnapshot(actor);
-        return taskDetail(
-          await recordEvent(
-            tx,
-            { ...task, assignee },
-            { origin: "user", actor: assignee, event: "claimed" },
+    (request, reply) =>
+      withTask(request, (_tx, task) => {
+        reply.header("Cache-Control", "no-store");
+        return httpEffect(() =>
+          paginate(
+            `task-history:${task.id}`,
+            task.history,
+            ({ sequence }) => String(sequence).padStart(16, "0"),
+            request.query,
           ),
-          actor,
         );
       }),
   );
 
-  app.post<{ Params: TaskPath }>(
-    "/api/v1/tasks/:taskId/release",
-    async (request) =>
-      persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const task = await visibleTask(
-          tx,
-          request.params.taskId,
-          actor,
-          services.canViewInstance,
-        );
-        assertAssignment(task, actor, "release");
-        const { assignee: _old, ...released } = task;
-        return taskDetail(
-          await recordEvent(tx, released, {
-            origin: "user",
-            actor: actorSnapshot(actor),
-            event: "released",
-            reason: "manual",
-          }),
-          actor,
-        );
-      }),
-  );
+  for (const action of ["claim", "release"] as const) {
+    app.post<{ Params: TaskPath }>(
+      `/api/v1/tasks/:taskId/${action}`,
+      (request) =>
+        withTask(request, (tx, task, actor) =>
+          changeTaskAssignment(tx, task, actor, action).pipe(
+            Effect.map((updated) => taskDetail(updated, actor)),
+          ),
+        ),
+    );
+  }
 
-  app.postEffect<{ Params: TaskPath; Body: typeof TaskCompletionBody.Type }>(
+  app.post<{ Params: TaskPath; Body: typeof TaskCompletionBody.Type }>(
     "/api/v1/tasks/:taskId/complete",
     { schema: TaskCompletionBody },
     (request, reply) =>
@@ -294,47 +244,43 @@ export function registerWorklistRoutes(
 
   app.post<{ Params: TaskPath }>(
     "/api/v1/tasks/:taskId/attempts",
-    async (request, reply) => {
-      const { task, attempt } = await persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const task = await visibleTask(
-          tx,
-          request.params.taskId,
-          actor,
-          services.canViewInstance,
-        );
-        assertAssignment(task, actor, "complete");
-        return { task, attempt: await services.startAttempt(tx, task, actor) };
-      });
-      return reply
-        .code(201)
-        .header("Location", `/api/v1/tasks/${task.id}/attempts/${attempt.id}`)
-        .send(attemptView(task, attempt));
-    },
+    (request, reply) =>
+      withTask(request, (tx, task, actor) =>
+        startTaskAttempt(tx, task, actor).pipe(
+          Effect.map((attempt) => ({ task, attempt })),
+        ),
+      ).pipe(
+        Effect.map(({ task, attempt }) =>
+          reply
+            .code(201)
+            .header(
+              "Location",
+              `/api/v1/tasks/${task.id}/attempts/${attempt.id}`,
+            )
+            .send(attemptView(task, attempt)),
+        ),
+      ),
   );
+
   app.get<{ Params: TaskPath & { attemptId: string } }>(
     "/api/v1/tasks/:taskId/attempts/:attemptId",
-    async (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      return persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        const task = await visibleTask(
-          tx,
-          request.params.taskId,
-          actor,
-          services.canViewInstance,
-        );
-        const attempt = task.attempts.find(
-          ({ id }) => id === request.params.attemptId,
-        );
-        if (attempt === undefined)
-          throw new HttpProblem(
-            404,
-            "attempt-not-found",
-            "Task attempt not found",
+    (request, reply) =>
+      withTask(request, (_tx, task) =>
+        Effect.gen(function* () {
+          reply.header("Cache-Control", "no-store");
+          const attempt = task.attempts.find(
+            ({ id }) => id === request.params.attemptId,
           );
-        return attemptView(task, attempt);
-      });
-    },
+          if (attempt === undefined)
+            return yield* Effect.fail(
+              new HttpProblem(
+                404,
+                "attempt-not-found",
+                "Task attempt not found",
+              ),
+            );
+          return attemptView(task, attempt);
+        }),
+      ),
   );
 }

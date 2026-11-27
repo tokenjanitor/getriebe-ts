@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { BpmnDataInput, BpmnDataOutput, BpmnNode } from "@getriebe/bpmn";
 import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
 import type { WorkflowActivity } from "@getriebe/workflow";
+import { Clock, Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { retainUserReference } from "../auth/references.ts";
-import { HttpProblem } from "../http/problems.ts";
 import { captureDataVersion, frozenInputs } from "../instances/data.ts";
 import type { InstanceData, ProcessInstance } from "../instances/repository.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
+import { storageOperation } from "../persistence/transactions.ts";
 
 export type ServiceAttemptState =
   | "pending"
@@ -131,6 +132,7 @@ const retryCaution = {
 function prepareAttempt(
   execution: Pick<ServiceExecution, "id" | "versionId" | "inputs" | "outputs">,
   instance: ProcessInstance,
+  createdAt: string,
   actor?: Pick<Account, "id" | "displayName">,
 ): ServiceAttempt | undefined {
   const inputs = frozenInputs(instance.data, execution.inputs);
@@ -146,7 +148,7 @@ function prepareAttempt(
     versionId: execution.versionId,
     state: "pending",
     inputs,
-    createdAt: new Date().toISOString(),
+    createdAt,
     ...(capturedVersion === undefined ? {} : { capturedVersion }),
     ...(actor === undefined
       ? {}
@@ -155,14 +157,17 @@ function prepareAttempt(
   };
 }
 
-export async function openServiceTask(
+export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
   tx: StorageTransaction,
   process: ProcessInstance,
   version: StoredModelVersion,
   activity: WorkflowActivity,
-): Promise<void> {
+) {
   const key = [process.id, activity.id].join(":");
-  if ((await tx.get(activationIndex, key)) !== undefined) return;
+  if (
+    (yield* storageOperation(() => tx.get(activationIndex, key))) !== undefined
+  )
+    return;
   const node = version.definition.nodes.find(
     (candidate): candidate is Extract<BpmnNode, { kind: "serviceTask" }> =>
       candidate.id === activity.nodeId && candidate.kind === "serviceTask",
@@ -178,54 +183,62 @@ export async function openServiceTask(
     inputs: node.inputs,
     outputs: node.outputs,
   };
-  const attempt = prepareAttempt(spec, process);
+  const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+  const attempt = prepareAttempt(spec, process, createdAt);
   if (!attempt) throw new TypeError("Active service task lacks input values");
-  await tx.put(activationIndex, key, spec.id);
-  await saveServiceExecution(tx, { ...spec, attempts: [attempt] });
-}
+  yield* storageOperation(() => tx.put(activationIndex, key, spec.id));
+  yield* storageOperation(() =>
+    saveServiceExecution(tx, { ...spec, attempts: [attempt] }),
+  );
+});
 
-export async function retryServiceTask(
-  tx: StorageTransaction,
-  execution: ServiceExecution,
-  actor: Account,
-  instance: ProcessInstance,
-): Promise<ServiceAttempt> {
-  const latest = currentAttempt(execution);
-  if (latest.state === "running" || latest.state === "pending")
-    throw new HttpProblem(
-      409,
-      "attempt-already-running",
-      "An attempt is already active",
+export class ServiceRetryRejected extends Data.TaggedError(
+  "ServiceRetryRejected",
+)<{
+  readonly reason:
+    | "attempt-already-running"
+    | "service-already-complete"
+    | "service-not-active"
+    | "service-awaiting-inputs";
+}> {}
+
+export const retryServiceTask = Effect.fn("ServiceTask.retryAttempt")(
+  function* (
+    tx: StorageTransaction,
+    execution: ServiceExecution,
+    actor: Account,
+    instance: ProcessInstance,
+  ) {
+    const latest = currentAttempt(execution);
+    if (latest.state === "running" || latest.state === "pending")
+      return yield* new ServiceRetryRejected({
+        reason: "attempt-already-running",
+      });
+    if (latest.state === "completed")
+      return yield* new ServiceRetryRejected({
+        reason: "service-already-complete",
+      });
+    if (
+      instance.versionId !== execution.versionId ||
+      instance.status !== "active"
+    )
+      return yield* new ServiceRetryRejected({ reason: "service-not-active" });
+    const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+    const attempt = prepareAttempt(execution, instance, createdAt, actor);
+    if (!attempt)
+      return yield* new ServiceRetryRejected({
+        reason: "service-awaiting-inputs",
+      });
+    yield* storageOperation(() => retainUserReference(tx, actor.id));
+    yield* storageOperation(() =>
+      saveServiceExecution(tx, {
+        ...execution,
+        attempts: [...execution.attempts, attempt],
+      }),
     );
-  if (latest.state === "completed")
-    throw new HttpProblem(
-      409,
-      "service-already-complete",
-      "Service task has completed",
-    );
-  if (
-    instance.versionId !== execution.versionId ||
-    instance.status !== "active"
-  )
-    throw new HttpProblem(
-      409,
-      "service-not-active",
-      "Service task is no longer active",
-    );
-  const attempt = prepareAttempt(execution, instance, actor);
-  if (!attempt)
-    throw new HttpProblem(
-      409,
-      "service-awaiting-inputs",
-      "Required service task inputs are not set",
-    );
-  await retainUserReference(tx, actor.id);
-  await saveServiceExecution(tx, {
-    ...execution,
-    attempts: [...execution.attempts, attempt],
-  });
-  return attempt;
-}
+    return attempt;
+  },
+);
 
 export function ended(
   attempt: ServiceAttempt,

@@ -11,7 +11,7 @@ import {
   type WorkflowFailure,
   type WorkflowNode,
 } from "@getriebe/workflow";
-import { HttpProblem } from "../http/problems.ts";
+import { Clock, Data, Effect } from "effect";
 import type { StoredModelVersion } from "../models/versions.ts";
 import { openServiceTask } from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
@@ -42,16 +42,13 @@ export function compileVersion(version: StoredModelVersion): Workflow {
   });
 }
 
+export class InvalidStartData extends Data.TaggedError("InvalidStartData") {}
+
 function dataFor(version: StoredModelVersion, values: unknown): ProcessData {
   try {
     return decodeProcessData(version.definition.fields, values);
   } catch (error) {
-    if (error instanceof ValueError)
-      throw new HttpProblem(
-        422,
-        "invalid-data",
-        "Start data does not match the selected model version",
-      );
+    if (error instanceof ValueError) throw new InvalidStartData();
     throw error;
   }
 }
@@ -68,9 +65,9 @@ export function initializeInstance(
   version: StoredModelVersion,
   startedBy: string,
   startData: unknown,
+  createdAt = new Date().toISOString(),
 ): ProcessInstance {
   const data = canonicalData(dataFor(version, startData));
-  const createdAt = new Date().toISOString();
   return {
     id: randomUUID(),
     modelId: version.modelId,
@@ -86,9 +83,11 @@ export function initializeInstance(
   };
 }
 
-function executionIssue(failure: WorkflowFailure): InstanceIssue {
+function executionIssue(
+  failure: WorkflowFailure,
+  lastOccurredAt: string,
+): InstanceIssue {
   const type = `https://tokenjanitor.github.io/getriebe/problems/${failure.code}`;
-  const lastOccurredAt = new Date().toISOString();
   switch (failure.code) {
     case "deadlock":
       return { type, title: "Workflow is blocked", lastOccurredAt };
@@ -116,11 +115,11 @@ function executionIssue(failure: WorkflowFailure): InstanceIssue {
   }
 }
 
-export async function driveInstance(
+export const driveInstance = Effect.fn("Instances.drive")(function* (
   tx: StorageTransaction,
   record: ProcessInstance,
   version: StoredModelVersion,
-): Promise<ProcessInstance> {
+) {
   if (record.versionId !== version.id || record.modelId !== version.modelId) {
     throw new TypeError(
       "Stored process instance must use the model version that started it",
@@ -135,26 +134,33 @@ export async function driveInstance(
     if (next === instance) break;
     instance = next;
   }
-  const userTasks = new Map<string, () => Promise<void>>();
+  const userTasks = new Map<
+    string,
+    Effect.Success<ReturnType<typeof prepareUserTask>>
+  >();
   for (const activity of instance.activities) {
-    if (activity.kind === "userTask")
-      userTasks.set(
-        activity.id,
-        await prepareUserTask(tx, record, version, activity),
-      );
+    if (activity.kind === "userTask") {
+      const activate = yield* prepareUserTask(tx, record, version, activity);
+      userTasks.set(activity.id, activate);
+    }
   }
   for (const activity of instance.activities) {
-    if (activity.kind === "userTask") await userTasks.get(activity.id)?.();
-    else if (activity.kind === "serviceTask")
-      await openServiceTask(tx, record, version, activity);
+    if (activity.kind === "userTask") {
+      const activate = userTasks.get(activity.id);
+      if (activate !== undefined) yield* activate;
+    } else if (activity.kind === "serviceTask")
+      yield* openServiceTask(tx, record, version, activity);
   }
 
+  const updatedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
   return {
     ...record,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
     status: instance.status === "completed" ? "completed" : "active",
     workflowSnapshot: instance.snapshot(),
     issues:
-      instance.failure === undefined ? [] : [executionIssue(instance.failure)],
-  };
-}
+      instance.failure === undefined
+        ? []
+        : [executionIssue(instance.failure, updatedAt)],
+  } satisfies ProcessInstance;
+});

@@ -1,4 +1,3 @@
-import type { Persistence } from "@getriebe/persistence";
 import { Effect, Layer, Schema } from "effect";
 import {
   HttpApi,
@@ -8,6 +7,7 @@ import {
   HttpApiSchema,
 } from "effect/http-api";
 import { hasInitialized } from "../auth/bootstrap.ts";
+import type { TransactionService } from "../persistence/transactions.ts";
 
 const noStore = { "cache-control": Schema.Literal("no-store") };
 const ready = HttpApiSchema.WithHeaders(
@@ -30,13 +30,13 @@ const api = HttpApi.make("getriebe-health").add(
   ),
 );
 
-export function healthRoutes(persistence: Persistence) {
+export function healthRoutes(transactions: TransactionService) {
   const handlers = HttpApiBuilder.group(api, "health", (group) =>
     group.handle("ready", () =>
       Effect.gen(function* () {
-        const initialized = yield* Effect.tryPromise(() =>
-          persistence.transaction(hasInitialized),
-        ).pipe(Effect.orElseSucceed(() => false));
+        const initialized = yield* transactions
+          .run(hasInitialized)
+          .pipe(Effect.orElseSucceed(() => false));
         const headers = { "cache-control": "no-store" } as const;
         if (!initialized) {
           return yield* Effect.fail(

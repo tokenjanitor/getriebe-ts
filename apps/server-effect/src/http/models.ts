@@ -1,7 +1,8 @@
 import type { BpmnCapability } from "@getriebe/bpmn";
-import type { BehaviorLimits } from "@getriebe/model-check";
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
+import type { StorageTransaction } from "@getriebe/persistence";
+import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
+import type { ModelRegistryConfiguration } from "../models/registry.ts";
 import {
   bindModelRoles,
   inspectModel,
@@ -15,8 +16,9 @@ import {
   listModelHistory,
   listModels,
   listModelVersions,
-  missingModel,
-  missingVersion,
+  ModelNotFound,
+  type ModelVersionFailure,
+  ModelVersionNotFound,
   newestStartableVersion,
   recordDeployment,
   type StoredModel,
@@ -24,38 +26,27 @@ import {
   setArchived,
   startSchemaFor,
 } from "../models/versions.ts";
-import type { ServiceContract } from "../services/handlers.ts";
-import { requireActor } from "./auth.ts";
+import {
+  type StorageFailure,
+  storageOperation,
+  type TransactionService,
+} from "../persistence/transactions.ts";
+import { requireActorEffect } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem, problemDetails } from "./problems.ts";
+import {
+  HttpProblem,
+  httpEffect,
+  httpFailure,
+  problemDetails,
+} from "./problems.ts";
 import type { Reply, RequestContext, Routes } from "./transport.ts";
 
-export interface ModelRegistryOptions {
-  readonly availableCapabilities?: ReadonlySet<BpmnCapability>;
-  readonly serviceHandlerContracts?: ReadonlyMap<string, ServiceContract>;
-  readonly behaviorLimits?: Partial<BehaviorLimits>;
-  readonly authorizedVersionIds?: (
-    tx: StorageTransaction,
-    actor: Account,
-  ) => Promise<ReadonlySet<string>>;
-}
+export {
+  configureModelRegistry,
+  type ModelRegistryConfiguration,
+  type ModelRegistryOptions,
+} from "../models/registry.ts";
 
-export interface ModelRegistryConfiguration extends ModelRegistryOptions {
-  readonly availableCapabilities: ReadonlySet<BpmnCapability>;
-  readonly serviceHandlerContracts: ReadonlyMap<string, ServiceContract>;
-}
-
-const defaultCapabilities: readonly BpmnCapability[] = [
-  "sequence",
-  "xor",
-  "and",
-  "expressions",
-  "typed-data",
-  "user-task",
-  "personal-assignment",
-  "graph-loop",
-  "activity-loop",
-];
 const knownCapabilities: readonly BpmnCapability[] = [
   "sequence",
   "xor",
@@ -68,21 +59,6 @@ const knownCapabilities: readonly BpmnCapability[] = [
   "personal-assignment",
   "service-task",
 ];
-
-export function configureModelRegistry(
-  options: ModelRegistryOptions = {},
-): ModelRegistryConfiguration {
-  const availableCapabilities = new Set(
-    options.availableCapabilities ?? defaultCapabilities,
-  );
-  const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
-  if (serviceHandlerContracts.size === 0) {
-    availableCapabilities.delete("service-task");
-  } else if (options.availableCapabilities === undefined) {
-    availableCapabilities.add("service-task");
-  }
-  return { ...options, availableCapabilities, serviceHandlerContracts };
-}
 
 interface ModelParams {
   modelId: string;
@@ -104,18 +80,18 @@ function canReadRegistry(account: Account): boolean {
   );
 }
 
-function assertModelManager(account: Account): void {
-  if (!account.permissions.includes("model_manage"))
-    throw new HttpProblem(403, "forbidden", "Modeling permission required");
-}
-
-function assertRegistryReader(account: Account): void {
-  if (!canReadRegistry(account))
-    throw new HttpProblem(
-      403,
-      "forbidden",
-      "Modeling or administrator permission required",
-    );
+function requireRegistryReader(
+  account: Account,
+): Effect.Effect<void, HttpProblem> {
+  return canReadRegistry(account)
+    ? Effect.void
+    : Effect.fail(
+        new HttpProblem(
+          403,
+          "forbidden",
+          "Modeling or administrator permission required",
+        ),
+      );
 }
 
 function reportProblem(
@@ -184,63 +160,109 @@ function readXml(request: RequestContext<{ Body: string }>): string {
   return request.body;
 }
 
+type ModelRouteFailure = ModelVersionFailure | StorageFailure | HttpProblem;
+
+export function modelHttpFailure(error: ModelRouteFailure): HttpProblem {
+  if (error instanceof HttpProblem) return error;
+  switch (error._tag) {
+    case "ModelNotFound":
+      return new HttpProblem(404, "model-not-found", "Model not found");
+    case "ModelVersionNotFound":
+      return new HttpProblem(
+        404,
+        "model-version-not-found",
+        "Model version not found",
+      );
+    case "ModelVersionArchived":
+      return new HttpProblem(
+        409,
+        "model-version-archived",
+        "Model version is archived",
+      );
+    case "ModelVersionNotStartable":
+      return new HttpProblem(
+        409,
+        "model-version-not-startable",
+        "Model version requires unavailable runtime capabilities",
+      );
+    case "NoStartableVersion":
+      return new HttpProblem(
+        409,
+        "no-startable-version",
+        "Model has no startable version",
+      );
+    default:
+      return httpFailure(error);
+  }
+}
+
 export function registerModelRoutes(
   app: Routes,
-  persistence: Persistence,
+  transactions: TransactionService,
   modelRegistry: ModelRegistryConfiguration,
 ): void {
   const prefix = "/api/v1";
   const { availableCapabilities, serviceHandlerContracts, behaviorLimits } =
     modelRegistry;
-  function forActor<T>(
+
+  function forActor<T, E extends ModelRouteFailure>(
     request: RequestContext,
-    work: (tx: StorageTransaction, actor: Account) => T | Promise<T>,
-  ): Promise<T> {
-    return persistence.transaction(async (tx) =>
-      work(tx, await requireActor(tx, request)),
+    work: (tx: StorageTransaction, actor: Account) => Effect.Effect<T, E>,
+  ): Effect.Effect<T, HttpProblem> {
+    return transactions
+      .run((tx) =>
+        requireActorEffect(tx, request).pipe(
+          Effect.flatMap((actor) => work(tx, actor)),
+        ),
+      )
+      .pipe(Effect.mapError(modelHttpFailure));
+  }
+
+  function asModelManager<T, E extends ModelRouteFailure>(
+    request: RequestContext,
+    work: (tx: StorageTransaction, actor: Account) => Effect.Effect<T, E>,
+  ): Effect.Effect<T, HttpProblem> {
+    return forActor<T, E | HttpProblem>(request, (tx, actor) =>
+      actor.permissions.includes("model_manage")
+        ? work(tx, actor)
+        : Effect.fail(
+            new HttpProblem(403, "forbidden", "Modeling permission required"),
+          ),
     );
   }
 
-  function asModelManager<T>(
-    request: RequestContext,
-    work: (tx: StorageTransaction, actor: Account) => T | Promise<T>,
-  ): Promise<T> {
-    return forActor(request, (tx, actor) => {
-      assertModelManager(actor);
-      return work(tx, actor);
-    });
-  }
-
-  function withModelRead<T>(
+  function withModelRead<T, E extends ModelRouteFailure>(
     request: RequestContext,
     work: (
       tx: StorageTransaction,
       visible: (version: StoredModelVersion) => boolean,
-    ) => Promise<T>,
-  ): Promise<T> {
-    return forActor(request, async (tx, actor) => {
-      if (canReadRegistry(actor)) return work(tx, () => true);
-      const versions = await modelRegistry.authorizedVersionIds?.(tx, actor);
-      const canStart = actor.permissions.includes("process_start");
-      return work(
-        tx,
-        (version) =>
-          (versions?.has(version.id) ?? false) ||
-          (canStart &&
-            !version.archived &&
-            hasVersionCapabilities(version, availableCapabilities)),
-      );
-    });
+    ) => Effect.Effect<T, E>,
+  ): Effect.Effect<T, HttpProblem> {
+    return forActor(request, (tx, actor) =>
+      Effect.gen(function* () {
+        if (canReadRegistry(actor)) return yield* work(tx, () => true);
+        const versions = yield* modelRegistry.authorizedVersionIds(tx, actor);
+        const canStart = actor.permissions.includes("process_start");
+        return yield* work(
+          tx,
+          (version) =>
+            versions.has(version.id) ||
+            (canStart &&
+              !version.archived &&
+              hasVersionCapabilities(version, availableCapabilities)),
+        );
+      }),
+    );
   }
 
-  const submit = async (
+  const submit = Effect.fn("Http.Models.submit")(function* (
     request: RequestContext<{ Body: string }>,
     reply: Reply,
     deploy: boolean,
-  ) => {
-    const xml = readXml(request);
+  ) {
+    const xml = yield* httpEffect(() => readXml(request));
+    yield* asModelManager(request, () => Effect.void);
     // Keep potentially expensive parsing and checking outside the write tx.
-    await asModelManager(request, () => undefined);
     const inspection = inspectModel(xml, availableCapabilities, behaviorLimits);
     if (inspection.status === "rejected") {
       if (inspection.malformed)
@@ -249,24 +271,26 @@ export function registerModelRoutes(
         ? reportProblem(reply, 422, inspection.report)
         : inspection.report;
     }
-    const result = await asModelManager(request, async (tx, actor) => {
-      const { validation, roleBindings } = await bindModelRoles(
-        tx,
-        inspection,
-        serviceHandlerContracts,
-      );
-      const version =
-        deploy && validation.deployable
-          ? await recordDeployment(
-              tx,
-              inspection.model,
-              validation,
-              roleBindings,
-              actor,
-            )
-          : undefined;
-      return { validation, version };
-    });
+    const result = yield* asModelManager(request, (tx, actor) =>
+      Effect.gen(function* () {
+        const { validation, roleBindings } = yield* bindModelRoles(
+          tx,
+          inspection,
+          serviceHandlerContracts,
+        );
+        const version =
+          deploy && validation.deployable
+            ? yield* recordDeployment(
+                tx,
+                inspection.model,
+                validation,
+                roleBindings,
+                actor,
+              )
+            : undefined;
+        return { validation, version };
+      }),
+    );
     if (!deploy) return result.validation;
     if (!result.version) return reportProblem(reply, 422, result.validation);
     const view = deploymentView(result.version);
@@ -274,7 +298,7 @@ export function registerModelRoutes(
       .code(201)
       .header("Location", `${prefix}/deployments/${view.id}`)
       .send(view);
-  };
+  });
 
   app.post<{ Body: string }>(
     `${prefix}/model-validations`,
@@ -290,96 +314,142 @@ export function registerModelRoutes(
   app.get<{ Params: DeploymentParams }>(
     `${prefix}/deployments/:deploymentId`,
     (request) =>
-      forActor(request, async (tx, actor) => {
-        assertRegistryReader(actor);
-        const deployment = await getDeployment(tx, request.params.deploymentId);
-        if (!deployment)
-          throw new HttpProblem(
-            404,
-            "deployment-not-found",
-            "Deployment not found",
+      forActor(request, (tx, actor) =>
+        Effect.gen(function* () {
+          yield* requireRegistryReader(actor);
+          const deployment = yield* storageOperation(() =>
+            getDeployment(tx, request.params.deploymentId),
           );
-        return deploymentView(deployment);
-      }),
+          if (!deployment)
+            return yield* Effect.fail(
+              new HttpProblem(
+                404,
+                "deployment-not-found",
+                "Deployment not found",
+              ),
+            );
+          return deploymentView(deployment);
+        }),
+      ),
   );
 
   app.get<{ Querystring: PageQuery }>(`${prefix}/models`, (request) =>
-    withModelRead(request, async (tx, visible) => {
-      const models = [];
-      for (const model of await listModels(tx)) {
-        const selected = (await listModelVersions(tx, model)).filter(visible);
-        if (selected.length !== 0)
-          models.push(modelView(model, selected, availableCapabilities));
-      }
-      return paginate("models", models, ({ id }) => id, request.query);
-    }),
+    withModelRead(request, (tx, visible) =>
+      Effect.gen(function* () {
+        const models: ReturnType<typeof modelView>[] = [];
+        for (const model of yield* storageOperation(() => listModels(tx))) {
+          const versions = yield* storageOperation(() =>
+            listModelVersions(tx, model),
+          );
+          const selected = versions.filter(visible);
+          if (selected.length !== 0)
+            models.push(modelView(model, selected, availableCapabilities));
+        }
+        return yield* httpEffect(() =>
+          paginate("models", models, ({ id }) => id, request.query),
+        );
+      }),
+    ),
   );
 
+  const readVisibleModel = Effect.fn("Http.Models.readVisibleModel")(function* (
+    tx: StorageTransaction,
+    modelId: string,
+    visible: (version: StoredModelVersion) => boolean,
+  ) {
+    const model = yield* storageOperation(() => getModel(tx, modelId));
+    if (!model) return yield* new ModelNotFound();
+    const versions = yield* storageOperation(() =>
+      listModelVersions(tx, model),
+    );
+    const selected = versions.filter(visible);
+    if (selected.length === 0) return yield* new ModelNotFound();
+    return { model, versions: selected };
+  });
+
   app.get<{ Params: ModelParams }>(`${prefix}/models/:modelId`, (request) =>
-    withModelRead(request, async (tx, visible) => {
-      const model = await getModel(tx, request.params.modelId);
-      if (!model) throw missingModel();
-      const versions = (await listModelVersions(tx, model)).filter(visible);
-      if (versions.length === 0) throw missingModel();
-      return modelView(model, versions, availableCapabilities);
-    }),
+    withModelRead(request, (tx, visible) =>
+      readVisibleModel(tx, request.params.modelId, visible).pipe(
+        Effect.map(({ model, versions }) =>
+          modelView(model, versions, availableCapabilities),
+        ),
+      ),
+    ),
   );
 
   app.get<{ Params: ModelParams; Querystring: VersionQuery }>(
     `${prefix}/models/:modelId/versions`,
     (request) =>
-      withModelRead(request, async (tx, visible) => {
-        const { modelId } = request.params;
-        const { includeArchived, ...query } = request.query;
-        if (
-          includeArchived !== undefined &&
-          includeArchived !== "true" &&
-          includeArchived !== "false"
-        )
-          throw new HttpProblem(
-            400,
-            "invalid-include-archived",
-            "includeArchived must be true or false",
+      withModelRead(request, (tx, visible) =>
+        Effect.gen(function* () {
+          const { modelId } = request.params;
+          const { includeArchived, ...query } = request.query;
+          if (
+            includeArchived !== undefined &&
+            includeArchived !== "true" &&
+            includeArchived !== "false"
+          )
+            return yield* Effect.fail(
+              new HttpProblem(
+                400,
+                "invalid-include-archived",
+                "includeArchived must be true or false",
+              ),
+            );
+          const { versions } = yield* readVisibleModel(tx, modelId, visible);
+          const all = includeArchived === "true";
+          return yield* httpEffect(() =>
+            paginate(
+              `model-versions:${modelId}:${all}`,
+              versions
+                .filter(({ archived }) => all || !archived)
+                .map(versionView),
+              ({ versionNumber }) => String(versionNumber).padStart(16, "0"),
+              query,
+            ),
           );
-        const model = await getModel(tx, modelId);
-        if (!model) throw missingModel();
-        const versions = (await listModelVersions(tx, model)).filter(visible);
-        if (versions.length === 0) throw missingModel();
-        const all = includeArchived === "true";
-        return paginate(
-          `model-versions:${modelId}:${all}`,
-          versions.filter(({ archived }) => all || !archived).map(versionView),
-          ({ versionNumber }) => String(versionNumber).padStart(16, "0"),
-          query,
-        );
-      }),
+        }),
+      ),
   );
 
   app.get<{ Params: ModelParams; Querystring: PageQuery }>(
     `${prefix}/models/:modelId/history`,
     (request) =>
-      forActor(request, async (tx, actor) => {
-        assertRegistryReader(actor);
-        const { modelId } = request.params;
-        if (!(await getModel(tx, modelId))) throw missingModel();
-        return paginate(
-          `model-history:${modelId}`,
-          await listModelHistory(tx, modelId),
-          ({ at, id }) => `${at}/${id}`,
-          request.query,
-        );
-      }),
+      forActor(request, (tx, actor) =>
+        Effect.gen(function* () {
+          yield* requireRegistryReader(actor);
+          const { modelId } = request.params;
+          const model = yield* storageOperation(() => getModel(tx, modelId));
+          if (!model) return yield* new ModelNotFound();
+          const history = yield* storageOperation(() =>
+            listModelHistory(tx, modelId),
+          );
+          return yield* httpEffect(() =>
+            paginate(
+              `model-history:${modelId}`,
+              history,
+              ({ at, id }) => `${at}/${id}`,
+              request.query,
+            ),
+          );
+        }),
+      ),
   );
 
   function readVersion<T>(
     request: RequestContext<{ Params: VersionParams }>,
     read: (version: StoredModelVersion) => T,
-  ): Promise<T> {
-    return withModelRead(request, async (tx, visible) => {
-      const version = await getModelVersion(tx, request.params.versionId);
-      if (!version || !visible(version)) throw missingVersion();
-      return read(version);
-    });
+  ): Effect.Effect<T, HttpProblem> {
+    return withModelRead(request, (tx, visible) =>
+      Effect.gen(function* () {
+        const version = yield* storageOperation(() =>
+          getModelVersion(tx, request.params.versionId),
+        );
+        if (!version || !visible(version))
+          return yield* new ModelVersionNotFound();
+        return read(version);
+      }),
+    );
   }
 
   app.get<{ Params: VersionParams }>(
@@ -394,17 +464,16 @@ export function registerModelRoutes(
 
   app.get<{ Params: VersionParams }>(
     `${prefix}/model-versions/:versionId/bpmn`,
-    async (request, reply) => {
-      const xml = await readVersion(
-        request,
-        (version) => version.definition.originalXml,
-      );
-      return reply
-        .type("application/xml; charset=utf-8")
-        .header("Content-Security-Policy", "sandbox")
-        .header("X-Content-Type-Options", "nosniff")
-        .send(xml);
-    },
+    (request, reply) =>
+      readVersion(request, ({ definition }) => definition.originalXml).pipe(
+        Effect.map((xml) =>
+          reply
+            .type("application/xml; charset=utf-8")
+            .header("Content-Security-Policy", "sandbox")
+            .header("X-Content-Type-Options", "nosniff")
+            .send(xml),
+        ),
+      ),
   );
 
   app.get<{ Params: VersionParams }>(
@@ -415,29 +484,39 @@ export function registerModelRoutes(
   for (const name of ["archive", "reactivate"] as const) {
     app.post<{ Params: VersionParams }>(
       `${prefix}/model-versions/:versionId/${name}`,
-      async (request, reply) => {
-        if (request.body !== undefined)
-          throw new HttpProblem(
-            400,
-            "unexpected-body",
-            "This operation takes no request body",
+      (request, reply) =>
+        Effect.gen(function* () {
+          if (request.body !== undefined)
+            return yield* Effect.fail(
+              new HttpProblem(
+                400,
+                "unexpected-body",
+                "This operation takes no request body",
+              ),
+            );
+          yield* asModelManager(request, (tx, actor) =>
+            setArchived(
+              tx,
+              request.params.versionId,
+              name === "archive",
+              actor,
+            ),
           );
-        await asModelManager(request, (tx, actor) =>
-          setArchived(tx, request.params.versionId, name === "archive", actor),
-        );
-        return reply.code(204).send();
-      },
+          return reply.code(204).send();
+        }),
     );
   }
 
   app.get(`${prefix}/capabilities`, (request) =>
-    forActor(request, () => ({
-      implementation: { name: "getriebe-ts", version: "0.0.0" },
-      catalog: { id: "getriebe-bpmn-profile", version: "1" },
-      features: knownCapabilities.map((id) => ({
-        id,
-        status: availableCapabilities.has(id) ? "supported" : "unsupported",
-      })),
-    })),
+    forActor(request, () =>
+      Effect.succeed({
+        implementation: { name: "getriebe-ts", version: "0.0.0" },
+        catalog: { id: "getriebe-bpmn-profile", version: "1" },
+        features: knownCapabilities.map((id) => ({
+          id,
+          status: availableCapabilities.has(id) ? "supported" : "unsupported",
+        })),
+      }),
+    ),
   );
 }
