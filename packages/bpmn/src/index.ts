@@ -15,6 +15,7 @@ import {
   readExpression,
   readFields,
   readItemTypes,
+  readRecipientField,
   readResource,
   readTaskData,
   required,
@@ -126,7 +127,11 @@ function readNode(
   ]);
   checkChildren(
     element,
-    [...flowNodeChildren, ...taskElements, ...(user ? ["potentialOwner"] : [])],
+    [
+      ...flowNodeChildren,
+      ...taskElements,
+      ...(user ? ["potentialOwner", "humanPerformer"] : []),
+    ],
     issues,
   );
   const implementation = attr(element, "implementation");
@@ -143,9 +148,25 @@ function readNode(
   const base = { id, ...data, ...(loop === undefined ? {} : { loop }) };
   if (user) {
     const resourceId = readResource(element, context);
-    return resourceId === undefined
-      ? undefined
-      : { element, node: { ...base, kind: "userTask", resourceId } };
+    const recipientField = readRecipientField(element, context);
+    if (resourceId === undefined && recipientField === undefined) {
+      error(
+        issues,
+        "missing-task-assignment",
+        "A User Task requires a role or a personal recipient",
+        element,
+      );
+      return;
+    }
+    return {
+      element,
+      node: {
+        ...base,
+        kind: "userTask",
+        ...(resourceId === undefined ? {} : { resourceId }),
+        ...(recipientField === undefined ? {} : { recipientField }),
+      },
+    };
   }
   const handler = element.getAttributeNS(EXTENSION_NAMESPACE, "handler");
   if (handler === null || handler.trim() === "" || handler.trim() !== handler) {
@@ -441,7 +462,11 @@ function requiredCapabilities(
   if (flows.some((flow) => flow.condition)) required.add("expressions");
   for (const node of nodes) {
     if (node.kind === "xor" || node.kind === "and") required.add(node.kind);
-    if (node.kind === "userTask") required.add("user-task");
+    if (node.kind === "userTask") {
+      required.add("user-task");
+      if (node.recipientField !== undefined)
+        required.add("personal-assignment");
+    }
     if (node.kind === "serviceTask") required.add("service-task");
     if (
       (node.kind === "userTask" || node.kind === "serviceTask") &&

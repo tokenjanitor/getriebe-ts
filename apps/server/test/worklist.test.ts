@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { openSqlite } from "@getriebe/persistence";
 import { test } from "vitest";
 import { createServer } from "../src/index.ts";
-import { getTask } from "../src/worklist/repository.ts";
+import { getTask, saveTask } from "../src/worklist/repository.ts";
 import {
   signedClient,
   orderApprovalXml as xml,
@@ -171,4 +171,108 @@ test("removing a role atomically releases its claim, and missing input waits out
   assert.equal(detail.statusCode, 200);
   assert.equal(detail.json<Task>().assignee, undefined);
   assert.deepEqual((await reviewer("GET", "/worklist")).json().items, []);
+});
+
+test("personal assignment survives lost role and deactivation without exposing a role pool", async (t) => {
+  const persistence = await openSqlite({ path: ":memory:" });
+  const app = await createServer({ persistence });
+  t.onTestFinished(async () => {
+    await app.close();
+    await persistence.close();
+  });
+  const admin = await signedClient(app, "admin");
+  const requester = await signedClient(app, "requester");
+  let reviewer = await signedClient(app, "reviewer");
+  await admin("POST", "/users", {
+    username: "reviewer2",
+    password: "reviewer2",
+    roles: ["reviewer"],
+  });
+  const second = await signedClient(app, "reviewer2");
+  const { user } = (await reviewer("GET", "/profile")).json<{
+    user: { id: string; displayName: string };
+  }>();
+  const deployment = await admin("POST", "/deployments", xml);
+  const { modelId } = deployment.json<{ modelId: string }>();
+  const start = await requester("POST", `/models/${modelId}/instances`, {
+    data: { amount: "42" },
+  });
+  assert.equal(start.statusCode, 201, start.payload);
+  const { id: instanceId } = start.json<{ id: string }>();
+  const task = (await reviewer("GET", "/worklist")).json<{ items: Task[] }>()
+    .items[0];
+  assert.ok(task);
+  await persistence.transaction(async (tx) => {
+    const original = await getTask(tx, task.id);
+    assert.ok(original);
+    await saveTask(tx, {
+      ...original,
+      assignmentKind: "personal",
+      recipientId: user.id,
+      assignee: user,
+    });
+  });
+  assert.equal(
+    (await second("GET", `/instances/${instanceId}`)).statusCode,
+    404,
+  );
+  assert.equal((await second("GET", `/tasks/${task.id}`)).statusCode, 404);
+  assert.equal(
+    (await reviewer("POST", `/tasks/${task.id}/release`)).statusCode,
+    403,
+  );
+  assert.equal(
+    (await admin("POST", `/tasks/${task.id}/release`)).statusCode,
+    403,
+  );
+
+  assert.equal(
+    (await admin("PUT", `/users/${user.id}/roles`, { roles: [] })).statusCode,
+    200,
+  );
+  const afterRevocation = await persistence.transaction((tx) =>
+    getTask(tx, task.id),
+  );
+  assert.equal(afterRevocation?.assignee?.id, user.id);
+  assert.equal(afterRevocation?.recipientId, user.id);
+  assert.equal(
+    afterRevocation?.history.some((event) => event.event === "released"),
+    false,
+  );
+  assert.deepEqual((await second("GET", "/worklist")).json().items, []);
+  assert.equal(
+    (await reviewer("POST", `/tasks/${task.id}/claim`)).statusCode,
+    404,
+  );
+  assert.equal(
+    (await admin("PUT", `/users/${user.id}/roles`, { roles: ["reviewer"] }))
+      .statusCode,
+    200,
+  );
+  assert.equal((await reviewer("GET", `/tasks/${task.id}`)).statusCode, 200);
+
+  assert.equal(
+    (await admin("PATCH", `/users/${user.id}`, { active: false })).statusCode,
+    200,
+  );
+  const afterDeactivation = await persistence.transaction((tx) =>
+    getTask(tx, task.id),
+  );
+  assert.equal(afterDeactivation?.assignee?.id, user.id);
+  assert.equal(
+    afterDeactivation?.history.some((event) => event.event === "released"),
+    false,
+  );
+  assert.equal((await reviewer("GET", `/tasks/${task.id}`)).statusCode, 401);
+  assert.equal(
+    (await admin("PATCH", `/users/${user.id}`, { active: true })).statusCode,
+    200,
+  );
+  reviewer = await signedClient(app, "reviewer");
+  const detail = (await reviewer("GET", `/tasks/${task.id}`)).json<Task>();
+  const complete = await reviewer("POST", `/tasks/${task.id}/complete`, {
+    attemptId: detail.currentAttempt.id,
+    result: { approved: true },
+  });
+  assert.equal(complete.statusCode, 200, complete.payload);
 });

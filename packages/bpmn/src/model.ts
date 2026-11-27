@@ -37,7 +37,11 @@ export type BpmnNode =
       readonly kind: "xor";
       readonly defaultFlowId?: string;
     }
-  | (BpmnTask & { readonly kind: "userTask"; readonly resourceId: string })
+  | (BpmnTask & {
+      readonly kind: "userTask";
+      readonly resourceId?: string;
+      readonly recipientField?: string;
+    })
   | (BpmnTask & { readonly kind: "serviceTask"; readonly handler: string });
 
 export interface BpmnFlow {
@@ -54,6 +58,7 @@ export type BpmnCapability =
   | "graph-loop"
   | "activity-loop"
   | "user-task"
+  | "personal-assignment"
   | "service-task"
   | "typed-data"
   | "expressions";

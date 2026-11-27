@@ -169,8 +169,12 @@ a uniquely named model and can leave a committed test instance.
 
 ## Worklist
 
-After an instance activates a User Task with all required inputs, users in its
-bound role see an item in `GET /api/v1/worklist`. Its detail at
+After an instance activates a User Task with all required inputs, eligible
+users see an item in `GET /api/v1/worklist`. Role-pool tasks are offered to
+role members. Personal tasks are assigned immediately to the account resolved
+from the modeled process field; if a role is also modeled, the account needs
+that role. Personal tasks cannot be claimed or released, and deactivation or
+role removal leaves their personal assignment intact. Its detail at
 `GET /api/v1/tasks/{taskId}` includes the frozen inputs of the current attempt
 and its result schema. Claim and release take no request body. Complete sends
 the current `attemptId` and the typed `result`. Assignment and accepted
@@ -274,15 +278,16 @@ tasks. The saved original XML includes model diagrams.
 2. Use the [session and CSRF flow](#verify-over-http) to log in as
    `requester` with password `requester`. List models at `GET /api/v1/models`
    and choose the model with process ID `orderApproval`.
-3. Start the displayed model version with
+3. Read the requester's account ID from `GET /api/v1/profile`. Start the displayed model version with
    `POST /api/v1/models/{modelId}/instances`. Send `versionId` and
-   `data: { "amount": "125.50" }`.
+   `data: { "amount": "125.50", "requesterId": "<account ID>" }`.
 4. As `reviewer` with password `reviewer`, open the review task in
    `GET /api/v1/worklist` and claim it. Save the task ID and current attempt ID
    from its detail. You can stop and restart the server at this point, sign
    in again, and continue using the same attempt.
 5. Complete the review with the current attempt ID and
-   `result: { "approved": false }`. The requester now sees the revision task.
+   `result: { "approved": false }`. The requester now sees the revision task,
+   already personally assigned without an additional claim.
    Complete it with a revised `amount` (a decimal string) and
    `withdraw: false` to return it for review, or `withdraw: true` to finish
    the order as withdrawn. The requester can inspect the outcome at

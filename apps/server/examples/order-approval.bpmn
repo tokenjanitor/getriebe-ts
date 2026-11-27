@@ -2,12 +2,14 @@
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:getriebe:examples" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
   <bpmn:itemDefinition id="DecimalValue" structureRef="xsd:decimal" />
   <bpmn:itemDefinition id="BooleanValue" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="AccountId" structureRef="xsd:string" />
   <bpmn:resource id="reviewer" name="Reviewer" />
   <bpmn:resource id="requester" name="Requester" />
   <bpmn:process id="orderApproval" name="Order approval" isExecutable="true">
     <bpmn:dataObject id="amount" itemSubjectRef="DecimalValue" />
     <bpmn:dataObject id="approved" itemSubjectRef="BooleanValue" />
     <bpmn:dataObject id="withdraw" itemSubjectRef="BooleanValue" />
+    <bpmn:dataObject id="requesterId" itemSubjectRef="AccountId" />
     <bpmn:startEvent id="startOrder" name="Order submitted" />
     <bpmn:exclusiveGateway id="reviewEntry" name="Ready for review" gatewayDirection="Converging" />
     <bpmn:userTask id="reviewOrder" name="Review order">
@@ -59,9 +61,11 @@
         <bpmn:sourceRef>withdrawOrder</bpmn:sourceRef>
         <bpmn:targetRef>withdraw</bpmn:targetRef>
       </bpmn:dataOutputAssociation>
-      <bpmn:potentialOwner>
-        <bpmn:resourceRef>requester</bpmn:resourceRef>
-      </bpmn:potentialOwner>
+      <bpmn:humanPerformer>
+        <bpmn:resourceAssignmentExpression>
+          <bpmn:formalExpression>requesterId</bpmn:formalExpression>
+        </bpmn:resourceAssignmentExpression>
+      </bpmn:humanPerformer>
     </bpmn:userTask>
     <bpmn:exclusiveGateway id="reviewJoin" name="Review resolved" gatewayDirection="Converging" />
     <bpmn:exclusiveGateway id="repeatChoice" name="Review again?" gatewayDirection="Diverging" default="decideOutcome" />

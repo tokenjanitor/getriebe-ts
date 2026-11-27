@@ -7,9 +7,11 @@ export type InstanceData = Readonly<Record<string, string | boolean>>;
 export interface InstanceIssue {
   readonly type: string;
   readonly title: string;
+  readonly lastOccurredAt?: string;
   readonly detail?: string;
   readonly bpmnElementId?: string;
   readonly taskId?: string;
+  readonly attemptId?: string;
   readonly serviceExecutionId?: string;
 }
 

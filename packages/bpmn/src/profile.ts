@@ -291,6 +291,7 @@ export function readResource(
   context: ReadContext,
 ): string | undefined {
   const owners = named(element, "potentialOwner");
+  if (owners.length === 0) return;
   const owner = owners[0];
   if (owners.length !== 1 || !owner) {
     error(
@@ -331,6 +332,91 @@ export function readResource(
     return;
   }
   return id;
+}
+
+export function readRecipientField(
+  element: Element,
+  context: ReadContext,
+): string | undefined {
+  const performers = named(element, "humanPerformer");
+  if (performers.length === 0) return;
+  const performer = performers[0];
+  if (performers.length !== 1 || !performer) {
+    error(
+      context.issues,
+      "invalid-human-performer",
+      "Expected at most one Human Performer",
+      element,
+    );
+    return;
+  }
+  checkAttributes(performer, ["id", "name"], context.issues);
+  checkChildren(
+    performer,
+    ["resourceAssignmentExpression", "documentation"],
+    context.issues,
+  );
+  const assignments = named(performer, "resourceAssignmentExpression");
+  const assignment = assignments[0];
+  if (assignments.length !== 1 || !assignment) {
+    error(
+      context.issues,
+      "invalid-human-performer",
+      "Expected one Resource Assignment Expression",
+      performer,
+    );
+    return;
+  }
+  checkAttributes(assignment, ["id"], context.issues);
+  checkChildren(
+    assignment,
+    ["expression", "formalExpression", "documentation"],
+    context.issues,
+  );
+  const expressions = children(assignment).filter(
+    (child) =>
+      child.namespaceURI === BPMN_NAMESPACE &&
+      (child.localName === "expression" ||
+        child.localName === "formalExpression"),
+  );
+  const expression = expressions[0];
+  if (expressions.length !== 1 || !expression) {
+    error(
+      context.issues,
+      "invalid-human-performer",
+      "Expected one Formal Expression",
+      assignment,
+    );
+    return;
+  }
+  if (
+    expression.localName === "expression" &&
+    expression.getAttributeNS(XSI_NAMESPACE, "type") === null
+  ) {
+    error(
+      context.issues,
+      "invalid-human-performer",
+      "An expression element must declare FormalExpression type",
+      expression,
+    );
+    return;
+  }
+  const read = readExpression(expression, context, "string");
+  if (read === undefined) return;
+  const field = read.source.trim();
+  if (
+    !Object.hasOwn(context.fields, field) ||
+    context.fields[field] !== "string"
+  ) {
+    error(
+      context.issues,
+      "invalid-human-performer",
+      "The recipient must reference one declared string process field",
+      expression,
+    );
+    return;
+  }
+  return field;
 }
 
 interface TaskPort {

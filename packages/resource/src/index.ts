@@ -9,7 +9,8 @@ export interface TaskActor extends Person {
 }
 
 export interface TaskAssignment {
-  readonly roleKey: string;
+  readonly roleKey?: string;
+  readonly recipientId?: string;
   readonly state: "open" | "completed";
   readonly assignee?: Person;
 }
@@ -31,8 +32,17 @@ export class AssignmentError extends Error {
   }
 }
 
+export function isEligible(task: TaskAssignment, actor: TaskActor): boolean {
+  if (task.roleKey === undefined && task.recipientId === undefined)
+    return false;
+  return (
+    (task.roleKey === undefined || actor.roles.includes(task.roleKey)) &&
+    (task.recipientId === undefined || task.recipientId === actor.id)
+  );
+}
+
 export function seesWorkItem(task: TaskAssignment, actor: TaskActor): boolean {
-  return task.state === "open" && actor.roles.includes(task.roleKey);
+  return task.state === "open" && isEligible(task, actor);
 }
 
 export function availableActions(
@@ -40,11 +50,13 @@ export function availableActions(
   actor: TaskActor,
 ): readonly TaskAction[] {
   if (task.state !== "open") return [];
-  const eligible = actor.roles.includes(task.roleKey);
+  const eligible = isEligible(task, actor);
   const owns = task.assignee?.id === actor.id;
-  if (task.assignee === undefined) return eligible ? ["claim"] : [];
+  if (task.assignee === undefined)
+    return eligible && task.recipientId === undefined ? ["claim"] : [];
   const actions: TaskAction[] = [];
-  if (owns || actor.administrator) actions.push("release");
+  if (task.recipientId === undefined && (owns || actor.administrator))
+    actions.push("release");
   if (owns && eligible) actions.push("complete");
   return actions;
 }
@@ -56,10 +68,15 @@ export function assertCanAct(
 ): void {
   if (task.state !== "open")
     throw new AssignmentError("task-not-open", "Task is no longer open");
-  const eligible = actor.roles.includes(task.roleKey);
+  const eligible = isEligible(task, actor);
   if (action === "claim") {
+    if (task.recipientId !== undefined)
+      throw new AssignmentError(
+        "forbidden",
+        "Personal tasks cannot be claimed",
+      );
     if (!eligible)
-      throw new AssignmentError("forbidden", "Eligible task role required");
+      throw new AssignmentError("forbidden", "Task eligibility required");
     if (task.assignee !== undefined)
       throw new AssignmentError(
         "task-already-claimed",
@@ -76,6 +93,8 @@ export function assertCanAct(
     }
     return;
   }
+  if (task.recipientId !== undefined)
+    throw new AssignmentError("forbidden", "Personal tasks cannot be released");
   if (task.assignee === undefined)
     throw new AssignmentError("task-not-assigned", "Task has no assignment");
   if (task.assignee.id !== actor.id && !actor.administrator) {

@@ -37,6 +37,7 @@ type EventContent = EventOrigin & {
     | "data_conflict"
     | "attempt_started";
   readonly reason?: "manual" | "role_revoked" | "user_deactivated";
+  readonly recipient?: Person;
   readonly attemptId?: string;
   readonly result?: WireData;
 };
@@ -47,13 +48,14 @@ export type TaskEvent = EventContent & {
 };
 
 export interface UserTask extends TaskAssignment {
+  readonly assignmentKind?: "role" | "personal";
   readonly id: string;
   readonly modelId: string;
   readonly instanceId: string;
   readonly versionId: string;
   readonly activityId: string;
   readonly bpmnElementId: string;
-  readonly role: RoleSnapshot;
+  readonly role?: RoleSnapshot;
   readonly createdAt: string;
   readonly outputs: readonly BpmnDataOutput[];
   readonly attempts: readonly TaskAttempt[];
@@ -63,7 +65,14 @@ export interface UserTask extends TaskAssignment {
 
 type NewTask = Omit<
   UserTask,
-  "id" | "roleKey" | "state" | "assignee" | "createdAt" | "attempts" | "history"
+  | "id"
+  | "assignmentKind"
+  | "roleKey"
+  | "state"
+  | "assignee"
+  | "createdAt"
+  | "attempts"
+  | "history"
 >;
 
 function decodeTask(value: JsonValue, id: string): UserTask {
@@ -90,6 +99,38 @@ function decodeTask(value: JsonValue, id: string): UserTask {
     !Array.isArray(entry.history)
   ) {
     throw new Error("Invalid stored user task contents");
+  }
+  const roleKey = "roleKey" in entry ? entry.roleKey : undefined;
+  const recipientId = "recipientId" in entry ? entry.recipientId : undefined;
+  const role = "role" in entry ? entry.role : undefined;
+  const assignee = "assignee" in entry ? entry.assignee : undefined;
+  const assignmentKind =
+    "assignmentKind" in entry ? entry.assignmentKind : undefined;
+  if (
+    (assignmentKind !== undefined &&
+      assignmentKind !== "role" &&
+      assignmentKind !== "personal") ||
+    (assignmentKind === "personal" && recipientId === undefined) ||
+    (assignmentKind === "role" && recipientId !== undefined) ||
+    (assignmentKind === undefined && recipientId !== undefined) ||
+    (roleKey === undefined && recipientId === undefined) ||
+    (roleKey !== undefined &&
+      (typeof roleKey !== "string" || roleKey.length === 0)) ||
+    (recipientId !== undefined &&
+      (typeof recipientId !== "string" || recipientId.length === 0)) ||
+    (roleKey === undefined && role !== undefined) ||
+    (roleKey !== undefined &&
+      (role === null ||
+        typeof role !== "object" ||
+        !("key" in role) ||
+        role.key !== roleKey)) ||
+    (recipientId !== undefined &&
+      (assignee === null ||
+        typeof assignee !== "object" ||
+        !("id" in assignee) ||
+        assignee.id !== recipientId))
+  ) {
+    throw new Error("Invalid stored user task assignment");
   }
   return entry as UserTask;
 }
@@ -157,6 +198,8 @@ export async function recordEvent(
   }
   if (event.origin === "system" && event.causedBy !== undefined)
     await retainUserReference(tx, event.causedBy.id);
+  if (event.recipient !== undefined)
+    await retainUserReference(tx, event.recipient.id);
   await saveTask(tx, persisted);
   return persisted;
 }
@@ -166,6 +209,7 @@ export async function ensureUserTask(
   spec: NewTask,
   inputs: WireData,
   datasetVersion: number | undefined,
+  recipient?: Person,
 ): Promise<UserTask> {
   const key = `${spec.instanceId}:${spec.activityId}`;
   const existingId = await tx.get("user-task-activations", key);
@@ -184,20 +228,29 @@ export async function ensureUserTask(
     state: "current",
     ...(datasetVersion === undefined ? {} : { datasetVersion }),
   };
-  await retainRoleReference(tx, spec.role.key);
+  if (spec.role !== undefined) await retainRoleReference(tx, spec.role.key);
   await tx.put("user-task-activations", key, id);
   return recordEvent(
     tx,
     {
       ...spec,
       id,
-      roleKey: spec.role.key,
+      assignmentKind: recipient === undefined ? "role" : "personal",
+      ...(spec.role === undefined ? {} : { roleKey: spec.role.key }),
+      ...(recipient === undefined
+        ? {}
+        : { recipientId: recipient.id, assignee: recipient }),
       state: "open",
       createdAt: new Date().toISOString(),
       attempts: [attempt],
       history: [],
     },
-    { origin: "system", event: "created", attemptId: attempt.id },
+    {
+      origin: "system",
+      event: "created",
+      attemptId: attempt.id,
+      ...(recipient === undefined ? {} : { recipient }),
+    },
   );
 }
 
@@ -211,8 +264,10 @@ export async function releaseClaims(
   for (const task of await listTasks(tx)) {
     if (
       task.state !== "open" ||
+      task.recipientId !== undefined ||
       task.assignee?.id !== userId ||
-      (lostRoles !== undefined && !lostRoles.has(task.role.key))
+      (lostRoles !== undefined &&
+        (task.role === undefined || !lostRoles.has(task.role.key)))
     )
       continue;
     const { assignee: _assignment, ...released } = task;

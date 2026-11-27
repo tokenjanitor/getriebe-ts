@@ -34,9 +34,14 @@ include the following:
   Event and requires a User or Service Task on every traversal. A Standard
   Loop on either task has a boolean condition, a before/after check
   and optionally a positive safe integer maximum.
-- A User Task references one Resource through a Potential Owner. A
-  local name or QName in the target namespace can identify that Resource.
-  The same spelling conventions apply to supported local data references.
+- A User Task references a role through one Potential Owner, a person
+  through one Human Performer, or both. For the latter, Getriebe requires
+  both the selected account and the modeled role. The Human Performer's
+  Resource Assignment Expression must be a Formal Expression naming a
+  declared string process field; the server interprets its value as a
+  Getriebe account ID. These resolution and authorization semantics are
+  Getriebe profile rules, not general BPMN interoperability guarantees.
+  A local name or QName in the target namespace identifies a Resource.
 - A Service Task's namespaced `handler` attribute under
   `https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1` names its
   registered handler. Standard Operation invocation, transformations and

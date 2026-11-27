@@ -1,6 +1,7 @@
 import type { StorageTransaction } from "@getriebe/persistence";
+import { seesWorkItem } from "@getriebe/resource";
 import type { Account } from "../auth/accounts.ts";
-import { listTasks } from "../worklist/repository.ts";
+import { listTasks, taskActor } from "../worklist/repository.ts";
 import { listProcessInstances, type ProcessInstance } from "./repository.ts";
 
 export async function canReadProcessInstance(
@@ -16,7 +17,7 @@ export async function canReadProcessInstance(
       (task) =>
         task.instanceId === instance.id &&
         task.state === "open" &&
-        actor.roles.includes(task.role.key),
+        seesWorkItem(task, taskActor(actor)),
     )
   );
 }

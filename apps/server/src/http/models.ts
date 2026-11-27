@@ -52,6 +52,7 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "expressions",
   "typed-data",
   "user-task",
+  "personal-assignment",
   "graph-loop",
   "activity-loop",
 ];
@@ -64,6 +65,7 @@ const knownCapabilities: readonly BpmnCapability[] = [
   "graph-loop",
   "activity-loop",
   "user-task",
+  "personal-assignment",
   "service-task",
 ];
 

@@ -14,7 +14,7 @@ import {
 import { HttpProblem } from "../http/problems.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
 import { openServiceTask } from "../services/repository.ts";
-import { openUserTask } from "../worklist/activation.ts";
+import { prepareUserTask } from "../worklist/activation.ts";
 import type {
   InstanceData,
   InstanceIssue,
@@ -131,9 +131,16 @@ export async function driveInstance(
     if (next === instance) break;
     instance = next;
   }
+  const userTasks = new Map<string, () => Promise<void>>();
   for (const activity of instance.activities) {
     if (activity.kind === "userTask")
-      await openUserTask(tx, record, version, activity);
+      userTasks.set(
+        activity.id,
+        await prepareUserTask(tx, record, version, activity),
+      );
+  }
+  for (const activity of instance.activities) {
+    if (activity.kind === "userTask") await userTasks.get(activity.id)?.();
     else if (activity.kind === "serviceTask")
       await openServiceTask(tx, record, version, activity);
   }

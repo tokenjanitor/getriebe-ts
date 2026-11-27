@@ -46,6 +46,55 @@ function simple(roots?: string): string {
   return document(start + end + flow("sequence", "start", "end"), roots);
 }
 
+test("imports personal assignment in both BPMN formal-expression serializations", () => {
+  const roots =
+    '<bpmn:itemDefinition id="PersonId" structureRef="xs:string"/><bpmn:resource id="reviewers"/>';
+  const performer =
+    "<bpmn:humanPerformer><bpmn:resourceAssignmentExpression><bpmn:formalExpression>recipient</bpmn:formalExpression></bpmn:resourceAssignmentExpression></bpmn:humanPerformer>";
+  const role =
+    "<bpmn:potentialOwner><bpmn:resourceRef>reviewers</bpmn:resourceRef></bpmn:potentialOwner>";
+  const make = (assignment: string) =>
+    document(
+      `<bpmn:dataObject id="recipient" itemSubjectRef="PersonId"/>${start}<bpmn:userTask id="review">${assignment}</bpmn:userTask>${end}${flow("in", "start", "review")}${flow("out", "review", "end")}`,
+      roots,
+    );
+  for (const assignment of [performer, performer + role]) {
+    const result = importBpmn(make(assignment));
+    assert.equal(result.status, "valid", JSON.stringify(result));
+    const task = result.model.nodes.find((node) => node.id === "review");
+    assert.equal(task?.kind, "userTask");
+    assert.equal(task.recipientField, "recipient");
+    assert.equal(
+      task.resourceId,
+      assignment.includes("potentialOwner") ? "reviewers" : undefined,
+    );
+    assert.ok(
+      result.model.requiredCapabilities.includes("personal-assignment"),
+    );
+  }
+  const alternate = make(performer + role)
+    .replace(
+      "xmlns:xs=",
+      'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs=',
+    )
+    .replace(
+      "<bpmn:formalExpression>",
+      '<bpmn:expression xsi:type="bpmn:tFormalExpression">',
+    )
+    .replace("</bpmn:formalExpression>", "</bpmn:expression>");
+  assert.equal(importBpmn(alternate).status, "valid");
+  assertInvalid(
+    make(performer.replace(">recipient<", ">unknown<")),
+    "invalid-expression",
+  );
+  assertInvalid(
+    make(performer.replace(">recipient<", '>"anna"<')),
+    "invalid-human-performer",
+  );
+  assertInvalid(make(""), "missing-task-assignment");
+  assertInvalid(make(performer + performer), "invalid-human-performer");
+});
+
 function assertInvalid(xml: string, code: string, id?: string): void {
   const result = importBpmn(xml);
   assert.equal(result.status, "invalid", JSON.stringify(result));

@@ -46,7 +46,7 @@ export function taskSummary(task: UserTask, actor: Account) {
     bpmnElementId,
     state,
     createdAt,
-    role,
+    ...(role === undefined ? {} : { role }),
     ...(assignee === undefined ? {} : { assignee }),
     actions,
   };

@@ -167,6 +167,73 @@ const ports = {
 } as const;
 const handlers = (handler: ServiceHandler) => new Map([["receipt", handler]]);
 
+test("failed personal assignment after a service handler records one problem without automatic reinvocation", async (t) => {
+  let calls = 0;
+  let recipient = "unknown";
+  const handler = defineServiceHandler(ports, () => {
+    calls++;
+    return { receipt: { kind: "string", value: recipient } };
+  });
+  const app = await createServer({
+    storage: { kind: "sqlite", path: ":memory:" },
+    serviceHandlers: handlers(handler),
+  });
+  t.onTestFinished(() => app.close());
+  const admin = client(app, await login(app, "admin"));
+  const requester = client(app, await login(app, "requester"));
+  const { user } = (await requester.get("/profile")).json<{
+    user: { id: string };
+  }>();
+  const xml = model()
+    .replace(
+      'targetNamespace="urn:service-example"',
+      'expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1" targetNamespace="urn:service-example"',
+    )
+    .replace(
+      'sourceRef="service" targetRef="end"',
+      'sourceRef="service" targetRef="personal"',
+    )
+    .replace(
+      "</bpmn:process>",
+      '<bpmn:userTask id="personal"><bpmn:humanPerformer><bpmn:resourceAssignmentExpression><bpmn:formalExpression>receipt</bpmn:formalExpression></bpmn:resourceAssignmentExpression></bpmn:humanPerformer></bpmn:userTask><bpmn:sequenceFlow id="finish" sourceRef="personal" targetRef="end"/></bpmn:process>',
+    );
+  const instanceId = await started(requester, await deploy(admin, xml), {
+    amount: "10",
+  });
+  const service = await withState(requester, instanceId, "unknown");
+  assert.equal(calls, 1);
+  const problem = (await requester.get(`/instances/${instanceId}`)).json<
+    Instance & {
+      issues: {
+        type: string;
+        serviceExecutionId?: string;
+        attemptId?: string;
+      }[];
+    }
+  >();
+  assert.equal(problem.issues.length, 1);
+  assert.match(problem.issues[0]?.type ?? "", /invalid-task-recipient/);
+  assert.equal(problem.issues[0]?.serviceExecutionId, service.id);
+  assert.equal(problem.issues[0]?.attemptId, service.attempts.at(-1)?.id);
+  await setTimeout(50);
+  assert.equal(calls, 1);
+  recipient = user.id;
+  assert.equal(
+    (await admin.post(`/service-tasks/${service.id}/attempts`)).statusCode,
+    201,
+  );
+  await withState(requester, instanceId, "completed");
+  const after = (
+    await requester.get(`/instances/${instanceId}`)
+  ).json<Instance>();
+  assert.deepEqual(after.issues, []);
+  assert.equal(calls, 2);
+  const worklist = (await requester.get("/worklist")).json<{
+    items: { assignee?: { id: string } }[];
+  }>();
+  assert.equal(worklist.items[0]?.assignee?.id, user.id);
+});
+
 test("registry checks required schema and explicitly retried failures preserve historical attempts", async (t) => {
   let calls = 0;
   const handler: ServiceHandler = {

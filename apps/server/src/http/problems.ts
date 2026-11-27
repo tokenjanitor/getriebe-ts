@@ -1,5 +1,6 @@
 import { PersistenceError } from "@getriebe/persistence";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { RecipientResolutionError } from "../worklist/recipient.ts";
 
 export class HttpProblem extends Error {
   readonly status: number;
@@ -42,6 +43,10 @@ function send(
 
 export function registerProblems(app: FastifyInstance): void {
   app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof RecipientResolutionError) {
+      send(reply, 422, error.code, error.message);
+      return;
+    }
     if (error instanceof HttpProblem) {
       send(reply, error.status, error.kind, error.message);
       return;

@@ -2,6 +2,7 @@ import type { Persistence } from "@getriebe/persistence";
 import type { FastifyInstance } from "fastify";
 import { retainUserReference } from "../auth/references.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
+import { assignmentIssues } from "../instances/assignment-issues.ts";
 import { driveInstance, initializeInstance } from "../instances/execution.ts";
 import {
   getProcessInstance,
@@ -166,13 +167,21 @@ export function registerInstanceRoutes(
         const services = (await listServiceExecutions(tx)).filter(
           ({ instanceId }) => instanceId === record.id,
         );
-        const serviceIssues = services
-          .map(serviceIssue)
-          .filter((entry) => entry !== undefined);
+        const assignmentProblems = await assignmentIssues(tx, record.id);
+        const serviceIssues = services.flatMap((execution) => {
+          const issue = serviceIssue(execution);
+          const currentAttemptId = execution.attempts.at(-1)?.id;
+          const represented = assignmentProblems.some(
+            (problem) =>
+              problem.serviceExecutionId === execution.id &&
+              problem.attemptId === currentAttemptId,
+          );
+          return issue === undefined || represented ? [] : [issue];
+        });
         return {
           ...viewOf(record),
           data: record.data,
-          issues: [...record.issues, ...serviceIssues],
+          issues: [...record.issues, ...serviceIssues, ...assignmentProblems],
           userTasks: (await listTasks(tx))
             .filter(
               (task) => task.instanceId === record.id && task.state === "open",

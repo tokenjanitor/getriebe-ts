@@ -6,6 +6,10 @@ import { HttpProblem } from "../http/problems.ts";
 import type { TaskCompletionRequest } from "../http/worklist.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
 import {
+  clearAssignmentIssue,
+  recordAssignmentIssue,
+} from "../instances/assignment-issues.ts";
+import {
   applyResult,
   captureDataVersion,
   frozenInputs,
@@ -17,6 +21,7 @@ import {
   saveProcessInstance,
 } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
+import { RecipientResolutionError } from "./recipient.ts";
 import {
   actorSnapshot,
   recordEvent,
@@ -38,7 +43,8 @@ export async function canViewInstance(
 
 export type Completion =
   | { readonly status: "accepted"; readonly task: UserTask }
-  | { readonly status: "data-conflict" };
+  | { readonly status: "data-conflict" }
+  | { readonly status: "invalid-task-recipient" };
 
 function currentAttempt(task: UserTask): TaskAttempt {
   const attempt = task.attempts.find(({ state }) => state === "current");
@@ -123,6 +129,26 @@ export async function completeUserTask(
     );
   }
   const changed = applyResult(instance, task.outputs, result);
+  let progressed: typeof instance;
+  try {
+    progressed = await driveInstance(
+      tx,
+      {
+        ...changed,
+        workflowSnapshot: completed.instance.snapshot(),
+      },
+      version,
+    );
+  } catch (error) {
+    if (!(error instanceof RecipientResolutionError)) throw error;
+    await recordAssignmentIssue(
+      tx,
+      instance.id,
+      { kind: "user-task", id: task.id },
+      error.bpmnElementId,
+    );
+    return { status: "invalid-task-recipient" };
+  }
   const updated = await recordEvent(
     tx,
     {
@@ -142,17 +168,11 @@ export async function completeUserTask(
       result,
     },
   );
-  await saveProcessInstance(
-    tx,
-    await driveInstance(
-      tx,
-      {
-        ...changed,
-        workflowSnapshot: completed.instance.snapshot(),
-      },
-      version,
-    ),
-  );
+  await saveProcessInstance(tx, progressed);
+  await clearAssignmentIssue(tx, instance.id, {
+    kind: "user-task",
+    id: task.id,
+  });
   return { status: "accepted", task: updated };
 }
 

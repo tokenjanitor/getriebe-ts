@@ -78,10 +78,11 @@ async function startOrder(
   client: Client,
   entry: DemoModel,
   amount: string,
+  requesterId?: string,
 ): Promise<Instance> {
   const started = await client("POST", `/models/${entry.id}/instances`, {
     versionId: entry.defaultVersionId,
-    data: { amount },
+    data: { amount, ...(requesterId === undefined ? {} : { requesterId }) },
   });
   return json<Instance>(started, 201);
 }
@@ -131,8 +132,11 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
   let address = await app.listen({ host: "127.0.0.1", port: 0 });
   let requester = await signIn(address, "requester");
   let reviewer = await signIn(address, "reviewer");
+  const { user } = await json<{ user: { id: string } }>(
+    await requester("GET", "/profile"),
+  );
   const version = await model(requester, "orderApproval");
-  const first = await startOrder(requester, version, "125.5");
+  const first = await startOrder(requester, version, "125.5", user.id);
   assert.equal(first.versionId, version.defaultVersionId);
   const firstReview = await openTask(reviewer, first.id, "reviewOrder");
   assert.deepEqual(firstReview.currentAttempt.inputs, { amount: "125.5" });
@@ -157,7 +161,6 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
   await complete(reviewer, resumed, { approved: false });
 
   const revise = await openTask(requester, first.id, "reviseOrder");
-  await claim(requester, revise);
   await complete(requester, revise, { amount: "140.75", withdraw: false });
   const again = await openTask(reviewer, first.id, "reviewOrder");
   assert.notEqual(again.id, resumed.id);
@@ -172,14 +175,14 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
     amount: "140.75",
     approved: true,
     withdraw: false,
+    requesterId: user.id,
   });
 
-  const second = await startOrder(requester, version, "11");
+  const second = await startOrder(requester, version, "11", user.id);
   const rejection = await openTask(reviewer, second.id, "reviewOrder");
   await claim(reviewer, rejection);
   await complete(reviewer, rejection, { approved: false });
   const withdrawal = await openTask(requester, second.id, "reviseOrder");
-  await claim(requester, withdrawal);
   await complete(requester, withdrawal, { amount: "11", withdraw: true });
   const withdrawn = await json<Instance>(
     await requester("GET", `/instances/${second.id}`),
@@ -189,6 +192,7 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
     amount: "11",
     approved: false,
     withdraw: true,
+    requesterId: user.id,
   });
 
   const { items: history } = await json<{

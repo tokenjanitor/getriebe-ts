@@ -112,7 +112,7 @@ export function registerWorklistRoutes(
       const tasks = (await listTasks(tx)).filter(
         (task) =>
           seesWorkItem(task, resourceActor) &&
-          (roleKey === undefined || task.role.key === roleKey) &&
+          (roleKey === undefined || task.role?.key === roleKey) &&
           (instanceId === undefined || task.instanceId === instanceId),
       );
       return paginate(
@@ -238,8 +238,11 @@ export function registerWorklistRoutes(
           assertAssignment(task, actor, "complete");
           const result = await services.complete(tx, task, actor, request.body);
           return result.status === "accepted"
-            ? taskDetail(result.task, actor)
-            : undefined;
+            ? {
+                status: "accepted" as const,
+                detail: taskDetail(result.task, actor),
+              }
+            : result;
         });
       let detail: Awaited<ReturnType<typeof run>>;
       try {
@@ -250,7 +253,19 @@ export function registerWorklistRoutes(
         // A known serialization abort has no external effects and can be checked again.
         detail = await run();
       }
-      if (detail === undefined) {
+      if (detail.status === "invalid-task-recipient") {
+        return reply
+          .code(422)
+          .type("application/problem+json")
+          .send(
+            problemDetails(
+              422,
+              "invalid-task-recipient",
+              "A task recipient could not be resolved",
+            ),
+          );
+      }
+      if (detail.status === "data-conflict") {
         return reply
           .code(409)
           .type("application/problem+json")
@@ -264,7 +279,7 @@ export function registerWorklistRoutes(
             attemptId: request.body.attemptId,
           });
       }
-      return detail;
+      return detail.detail;
     },
   );
 

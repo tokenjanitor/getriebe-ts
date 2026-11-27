@@ -4,6 +4,10 @@ import {
   encodeProcessValue,
   type ProcessData,
 } from "@getriebe/process-values";
+import {
+  clearAssignmentIssue,
+  recordAssignmentIssue,
+} from "../instances/assignment-issues.ts";
 import { applyResult, validateResult } from "../instances/data.ts";
 import { compileVersion, driveInstance } from "../instances/execution.ts";
 import {
@@ -12,6 +16,7 @@ import {
   saveProcessInstance,
 } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
+import { RecipientResolutionError } from "../worklist/recipient.ts";
 import { matchesPorts, type ServiceHandler } from "./handlers.ts";
 import {
   conflict,
@@ -332,23 +337,43 @@ export class ServiceRunner {
         );
         if (next.executedNodeId !== execution.bpmnElementId)
           throw new Error("Workflow did not accept the service result");
-        await saveProcessInstance(
-          tx,
-          await driveInstance(
+        let progressed: typeof process;
+        try {
+          progressed = await driveInstance(
             tx,
             {
               ...applyResult(process, execution.outputs, outcome.result),
               workflowSnapshot: next.instance.snapshot(),
             },
             version,
-          ),
-        );
+          );
+        } catch (error) {
+          if (!(error instanceof RecipientResolutionError)) throw error;
+          await recordAssignmentIssue(
+            tx,
+            process.id,
+            { kind: "service-task", id: execution.id },
+            error.bpmnElementId,
+            attempt.id,
+          );
+          await replaceCurrentAttempt(
+            tx,
+            execution,
+            ended(attempt, "unknown", unknownOutcome),
+          );
+          return;
+        }
+        await saveProcessInstance(tx, progressed);
         // The completed attempt is the successful audit entry and retains its historical result.
         await replaceCurrentAttempt(tx, execution, {
           ...attempt,
           state: "completed",
           result: outcome.result,
           endedAt: new Date().toISOString(),
+        });
+        await clearAssignmentIssue(tx, process.id, {
+          kind: "service-task",
+          id: execution.id,
         });
       });
     } catch (cause) {

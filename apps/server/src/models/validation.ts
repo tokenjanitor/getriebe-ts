@@ -114,7 +114,11 @@ export async function bindModelRoles(
   const diagnostics = [...inspection.report.diagnostics];
   const resolved = new Map<string, ModelRoleBinding>();
   for (const node of inspection.model.nodes) {
-    if (node.kind === "userTask" && !resolved.has(node.resourceId)) {
+    if (
+      node.kind === "userTask" &&
+      node.resourceId !== undefined &&
+      !resolved.has(node.resourceId)
+    ) {
       const role = await getRole(tx, node.resourceId);
       if (role === undefined) {
         diagnostics.push({
