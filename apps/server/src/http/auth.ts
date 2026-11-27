@@ -17,6 +17,8 @@ declare module "fastify" {
   }
 }
 
+export const sessionDurationMs = 8 * 60 * 60 * 1000;
+
 interface LoginBody {
   username: string;
   password: string;
@@ -26,7 +28,7 @@ export async function requireActor(
   tx: StorageTransaction,
   request: FastifyRequest,
 ): Promise<Account> {
-  const actor = request.session.get("actor");
+  const actor = currentSession(request);
   if (actor === undefined) {
     throw unauthorized();
   }
@@ -35,6 +37,15 @@ export async function requireActor(
     throw unauthorized();
   }
   return account;
+}
+
+export function currentSession(
+  request: FastifyRequest,
+): SessionActor | undefined {
+  const actor = request.session.get("actor");
+  return actor !== undefined && actor.expiresAt > Date.now()
+    ? actor
+    : undefined;
 }
 
 export function registerAuthRoutes(
@@ -97,6 +108,7 @@ export function registerAuthRoutes(
       const actor: SessionActor = {
         userId: account.id,
         sessionVersion: account.sessionVersion,
+        expiresAt: Date.now() + sessionDurationMs,
       };
       const active = await persistence.transaction((tx) =>
         getActiveAccount(tx, actor),

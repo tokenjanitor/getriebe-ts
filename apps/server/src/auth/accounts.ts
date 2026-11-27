@@ -16,6 +16,7 @@ export interface Account {
 export interface SessionActor {
   readonly userId: string;
   readonly sessionVersion: string;
+  readonly expiresAt: number;
 }
 
 export interface Profile {

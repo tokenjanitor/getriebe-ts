@@ -18,8 +18,12 @@ import {
   StartupConfigurationError,
 } from "./auth/bootstrap.ts";
 import { registerAdminRoutes } from "./http/admin.ts";
-import { registerAuthRoutes, requireActor } from "./http/auth.ts";
-import { registerBaselineOriginCheck } from "./http/baseline-origin.ts";
+import {
+  registerAuthRoutes,
+  requireActor,
+  sessionDurationMs,
+} from "./http/auth.ts";
+import { registerBrowserSession } from "./http/browser-session.ts";
 import { registerProblems } from "./http/problems.ts";
 
 export type StorageOptions =
@@ -43,7 +47,6 @@ export interface ServerOptions {
 }
 
 const sessionCookie = "getriebe_session";
-const sessionDuration = 8 * 60 * 60 * 1000;
 export const defaultPostgresUrl =
   "postgresql://postgres:postgres@127.0.0.1:55432/getriebe";
 
@@ -100,7 +103,6 @@ export async function createServer(
   try {
     await bootstrapAccounts(persistence, options.bootstrap ?? {});
     registerProblems(app);
-    registerBaselineOriginCheck(app);
 
     await app.register(cookie);
     await app.register(session, {
@@ -111,12 +113,13 @@ export async function createServer(
         httpOnly: true,
         secure: secureCookies,
         sameSite: "strict",
-        maxAge: sessionDuration,
+        maxAge: sessionDurationMs,
       },
       rolling: false,
       saveUninitialized: false,
     });
     await app.register(rateLimit, { global: false });
+    await registerBrowserSession(app);
 
     registerAuthRoutes(app, persistence);
     registerAdminRoutes(app, persistence);

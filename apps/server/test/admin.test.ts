@@ -7,6 +7,11 @@ import {
   retainUserReference,
 } from "../src/auth/references.ts";
 import { createServer } from "../src/index.ts";
+import {
+  type ClientSession,
+  injectCsrf,
+  sessionHeaders,
+} from "../test-support/session-client.ts";
 
 interface UserResponse {
   id: string;
@@ -19,6 +24,7 @@ async function login(app: FastifyInstance, username: string, password: string) {
   const response = await app.inject({
     method: "POST",
     url: "/api/v1/login",
+    headers: sessionHeaders(await injectCsrf(app)),
     payload: { username, password },
   });
   assert.equal(response.statusCode, 200, response.payload);
@@ -26,15 +32,15 @@ async function login(app: FastifyInstance, username: string, password: string) {
     ({ name }) => name === "getriebe_session",
   );
   assert.ok(cookie);
-  return `${cookie.name}=${cookie.value}`;
+  return injectCsrf(app, `${cookie.name}=${cookie.value}`);
 }
 
-function asUser(app: FastifyInstance, cookie: string) {
+function asUser(app: FastifyInstance, session: ClientSession) {
   return (method: Method, path: string, payload?: object) =>
     app.inject({
       method,
       url: `/api/v1${path}`,
-      headers: { cookie },
+      headers: sessionHeaders(session),
       ...(payload === undefined ? {} : { payload }),
     });
 }

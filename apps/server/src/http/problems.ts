@@ -70,6 +70,16 @@ export function registerProblems(app: FastifyInstance): void {
 
     if (
       error instanceof Error &&
+      "code" in error &&
+      (error.code === "FST_CSRF_MISSING_SECRET" ||
+        error.code === "FST_CSRF_INVALID_TOKEN")
+    ) {
+      send(reply, 403, "invalid-csrf-token", "A valid CSRF token is required");
+      return;
+    }
+
+    if (
+      error instanceof Error &&
       "statusCode" in error &&
       typeof error.statusCode === "number"
     ) {

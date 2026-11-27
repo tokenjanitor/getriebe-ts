@@ -206,6 +206,9 @@ importers:
       '@fastify/cookie':
         specifier: 11.1.5
         version: 11.1.5
+      '@fastify/csrf-protection':
+        specifier: 8.0.2
+        version: 8.0.2
       '@fastify/rate-limit':
         specifier: 11.3.0
         version: 11.3.0
@@ -353,6 +356,12 @@ packages:
 
   '@fastify/cookie@11.1.5':
     resolution: {integrity: sha512-hs7e0otf7n/lJMpt63EFdQb5/u8kO6DeexEtLPVTybSdItC6SwJ1O0vtTyWvKNR70LZcHLlsUr/y3jFpqtyWRA==}
+
+  '@fastify/csrf-protection@8.0.2':
+    resolution: {integrity: sha512-5EiY9fodwg0xvtSUrUaYZ4a2TFWpR+n+v9JRnFAJ1GIGwmfImZdqI286w9u7iK65Uq+hHU76tJqnAl8lN7sDZw==}
+
+  '@fastify/csrf@8.1.1':
+    resolution: {integrity: sha512-PWsrdJsT87+wda4M30XAOT34cpMP82rIklTYP3uAZ5VPUAa1I3vfBW1k1UfwuxdOBJaxezuqz6tzeoiXrWKqVA==}
 
   '@fastify/deepmerge@3.2.4':
     resolution: {integrity: sha512-kc8GQq5gX9RRhw0rov3DMrN8wS8yRlxJRdDzsYwwdBV/wazuVgc/1K7CKL90tlvu3RlHan6Y0R0aE3nJtBz2eQ==}
@@ -807,6 +816,14 @@ snapshots:
     dependencies:
       cookie: 2.0.2
       fastify-plugin: 6.0.1
+
+  '@fastify/csrf-protection@8.0.2':
+    dependencies:
+      '@fastify/csrf': 8.1.1
+      '@fastify/error': 4.3.0
+      fastify-plugin: 6.0.1
+
+  '@fastify/csrf@8.1.1': {}
 
   '@fastify/deepmerge@3.2.4': {}
 

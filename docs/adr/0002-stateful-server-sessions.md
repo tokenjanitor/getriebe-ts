@@ -18,7 +18,9 @@ that the account and credential version are still current before creating the
 session. The bootstrap hashes its account passwords before atomically saving
 the new installation's accounts, roles and initialization marker.
 
-The baseline local browser policy uses a SameSite cookie and rejects a
-mismatched Origin on a state-changing request when an Origin header is
-present. Login accepts JSON only and is rate-limited. The browser integration
-contract is finalized with the UI.
+The Fastify CSRF Protection plugin binds a write token to the server-side
+session. A client obtains a token before signing in and fetches a fresh version
+after login rotates the session. Writes require the token in a header. The
+server also rejects a mismatched Origin when an Origin header is present.
+Login accepts JSON and is rate-limited. An absolute deadline stored with
+the session actor makes the eight-hour limit independent of token refreshes.

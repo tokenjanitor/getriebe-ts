@@ -48,6 +48,8 @@ assumptions and local contract tests.
 
 - `GET /api/v1/health/ready` returns `{"ready":true}` once ready, or
   `{"ready":false}` and 503 if the storage check fails while running.
+- `GET /api/v1/session/csrf` returns the CSRF token for the current cookie
+  or establishes an anonymous session and issues its cookie.
 - `POST /api/v1/login` accepts a JSON object with `username` and `password`.
   It returns the current profile and establishes a session. Incorrect
   credentials return 401 with the same response for incorrect passwords and
@@ -56,12 +58,15 @@ assumptions and local contract tests.
   name, role keys and permissions.
 - `POST /api/v1/logout` invalidates the current session and returns 204.
 
-Local HTTP clients should retain the cookie from login and send it on later
-requests. Sessions are held in server memory and expire after eight hours.
-A server restart requires another login. The cookie is HTTP-only and
-SameSite=Strict. Requests that supply an Origin for a write must match the
-server origin. The browser integration contract will document any additional
-requirements as the UI is implemented.
+Use a cookie jar and request a token before login. Send the token in
+`X-CSRF-Token` along with the current cookie on every write. Login rotates
+the cookie and token. Fetch another token using the new cookie before
+subsequent writes. Profile reads require only the cookie. The application uses
+same-origin browser requests.
+
+Authenticated sessions expire eight hours after login. A server restart
+requires signing in again. The cookie is host-only, HTTP-only, SameSite=Strict
+and Secure when configured for HTTPS termination.
 
 `pnpm check` runs real HTTP tests for the authentication flow, session
 revocation, readiness, and durable restart.
