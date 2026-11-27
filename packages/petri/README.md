@@ -32,7 +32,7 @@ if (result.status === "fired") {
 
 ## Local evidence
 
-From the installed workspace, run `pnpm check` for the tests and `pnpm --filter @getriebe/petri verify:firing` for the executable model and trace comparison. The latter requires [Quint 0.34.0](https://github.com/quint-co/quint/releases/tag/v0.34.0) on `PATH` (for example, `npm install --global @informalsystems/quint@0.34.0`). The driver checks the version and uses the Rust simulator with a fixed seed.
+From the installed workspace, run `pnpm check` for the tests and `pnpm --filter @getriebe/petri verify:firing` for the executable model and trace comparison. The latter requires [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0) on `PATH` (for example, `npm install --global @informalsystems/quint@0.35.0`). The driver checks the version and uses the Rust simulator with a fixed seed.
 
 The Quint model uses one fixed net with two initial input tokens, a weighted split, a join, and independent sink transitions. Each step attempts a firing atomically. On 500 sampled traces of 12 attempts each, the model checked disjoint live token IDs, fresh allocation above the prior next ID, and preservation of the entire marking on rejected attempts. The driver replayed 100 exported traces through the TypeScript package and compared enablement, outcome and every marking. The exported traces include all five firings, rejected attempts and one branch ending while its sibling still holds a token.
 

@@ -87,7 +87,7 @@ function replay(value: unknown, coverage: Set<string>): number {
   return states.length - 1;
 }
 
-const expectedVersion = "0.34.0";
+const expectedVersion = "0.35.0";
 const version = execFileSync("quint", ["--version"], {
   encoding: "utf8",
 }).trim();
