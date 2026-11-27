@@ -239,9 +239,15 @@ importers:
 
   packages/workflow:
     dependencies:
+      '@getriebe/expressions':
+        specifier: workspace:*
+        version: link:../expressions
       '@getriebe/petri':
         specifier: workspace:*
         version: link:../petri
+      '@getriebe/process-values':
+        specifier: workspace:*
+        version: link:../process-values
 
 packages:
 

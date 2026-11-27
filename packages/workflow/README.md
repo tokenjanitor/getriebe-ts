@@ -32,3 +32,25 @@ Construction checks unique IDs within the node and flow sets, valid endpoints, e
 `instance.snapshot()` returns a string suitable for durable storage. Treat it as opaque and keep its model version alongside it. `restore(snapshot)` validates the representation against the exact definition and returns an instance owned by the new `Workflow`. The format is versioned, with compatibility across experimental releases unspecified. Snapshots belong to the application that stored them.
 
 `pnpm check` builds the library and exercises the complete sequence, completion identity, snapshot roundtrip, and invalid and rejected execution cases against its exported API. The explicit control-flow cases covered by the Petri conformance check are described in the [Petri evidence](../petri/README.md). Persistence and transaction guarantees require separate integration evidence.
+
+## Routing and iteration
+
+A workflow may use exclusive and parallel gateways. Separate splits and joins
+are represented by the node kind and its incident flows. In an exclusive split,
+the first true condition in declared outgoing-flow order wins. The optional
+default is considered after all conditions have returned false. A condition
+evaluation error stops with a typed failure, just like a decision with no
+matching or default route. Conditions use the versioned Getriebe expression
+language and the workflow's declared fields.
+
+Parallel splits activate every branch and a join consumes from each incoming
+flow. Reaching an end only closes its own branch. Graph loops use one entry
+and one regular exit, with an activity on each traversal. Graph loop shape at
+the BPMN deployment boundary also checks supported split/join nesting.
+
+Embedded steps may specify a before- or after-test activity loop. An optional
+maximum is a positive safe integer. An exit check can advance the marking
+without executing the activity. Iteration counts are retained in a snapshot.
+The embedding supplies current typed data to each advance, so a later check
+can observe changes introduced by the embedding. Human and external service
+integration uses the same workflow contracts as those activities are added.

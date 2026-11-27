@@ -16,6 +16,8 @@
     "build": "tsc --project tsconfig.json"
   },
   "dependencies": {
-    "@getriebe/petri": "workspace:*"
+    "@getriebe/petri": "workspace:*",
+    "@getriebe/expressions": "workspace:*",
+    "@getriebe/process-values": "workspace:*"
   }
 }
