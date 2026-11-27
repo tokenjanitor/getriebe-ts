@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { type TestContext, test } from "vitest";
 import { createServer } from "../src/index.ts";
 import {
   orderApprovalXml,
@@ -166,10 +166,93 @@ test("personal assignment may require a role; missing and unknown accounts rejec
   assert.deepEqual(assigned?.actions, ["complete"]);
 });
 
-test("a failed transition commits one persistent problem without consuming the triggering user task", async (t) => {
+test("a task can be personally assigned to a different account than the process starter", async (t) => {
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
+  t.onTestFinished(() => app.close());
+  const admin = await signedClient(app, "admin");
+  const reviewer = await signedClient(app, "reviewer");
+  const { user } = (await reviewer("GET", "/profile")).json<{
+    user: { id: string };
+  }>();
+  const deployment = await admin("POST", "/deployments", model(true));
+  assert.equal(deployment.statusCode, 201, deployment.payload);
+  const { modelId } = deployment.json<{ modelId: string }>();
+  const started = await admin("POST", `/models/${modelId}/instances`, {
+    data: { amount: "12", recipient: user.id },
+  });
+  assert.equal(started.statusCode, 201, started.payload);
+  const task = (await reviewer("GET", "/worklist")).json<{ items: Task[] }>()
+    .items[0];
+  assert.equal(task?.assignee?.id, user.id);
+  assert.deepEqual(task?.actions, ["complete"]);
+  assert.ok(task);
+  const detail = (await reviewer("GET", `/tasks/${task.id}`)).json<Task>();
+  const result = {
+    attemptId: detail.currentAttempt.id,
+    result: { approved: true },
+  };
+  assert.equal(
+    (await admin("POST", `/tasks/${task.id}/complete`, result)).statusCode,
+    403,
+  );
+  assert.equal(
+    (await reviewer("POST", `/tasks/${task.id}/complete`, result)).statusCode,
+    200,
+  );
+});
+
+const personalRacePostgresUrl =
+  process.env.GETRIEBE_TEST_PERSONAL_RACE_POSTGRES_URL;
+test.skipIf(personalRacePostgresUrl === undefined)(
+  "PostgreSQL: competing completions of a personal task accept at most one result",
+  async (t) => {
+    const app = await createServer({
+      storage: {
+        kind: "postgres",
+        connectionString: personalRacePostgresUrl ?? "",
+      },
+    });
+    t.onTestFinished(() => app.close());
+    const admin = await signedClient(app, "admin");
+    const requester = await signedClient(app, "requester");
+    const { user } = (await requester("GET", "/profile")).json<{
+      user: { id: string };
+    }>();
+    const deployment = await admin("POST", "/deployments", model(false));
+    assert.equal(deployment.statusCode, 201, deployment.payload);
+    const { modelId } = deployment.json<{ modelId: string }>();
+    const started = await requester("POST", `/models/${modelId}/instances`, {
+      data: { amount: "42", recipient: user.id },
+    });
+    assert.equal(started.statusCode, 201, started.payload);
+    const task = (await requester("GET", "/worklist")).json<{ items: Task[] }>()
+      .items[0];
+    assert.ok(task);
+    const detail = (await requester("GET", `/tasks/${task.id}`)).json<Task>();
+    const result = {
+      attemptId: detail.currentAttempt.id,
+      result: { approved: true },
+    };
+    const completions = await Promise.all([
+      requester("POST", `/tasks/${task.id}/complete`, result),
+      requester("POST", `/tasks/${task.id}/complete`, result),
+    ]);
+    assert.deepEqual(
+      completions.map((response) => response.statusCode).sort(),
+      [200, 409],
+    );
+  },
+);
+
+async function failedTransition(
+  t: TestContext,
+  storage:
+    | { kind: "sqlite"; path: string }
+    | { kind: "postgres"; connectionString: string },
+): Promise<void> {
+  const app = await createServer({ storage });
   t.onTestFinished(() => app.close());
   const admin = await signedClient(app, "admin");
   const requester = await signedClient(app, "requester");
@@ -229,7 +312,21 @@ test("a failed transition commits one persistent problem without consuming the t
   }>().items[0];
   assert.equal(followup?.assignee?.id, user.id);
   assert.deepEqual(followup?.actions, ["complete"]);
-});
+}
+
+test("SQLite: a failed transition commits one persistent problem without consuming the triggering task", (t) =>
+  failedTransition(t, { kind: "sqlite", path: ":memory:" }));
+
+const personalPostgresUrl =
+  process.env.GETRIEBE_TEST_PERSONAL_ASSIGNMENT_POSTGRES_URL;
+test.skipIf(personalPostgresUrl === undefined)(
+  "PostgreSQL: a failed transition commits one persistent problem without consuming the triggering task",
+  (t) =>
+    failedTransition(t, {
+      kind: "postgres",
+      connectionString: personalPostgresUrl ?? "",
+    }),
+);
 
 test("a personal task keeps its activation-time account when parallel work changes the source field", async (t) => {
   const app = await createServer({
