@@ -86,6 +86,24 @@ export async function getAccount(
   return readAccount(await tx.get("accounts", id), id);
 }
 
+export async function listAccounts(
+  tx: StorageTransaction,
+): Promise<readonly Account[]> {
+  const accounts: Account[] = [];
+  for (const { id, value } of await tx.list("accounts")) {
+    const account = readAccount(value, id);
+    if (account !== undefined) accounts.push(account);
+  }
+  return accounts;
+}
+
+export async function deleteAccount(
+  tx: StorageTransaction,
+  id: string,
+): Promise<void> {
+  await tx.delete("accounts", id);
+}
+
 export async function findAccountByUsername(
   tx: StorageTransaction,
   username: string,

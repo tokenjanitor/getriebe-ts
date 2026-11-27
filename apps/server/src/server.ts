@@ -17,6 +17,7 @@ import {
   hasInitialized,
   StartupConfigurationError,
 } from "./auth/bootstrap.ts";
+import { registerAdminRoutes } from "./http/admin.ts";
 import { registerAuthRoutes, requireActor } from "./http/auth.ts";
 import { registerBaselineOriginCheck } from "./http/baseline-origin.ts";
 import { registerProblems } from "./http/problems.ts";
@@ -118,6 +119,7 @@ export async function createServer(
     await app.register(rateLimit, { global: false });
 
     registerAuthRoutes(app, persistence);
+    registerAdminRoutes(app, persistence);
     app.get("/api/v1/health/ready", async (_request, reply) => {
       let ready: boolean;
       try {

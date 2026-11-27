@@ -65,3 +65,25 @@ requirements as the UI is implemented.
 
 `pnpm check` runs real HTTP tests for the authentication flow, session
 revocation, readiness, and durable restart.
+
+## User and role administration
+
+The administrator can create, read, change, disable, and delete users under
+`/api/v1/users`. Change your password at `POST /api/v1/profile/password`
+using `currentPassword` and `newPassword`. Administrators can reset another
+user's password at `POST /api/v1/users/{userId}/password`. Either password
+change invalidates that user's sessions. Disabling a user also invalidates
+their sessions.
+
+Use `PUT /api/v1/users/{userId}/roles` with a complete `roles` list to update
+role membership. The administrative `administrator` flag is independent of
+the optional `permissions` list. That list configures the global
+`model_manage` and `process_start` permissions. Neither grants a
+task's required role implicitly.
+
+Role keys are case-sensitive ASCII XML NCNames, up to 128 characters. They
+do not change when a role is renamed. Roles referenced by users or retained
+workflow history, and users referenced by process history, cannot be deleted.
+At least one active administrator remains available. User and role lists
+allow a 1–100 item page size, defaulting to 25. Follow the opaque
+`nextCursor` on the same list endpoint.
