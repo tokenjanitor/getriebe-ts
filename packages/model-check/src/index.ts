@@ -1,0 +1,373 @@
+import type { BpmnModel } from "@getriebe/bpmn";
+import { type CheckStep, compile } from "./compile.js";
+import {
+  type BehaviorLimits,
+  explore,
+  isCompleted,
+  type State,
+} from "./explore.js";
+
+export type { CheckStep } from "./compile.js";
+export type { BehaviorLimits } from "./explore.js";
+
+export const checkerVersion = "marking-search/v1";
+export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
+  maxStates: 1_000,
+  maxTransitions: 10_000,
+  maxLiveTokens: 64,
+});
+
+const properties = [
+  "deadlock-freedom",
+  "option-to-complete",
+  "clean-completion",
+  "element-executability",
+  "xor-route-coverage",
+] as const;
+export type BehaviorProperty = (typeof properties)[number];
+export type BehaviorResult = "proven" | "violated" | "unknown" | "not_checked";
+
+export interface Counterexample {
+  readonly kind: "concrete" | "abstract";
+  readonly steps: readonly CheckStep[];
+  readonly elementId?: string;
+}
+
+export interface BehavioralCheck {
+  readonly property: BehaviorProperty;
+  readonly result: BehaviorResult;
+  readonly message: string;
+  readonly assumptions: readonly string[];
+  readonly limits: BehaviorLimits;
+  readonly counterexample?: Counterexample;
+}
+
+export interface BehaviorReport {
+  readonly checkerVersion: string;
+  readonly behavioralChecks: readonly BehavioralCheck[];
+  readonly exploredStates: number;
+  readonly exploredTransitions: number;
+  readonly closed: boolean;
+}
+
+export interface BehaviorDiagnostic {
+  readonly severity: "error" | "warning";
+  readonly code: string;
+  readonly message: string;
+  readonly elementId?: string;
+}
+
+const assumptions = Object.freeze([
+  "The input is a structurally accepted Getriebe BPMN model.",
+  "The model counts control-flow tokens. It omits token IDs, concrete data, task waiting, storage and execution capacity.",
+  "Tasks can complete successfully and conditions can be evaluated. Technical errors, timing and fair scheduling are outside this check.",
+  "Non-literal expressions and data-dependent loop exits are overapproximated. Each enabled control-flow action can be scheduled.",
+]);
+
+interface Previous {
+  readonly source: State;
+  readonly step: CheckStep;
+}
+
+type Paths = ReadonlyMap<State, Previous | undefined>;
+
+interface Witness {
+  readonly state: State;
+  readonly step?: CheckStep;
+  readonly uncertain?: boolean;
+}
+
+function pathsFrom(initial: State, exact: boolean): Paths {
+  const seen = new Map<State, Previous | undefined>([[initial, undefined]]);
+  const queue = [initial];
+  for (const source of queue) {
+    for (const { action, target } of source.edges) {
+      if (
+        target === undefined ||
+        seen.has(target) ||
+        (exact && action.abstract)
+      )
+        continue;
+      seen.set(target, { source, step: action.step });
+      queue.push(target);
+    }
+  }
+  return seen;
+}
+
+function trace(paths: Paths, state: State): CheckStep[] {
+  const steps: CheckStep[] = [];
+  for (
+    let entry = paths.get(state);
+    entry !== undefined;
+    entry = paths.get(entry.source)
+  )
+    steps.push(entry.step);
+  return steps.reverse();
+}
+
+function canFinish(
+  states: readonly State[],
+  exact: boolean,
+): ReadonlySet<State> {
+  const previous = new Map<State, State[]>();
+  const queue = states.filter(isCompleted);
+  const seen = new Set(queue);
+  for (const source of states) {
+    for (const { action, target } of source.edges) {
+      if (target === undefined || (exact && action.abstract)) continue;
+      const inputs = previous.get(target);
+      if (inputs === undefined) previous.set(target, [source]);
+      else inputs.push(source);
+    }
+  }
+  for (const state of queue) {
+    for (const source of previous.get(state) ?? []) {
+      if (seen.has(source)) continue;
+      seen.add(source);
+      queue.push(source);
+    }
+  }
+  return seen;
+}
+
+function validateLimits(options: Partial<BehaviorLimits>): BehaviorLimits {
+  const limits = Object.freeze({ ...defaultBehaviorLimits, ...options });
+  for (const [key, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < (key === "maxStates" ? 0 : 1)) {
+      throw new RangeError(`Invalid behavior check limit ${key}`);
+    }
+  }
+  return limits;
+}
+
+export function checkModelBehavior(
+  model: BpmnModel,
+  options: Partial<BehaviorLimits> = {},
+): BehaviorReport {
+  const limits = validateLimits(options);
+  function check(
+    property: BehaviorProperty,
+    result: BehaviorResult,
+    message: string,
+    counterexample?: Counterexample,
+  ): BehavioralCheck {
+    return {
+      property,
+      result,
+      message,
+      assumptions,
+      limits,
+      ...(counterexample === undefined ? {} : { counterexample }),
+    };
+  }
+  if (limits.maxStates === 0) {
+    return {
+      checkerVersion,
+      behavioralChecks: properties.map((property) =>
+        check(property, "not_checked", "Behavior check was disabled"),
+      ),
+      exploredStates: 0,
+      exploredTransitions: 0,
+      closed: false,
+    };
+  }
+  const search = explore(compile(model), limits);
+  const all = pathsFrom(search.initial, false);
+  const exact = pathsFrom(search.initial, true);
+  const blocked = search.states.filter(
+    (state) =>
+      state.expanded && state.edges.length === 0 && !isCompleted(state),
+  );
+  const lostControl = search.states.filter(
+    (state) => !state.ended && state.marking.size === 0,
+  );
+  const knownNodes = new Set<string>();
+  const possibleNodes = new Set<string>();
+  const routingErrors: Witness[] = [];
+
+  function isConcrete(witness: Witness): boolean {
+    return exact.has(witness.state) && witness.uncertain !== true;
+  }
+
+  function example(witness: Witness): Counterexample {
+    const { state, step } = witness;
+    const concrete = isConcrete(witness);
+    const steps = trace(concrete ? exact : all, state);
+    if (step !== undefined) steps.push(step);
+    const elementId = steps.at(-1)?.elementId;
+    return {
+      kind: concrete ? "concrete" : "abstract",
+      steps,
+      ...(elementId === undefined ? {} : { elementId }),
+    };
+  }
+
+  for (const state of search.states) {
+    for (const { action } of state.edges) {
+      if (action.step.outcome === "no-route")
+        routingErrors.push({
+          state,
+          step: action.step,
+          uncertain: action.abstract,
+        });
+      if (action.step.outcome === "skip") continue;
+      possibleNodes.add(action.step.elementId);
+      if (exact.has(state) && !action.abstract)
+        knownNodes.add(action.step.elementId);
+    }
+  }
+
+  function universal(
+    property: BehaviorProperty,
+    witnesses: readonly Witness[],
+    passes: string,
+    fails: string,
+  ): BehavioralCheck {
+    const concrete = witnesses.find(isConcrete);
+    if (concrete !== undefined)
+      return check(property, "violated", fails, example(concrete));
+    const possible = witnesses[0];
+    if (possible !== undefined)
+      return check(
+        property,
+        "unknown",
+        `The abstraction permits a counterexample: ${fails}`,
+        example(possible),
+      );
+    return search.closed
+      ? check(property, "proven", passes)
+      : check(
+          property,
+          "unknown",
+          "Exploration did not close within the configured bounds",
+        );
+  }
+
+  const deadlocks = blocked.map((state) => ({ state }));
+  const optionFrom = search.closed
+    ? canFinish(search.states, false)
+    : undefined;
+  const exactOptionFrom = search.closed
+    ? canFinish(search.states, true)
+    : undefined;
+  const noCompletion =
+    optionFrom === undefined
+      ? deadlocks
+      : search.states
+          .filter((state) => !optionFrom.has(state))
+          .map((state) => ({ state }));
+  let completion = universal(
+    "option-to-complete",
+    [...noCompletion, ...routingErrors],
+    "Completion is possible from every reachable state",
+    "A reachable state has no continuation to completion",
+  );
+  if (
+    completion.result === "proven" &&
+    exactOptionFrom?.size !== search.states.length
+  ) {
+    completion = check(
+      "option-to-complete",
+      "unknown",
+      "Some completion paths require abstract choices",
+    );
+  }
+  const unreachable = search.closed
+    ? model.nodes.find(({ id }) => !possibleNodes.has(id))
+    : undefined;
+  const missingExample = model.nodes.find(({ id }) => !knownNodes.has(id));
+  const executable =
+    unreachable !== undefined
+      ? check(
+          "element-executability",
+          "violated",
+          "An executable element is unreachable in the closed control-flow graph",
+          { kind: "concrete", steps: [], elementId: unreachable.id },
+        )
+      : missingExample !== undefined
+        ? check(
+            "element-executability",
+            "unknown",
+            `Element ${missingExample.id} lacks a concrete execution witness`,
+          )
+        : check(
+            "element-executability",
+            "proven",
+            "Every executable element has a concrete execution witness",
+          );
+
+  return {
+    checkerVersion,
+    behavioralChecks: [
+      universal(
+        "deadlock-freedom",
+        deadlocks,
+        "No reachable non-completed marking is stuck",
+        "A reachable non-completed marking has no enabled action",
+      ),
+      completion,
+      universal(
+        "clean-completion",
+        lostControl.map((state) => ({ state })),
+        "Every reachable empty marking follows an End Event",
+        "All control-flow tokens disappear without an End Event",
+      ),
+      executable,
+      universal(
+        "xor-route-coverage",
+        routingErrors,
+        "Every reachable XOR decision has a route after successful condition evaluation",
+        "A reachable XOR decision has no selected route and no default",
+      ),
+    ],
+    exploredStates: search.states.length,
+    exploredTransitions: search.transitions,
+    closed: search.closed,
+  };
+}
+
+export function deploymentDecision(
+  structure: "valid" | "invalid" | "unknown",
+  report?: BehaviorReport,
+): {
+  readonly deployable: boolean;
+  readonly diagnostics: readonly BehaviorDiagnostic[];
+} {
+  if (structure !== "valid") {
+    return {
+      deployable: false,
+      diagnostics: [
+        {
+          severity: "error",
+          code: `structure-${structure}`,
+          message: "Deployment requires confirmed supported structure",
+        },
+      ],
+    };
+  }
+  const diagnostics: BehaviorDiagnostic[] = [];
+  if (report === undefined)
+    diagnostics.push({
+      severity: "warning",
+      code: "behavior-not-checked",
+      message: "Behavior was not checked",
+    });
+  for (const check of report?.behavioralChecks ?? []) {
+    if (check.result === "proven") continue;
+    const elementId = check.counterexample?.elementId;
+    diagnostics.push({
+      severity:
+        check.result === "violated" && check.counterexample?.kind === "concrete"
+          ? "error"
+          : "warning",
+      code: `behavior-${check.property}-${check.result}`,
+      message: check.message,
+      ...(elementId === undefined ? {} : { elementId }),
+    });
+  }
+  return {
+    deployable: !diagnostics.some(({ severity }) => severity === "error"),
+    diagnostics,
+  };
+}

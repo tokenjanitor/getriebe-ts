@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { BPMN_NAMESPACE, type BpmnModel, importBpmn } from "@getriebe/bpmn";
+import {
+  type BehaviorProperty,
+  type BehaviorReport,
+  checkModelBehavior,
+  deploymentDecision,
+} from "@getriebe/model-check";
+
+const language =
+  "https://tokenjanitor.github.io/getriebe/languages/expression/v1";
+const start = '<bpmn:startEvent id="start"/>';
+const end = '<bpmn:endEvent id="end"/>';
+const secondEnd = '<bpmn:endEvent id="second"/>';
+
+function model(body: string, roots = ""): BpmnModel {
+  const result =
+    importBpmn(`<bpmn:definitions xmlns:bpmn="${BPMN_NAMESPACE}" xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test" expressionLanguage="${language}">
+  ${roots}
+  <bpmn:process isExecutable="true" id="Test">${body}</bpmn:process>
+  </bpmn:definitions>`);
+  assert.equal(result.status, "valid", JSON.stringify(result.diagnostics));
+  return result.model;
+}
+
+function flow(
+  id: string,
+  source: string,
+  target: string,
+  condition?: string,
+): string {
+  const expression =
+    condition === undefined
+      ? ""
+      : `<bpmn:conditionExpression>${condition}</bpmn:conditionExpression>`;
+  return `<bpmn:sequenceFlow id="${id}" sourceRef="${source}" targetRef="${target}">${expression}</bpmn:sequenceFlow>`;
+}
+
+function sequence(): BpmnModel {
+  return model(start + end + flow("fromStart", "start", "end"));
+}
+
+function finding(report: BehaviorReport, property: BehaviorProperty) {
+  const found = report.behavioralChecks.find(
+    (check) => check.property === property,
+  );
+  assert.ok(found);
+  return found;
+}
+
+function exclusive(first: string, next: string, typed = false): BpmnModel {
+  return model(
+    start +
+      '<bpmn:exclusiveGateway id="choose"/>' +
+      end +
+      secondEnd +
+      (typed ? '<bpmn:property id="approved" itemSubjectRef="Flag"/>' : "") +
+      flow("route", "start", "choose") +
+      flow("primary", "choose", "end", first) +
+      flow("secondary", "choose", "second", next),
+    typed ? '<bpmn:itemDefinition id="Flag" structureRef="xs:boolean"/>' : "",
+  );
+}
+
+test("closed finite sequence and independent parallel ends establish their control-flow properties", () => {
+  const fork = model(
+    start +
+      '<bpmn:parallelGateway id="fork"/>' +
+      end +
+      secondEnd +
+      flow("beginFork", "start", "fork") +
+      flow("firstBranch", "fork", "end") +
+      flow("secondBranch", "fork", "second"),
+  );
+  for (const input of [sequence(), fork]) {
+    const report = checkModelBehavior(input);
+    assert.equal(report.closed, true);
+    assert.ok(
+      report.behavioralChecks.every((check) => check.result === "proven"),
+    );
+    assert.deepEqual(deploymentDecision("valid", report), {
+      deployable: true,
+      diagnostics: [],
+    });
+  }
+});
+
+test("valid structure with a literal XOR failure exposes a concrete trace and blocks deployment", () => {
+  const report = checkModelBehavior(exclusive("false", "false"));
+  const routing = finding(report, "xor-route-coverage");
+  assert.equal(routing.result, "violated");
+  assert.deepEqual(routing.counterexample, {
+    kind: "concrete",
+    elementId: "choose",
+    steps: [
+      { elementId: "start" },
+      { elementId: "choose", outcome: "no-route" },
+    ],
+  });
+  assert.equal(finding(report, "option-to-complete").result, "violated");
+  const deployment = deploymentDecision("valid", report);
+  assert.equal(deployment.deployable, false);
+  assert.ok(
+    deployment.diagnostics.some(
+      (issue) => issue.severity === "error" && issue.elementId === "choose",
+    ),
+  );
+});
+
+test("dynamic branches retain a potential no-route trace without claiming a concrete violation", () => {
+  const report = checkModelBehavior(
+    exclusive("approved", "approved = false", true),
+  );
+  const routing = finding(report, "xor-route-coverage");
+  assert.equal(routing.result, "unknown");
+  assert.equal(routing.counterexample?.kind, "abstract");
+  assert.equal(routing.counterexample?.elementId, "choose");
+  assert.equal(finding(report, "option-to-complete").result, "unknown");
+  assert.equal(finding(report, "element-executability").result, "unknown");
+  const deployment = deploymentDecision("valid", report);
+  assert.equal(deployment.deployable, true);
+  assert.ok(
+    deployment.diagnostics.length > 0 &&
+      deployment.diagnostics.every((issue) => issue.severity === "warning"),
+  );
+});
+
+test("an always-true unbounded task loop is not structurally deadlocked but cannot complete", () => {
+  const input = model(
+    start +
+      `<bpmn:userTask id="review">
+      <bpmn:potentialOwner><bpmn:resourceRef>reviewers</bpmn:resourceRef></bpmn:potentialOwner>
+      <bpmn:standardLoopCharacteristics testBefore="false"><bpmn:loopCondition>true</bpmn:loopCondition></bpmn:standardLoopCharacteristics>
+      </bpmn:userTask>` +
+      end +
+      flow("startReview", "start", "review") +
+      flow("finish", "review", "end"),
+    '<bpmn:resource id="reviewers"/>',
+  );
+  const report = checkModelBehavior(input);
+  assert.equal(finding(report, "deadlock-freedom").result, "proven");
+  assert.equal(finding(report, "option-to-complete").result, "violated");
+  assert.equal(
+    finding(report, "element-executability").counterexample?.elementId,
+    "end",
+  );
+});
+
+test("bounded and skipped checks warn, but unknown or unsupported structure blocks", () => {
+  const limited = checkModelBehavior(sequence(), { maxStates: 1 });
+  assert.equal(limited.closed, false);
+  assert.equal(limited.exploredStates, 1);
+  assert.equal(finding(limited, "deadlock-freedom").result, "unknown");
+  assert.equal(deploymentDecision("valid", limited).deployable, true);
+  const omitted = checkModelBehavior(sequence(), { maxStates: 0 });
+  assert.ok(
+    omitted.behavioralChecks.every((check) => check.result === "not_checked"),
+  );
+  assert.ok(
+    deploymentDecision("valid", omitted).diagnostics.every(
+      (diagnostic) => diagnostic.severity === "warning",
+    ),
+  );
+  assert.equal(deploymentDecision("valid", omitted).deployable, true);
+  assert.equal(deploymentDecision("unknown", limited).deployable, false);
+  assert.equal(deploymentDecision("invalid").deployable, false);
+});
+
+test("preserves an established XOR violation when another path exhausts the search budget", () => {
+  const input = model(
+    start +
+      '<bpmn:parallelGateway id="fork"/><bpmn:exclusiveGateway id="choose"/>' +
+      end +
+      secondEnd +
+      '<bpmn:endEvent id="sibling"/>' +
+      flow("beginFork", "start", "fork") +
+      flow("firstBranch", "fork", "choose") +
+      flow("siblingBranch", "fork", "sibling") +
+      flow("primary", "choose", "end", "false") +
+      flow("secondary", "choose", "second", "false"),
+  );
+  const report = checkModelBehavior(input, { maxTransitions: 3 });
+  assert.equal(report.closed, false);
+  assert.equal(finding(report, "xor-route-coverage").result, "violated");
+  assert.equal(finding(report, "deadlock-freedom").result, "unknown");
+  assert.equal(deploymentDecision("valid", report).deployable, false);
+});
+
+test("a later true guard never takes priority over an earlier true guard", () => {
+  const report = checkModelBehavior(exclusive("true", "true"));
+  assert.equal(finding(report, "xor-route-coverage").result, "proven");
+  const execution = finding(report, "element-executability");
+  assert.equal(execution.result, "violated");
+  assert.equal(execution.counterexample?.elementId, "second");
+});

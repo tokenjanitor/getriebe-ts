@@ -246,6 +246,15 @@ importers:
         specifier: 3.0.1
         version: 3.0.1
 
+  packages/model-check:
+    dependencies:
+      '@getriebe/bpmn':
+        specifier: workspace:*
+        version: link:../bpmn
+      '@getriebe/petri':
+        specifier: workspace:*
+        version: link:../petri
+
   packages/persistence:
     dependencies:
       pg:

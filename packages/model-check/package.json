@@ -1,0 +1,22 @@
+{
+  "name": "@getriebe/model-check",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@getriebe/bpmn": "workspace:*",
+    "@getriebe/petri": "workspace:*"
+  }
+}
