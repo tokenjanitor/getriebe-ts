@@ -1,0 +1,98 @@
+import type { ValueKind } from "@getriebe/process-values";
+
+export interface BpmnExpression {
+  readonly source: string;
+  readonly language: string;
+}
+
+export interface BpmnActivityLoop {
+  readonly testBefore: boolean;
+  readonly maximum?: number;
+  readonly condition: BpmnExpression;
+}
+
+export interface BpmnDataInput {
+  readonly name: string;
+  readonly kind: ValueKind;
+  readonly source: string;
+}
+
+export interface BpmnDataOutput {
+  readonly name: string;
+  readonly kind: ValueKind;
+  readonly target: string;
+}
+
+interface BpmnTask {
+  readonly id: string;
+  readonly loop?: BpmnActivityLoop;
+  readonly inputs: readonly BpmnDataInput[];
+  readonly outputs: readonly BpmnDataOutput[];
+}
+
+export type BpmnNode =
+  | { readonly id: string; readonly kind: "start" | "end" | "and" }
+  | {
+      readonly id: string;
+      readonly kind: "xor";
+      readonly defaultFlowId?: string;
+    }
+  | (BpmnTask & { readonly kind: "userTask"; readonly resourceId: string })
+  | (BpmnTask & { readonly kind: "serviceTask"; readonly handler: string });
+
+export interface BpmnFlow {
+  readonly id: string;
+  readonly source: string;
+  readonly target: string;
+  readonly condition?: BpmnExpression;
+}
+
+export type BpmnCapability =
+  | "sequence"
+  | "xor"
+  | "and"
+  | "graph-loop"
+  | "activity-loop"
+  | "user-task"
+  | "service-task"
+  | "typed-data"
+  | "expressions";
+
+export interface BpmnModel {
+  readonly targetNamespace: string;
+  readonly processId: string;
+  readonly originalXml: string;
+  readonly hasDiagram: boolean;
+  readonly nodes: readonly BpmnNode[];
+  readonly flows: readonly BpmnFlow[];
+  readonly fields: Readonly<Record<string, ValueKind>>;
+  readonly resources: readonly {
+    readonly id: string;
+    readonly name?: string;
+  }[];
+  readonly requiredCapabilities: readonly BpmnCapability[];
+}
+
+export interface BpmnDiagnostic {
+  readonly severity: "error";
+  readonly code: string;
+  readonly message: string;
+  readonly elementId?: string;
+  readonly line?: number;
+  readonly column?: number;
+}
+
+export type BpmnImportResult =
+  | {
+      readonly status: "valid";
+      readonly model: BpmnModel;
+      readonly diagnostics: readonly [];
+    }
+  | {
+      readonly status: "invalid";
+      readonly diagnostics: readonly BpmnDiagnostic[];
+    };
+
+export interface BpmnImportOptions {
+  readonly availableCapabilities?: ReadonlySet<BpmnCapability>;
+}

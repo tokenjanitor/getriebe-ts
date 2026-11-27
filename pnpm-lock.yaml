@@ -219,6 +219,18 @@ importers:
         specifier: 5.12.8
         version: 5.12.8
 
+  packages/bpmn:
+    dependencies:
+      '@getriebe/expressions':
+        specifier: workspace:*
+        version: link:../expressions
+      '@getriebe/process-values':
+        specifier: workspace:*
+        version: link:../process-values
+      '@xmldom/xmldom':
+        specifier: 0.9.12
+        version: 0.9.12
+
   packages/expressions:
     dependencies:
       '@getriebe/process-values':
@@ -510,6 +522,10 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
+
+  '@xmldom/xmldom@0.9.12':
+    resolution: {integrity: sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A==}
+    engines: {node: '>=14.6'}
 
   abstract-logging@2.0.1:
     resolution: {integrity: sha512-2BjRTZxTPvheOvGbBslFSYOUkr+SjPtOnrLP33f+VIWLzezQpZcqVg7ja3L4dBXmzzgwT+a029jRx5PCi3JuiA==}
@@ -908,6 +924,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
+
+  '@xmldom/xmldom@0.9.12': {}
 
   abstract-logging@2.0.1: {}
 

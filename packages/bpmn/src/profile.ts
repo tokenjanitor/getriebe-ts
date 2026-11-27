@@ -1,0 +1,554 @@
+import { compileExpression, EXPRESSION_LANGUAGE } from "@getriebe/expressions";
+import type { ValueKind } from "@getriebe/process-values";
+import type {
+  BpmnActivityLoop,
+  BpmnDataInput,
+  BpmnDataOutput,
+  BpmnDiagnostic,
+  BpmnExpression,
+} from "./model.js";
+import {
+  attr,
+  BPMN_NAMESPACE,
+  checkAttributes,
+  checkChildren,
+  children,
+  type Element,
+  error,
+  named,
+  qname,
+  XSD_NAMESPACE,
+  XSI_NAMESPACE,
+} from "./xml.js";
+
+const XPATH = "http://www.w3.org/1999/XPath";
+
+export interface ReadContext {
+  readonly issues: BpmnDiagnostic[];
+  readonly namespace: string;
+  readonly language: string | undefined;
+  readonly itemTypes: ReadonlyMap<string, ValueKind>;
+  readonly fields: Readonly<Record<string, ValueKind>>;
+  readonly resourceIds: ReadonlySet<string>;
+}
+
+function isValueKind(type: string): type is ValueKind {
+  return (
+    type === "long" ||
+    type === "decimal" ||
+    type === "boolean" ||
+    type === "string"
+  );
+}
+
+export function localRef(
+  value: string,
+  element: Element,
+  namespace: string,
+): string | undefined {
+  const reference = qname(value, element, namespace);
+  return reference?.namespace === namespace ? reference.local : undefined;
+}
+
+export function required(
+  element: Element,
+  name: string,
+  issues: BpmnDiagnostic[],
+): string | undefined {
+  const value = attr(element, name);
+  if (value !== undefined && value.trim() !== "") return value;
+  error(
+    issues,
+    "missing-attribute",
+    `Expected ${name} on ${element.localName}`,
+    element,
+  );
+  return;
+}
+
+function xmlBoolean(
+  node: Element,
+  name: string,
+  issues: BpmnDiagnostic[],
+): boolean {
+  const value = attr(node, name);
+  if (value === "true" || value === "1") return true;
+  if (value !== undefined && value !== "false" && value !== "0")
+    error(
+      issues,
+      "invalid-attribute",
+      `Expected an XML boolean for ${name}`,
+      node,
+    );
+  return false;
+}
+
+export function readItemTypes(
+  definitions: Element,
+  issues: BpmnDiagnostic[],
+): ReadonlyMap<string, ValueKind> {
+  const types = new Map<string, ValueKind>();
+  for (const item of named(definitions, "itemDefinition")) {
+    checkAttributes(
+      item,
+      ["id", "structureRef", "itemKind", "isCollection"],
+      issues,
+    );
+    checkChildren(item, ["documentation"], issues);
+    const id = required(item, "id", issues);
+    const ref = required(item, "structureRef", issues);
+    const type =
+      ref === undefined
+        ? undefined
+        : qname(ref, item, item.lookupNamespaceURI(null));
+    const itemKind = attr(item, "itemKind");
+    if (
+      type?.namespace !== XSD_NAMESPACE ||
+      !isValueKind(type.local) ||
+      xmlBoolean(item, "isCollection", issues) ||
+      (itemKind !== undefined && itemKind !== "Information")
+    ) {
+      error(
+        issues,
+        "unsupported-data-type",
+        "Expected a scalar XML Schema string, boolean, long or decimal",
+        item,
+      );
+      continue;
+    }
+    if (id !== undefined) types.set(id, type.local);
+  }
+  return types;
+}
+
+function fieldType(
+  element: Element,
+  context: Pick<ReadContext, "namespace" | "itemTypes" | "issues">,
+): ValueKind | undefined {
+  const ref = required(element, "itemSubjectRef", context.issues);
+  const id =
+    ref === undefined ? undefined : localRef(ref, element, context.namespace);
+  const type = id === undefined ? undefined : context.itemTypes.get(id);
+  if (type === undefined)
+    error(
+      context.issues,
+      "unsupported-data-type",
+      "Expected a local scalar ItemDefinition reference",
+      element,
+    );
+  return type;
+}
+
+export function readFields(
+  process: Element,
+  context: Pick<ReadContext, "namespace" | "itemTypes" | "issues">,
+): Readonly<Record<string, ValueKind>> {
+  const fields = new Map<string, ValueKind>();
+  for (const node of children(process)) {
+    if (
+      node.namespaceURI !== BPMN_NAMESPACE ||
+      (node.localName !== "dataObject" && node.localName !== "property")
+    )
+      continue;
+    checkAttributes(
+      node,
+      ["id", "name", "itemSubjectRef", "isCollection"],
+      context.issues,
+    );
+    checkChildren(node, ["documentation"], context.issues);
+    const id = required(node, "id", context.issues);
+    const type = fieldType(node, context);
+    if (xmlBoolean(node, "isCollection", context.issues)) {
+      error(
+        context.issues,
+        "unsupported-data-type",
+        "Collections are outside the typed data profile",
+        node,
+      );
+    } else if (id !== undefined && type !== undefined) {
+      fields.set(id, type);
+    }
+  }
+  return Object.fromEntries(fields);
+}
+
+export function readExpression(
+  element: Element,
+  context: ReadContext,
+  expectedKind: ValueKind,
+): BpmnExpression | undefined {
+  checkAttributes(element, ["id", "language"], context.issues, [
+    { namespace: XSI_NAMESPACE, local: "type" },
+  ]);
+  checkChildren(element, [], context.issues);
+  const type = element.getAttributeNS(XSI_NAMESPACE, "type");
+  if (type !== null) {
+    const resolved = qname(type, element, element.lookupNamespaceURI(null));
+    if (
+      resolved?.namespace !== BPMN_NAMESPACE ||
+      resolved.local !== "tFormalExpression"
+    ) {
+      error(
+        context.issues,
+        "unsupported-expression-type",
+        "Expected a BPMN FormalExpression",
+        element,
+      );
+      return;
+    }
+  }
+  const source = element.textContent ?? "";
+  const language = attr(element, "language") ?? context.language ?? XPATH;
+  if (language !== EXPRESSION_LANGUAGE) {
+    error(
+      context.issues,
+      "unsupported-expression-language",
+      `Unsupported expression language: ${language}`,
+      element,
+    );
+    return;
+  }
+  try {
+    compileExpression({
+      source,
+      language,
+      expectedKind,
+      fields: context.fields,
+    });
+    return { source, language };
+  } catch (problem) {
+    error(
+      context.issues,
+      "invalid-expression",
+      problem instanceof Error
+        ? problem.message
+        : "Expression could not be compiled",
+      element,
+    );
+    return;
+  }
+}
+
+export function readActivityLoop(
+  element: Element,
+  context: ReadContext,
+): BpmnActivityLoop | undefined {
+  const loops = named(element, "standardLoopCharacteristics");
+  if (loops.length === 0) return;
+  const loop = loops[0];
+  if (!loop || loops.length !== 1) {
+    error(
+      context.issues,
+      "unsupported-activity-loop",
+      "An activity may have one Standard Loop",
+      element,
+    );
+    return;
+  }
+  checkAttributes(loop, ["id", "testBefore", "loopMaximum"], context.issues);
+  checkChildren(loop, ["loopCondition", "documentation"], context.issues);
+  const testBefore = xmlBoolean(loop, "testBefore", context.issues);
+  const limit = attr(loop, "loopMaximum");
+  const maximum = limit === undefined ? undefined : Number(limit);
+  if (
+    limit !== undefined &&
+    (!/^[+]?[0-9]+$/.test(limit.trim()) ||
+      maximum === undefined ||
+      !Number.isSafeInteger(maximum) ||
+      maximum < 1)
+  ) {
+    error(
+      context.issues,
+      "invalid-loop-maximum",
+      "Expected a positive safe integer loop maximum",
+      loop,
+    );
+    return;
+  }
+  const conditions = named(loop, "loopCondition");
+  const condition = conditions[0];
+  if (conditions.length !== 1 || !condition) {
+    error(
+      context.issues,
+      "missing-loop-condition",
+      "A Standard Loop requires one condition",
+      loop,
+    );
+    return;
+  }
+  const expression = readExpression(condition, context, "boolean");
+  return (
+    expression && {
+      testBefore,
+      ...(maximum === undefined ? {} : { maximum }),
+      condition: expression,
+    }
+  );
+}
+
+export function readResource(
+  element: Element,
+  context: ReadContext,
+): string | undefined {
+  const owners = named(element, "potentialOwner");
+  const owner = owners[0];
+  if (owners.length !== 1 || !owner) {
+    error(
+      context.issues,
+      "invalid-potential-owner",
+      "A User Task requires exactly one Potential Owner",
+      element,
+    );
+    return;
+  }
+  checkAttributes(owner, ["id", "name"], context.issues);
+  checkChildren(owner, ["resourceRef", "documentation"], context.issues);
+  const references = named(owner, "resourceRef");
+  const reference = references[0];
+  if (references.length !== 1 || !reference) {
+    error(
+      context.issues,
+      "invalid-resource-reference",
+      "Expected one model-local Resource reference",
+      owner,
+    );
+    return;
+  }
+  checkAttributes(reference, [], context.issues);
+  checkChildren(reference, [], context.issues);
+  const id = localRef(
+    reference.textContent ?? "",
+    reference,
+    context.namespace,
+  );
+  if (id === undefined || !context.resourceIds.has(id)) {
+    error(
+      context.issues,
+      "invalid-resource-reference",
+      "Potential Owner must reference a Resource in this document",
+      reference,
+    );
+    return;
+  }
+  return id;
+}
+
+interface TaskPort {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: ValueKind;
+}
+
+function readPorts(
+  io: Element | undefined,
+  direction: "input" | "output",
+  context: ReadContext,
+): Map<string, TaskPort> {
+  const ports = new Map<string, TaskPort>();
+  if (!io) return ports;
+  const names = new Set<string>();
+  const portName = direction === "input" ? "dataInput" : "dataOutput";
+  for (const node of named(io, portName)) {
+    checkAttributes(
+      node,
+      ["id", "name", "itemSubjectRef", "isCollection"],
+      context.issues,
+    );
+    checkChildren(node, ["documentation"], context.issues);
+    const id = required(node, "id", context.issues);
+    const kind = fieldType(node, context);
+    const name = attr(node, "name") ?? id;
+    if (
+      xmlBoolean(node, "isCollection", context.issues) ||
+      !name ||
+      names.has(name)
+    ) {
+      error(
+        context.issues,
+        "invalid-task-port",
+        "Expected a uniquely named scalar task port",
+        node,
+      );
+    } else if (id && kind) {
+      ports.set(id, { id, name, kind });
+      names.add(name);
+    }
+  }
+  const setName = direction === "input" ? "inputSet" : "outputSet";
+  const refName = direction === "input" ? "dataInputRefs" : "dataOutputRefs";
+  const sets = named(io, setName);
+  const set = sets[0];
+  if (sets.length !== 1 || !set) {
+    error(
+      context.issues,
+      "invalid-task-io-set",
+      `Expected exactly one ${setName}`,
+      io,
+    );
+    return ports;
+  }
+  checkAttributes(set, ["id", "name"], context.issues);
+  checkChildren(set, [refName, "documentation"], context.issues);
+  const seen = new Set<string>();
+  for (const reference of named(set, refName)) {
+    checkAttributes(reference, [], context.issues);
+    checkChildren(reference, [], context.issues);
+    const id = localRef(
+      reference.textContent ?? "",
+      reference,
+      context.namespace,
+    );
+    if (id === undefined || !ports.has(id) || seen.has(id)) {
+      error(
+        context.issues,
+        "invalid-task-io-set",
+        `Set must reference each ${portName} once`,
+        reference,
+      );
+    } else seen.add(id);
+  }
+  if (seen.size !== ports.size)
+    error(
+      context.issues,
+      "invalid-task-io-set",
+      `Set must reference every ${portName}`,
+      set,
+    );
+  return ports;
+}
+
+function association(
+  element: Element,
+  context: ReadContext,
+): { source: string; target: string } | undefined {
+  checkAttributes(element, ["id"], context.issues);
+  checkChildren(
+    element,
+    ["sourceRef", "targetRef", "documentation"],
+    context.issues,
+  );
+  const sources = named(element, "sourceRef");
+  const targets = named(element, "targetRef");
+  const sourceNode = sources[0];
+  const targetNode = targets[0];
+  if (
+    sources.length !== 1 ||
+    targets.length !== 1 ||
+    !sourceNode ||
+    !targetNode
+  ) {
+    error(
+      context.issues,
+      "invalid-data-association",
+      "Expected one source and one target in a direct data association",
+      element,
+    );
+    return;
+  }
+  for (const reference of [sourceNode, targetNode]) {
+    checkAttributes(reference, [], context.issues);
+    checkChildren(reference, [], context.issues);
+  }
+  const source = localRef(
+    sourceNode.textContent ?? "",
+    sourceNode,
+    context.namespace,
+  );
+  const target = localRef(
+    targetNode.textContent ?? "",
+    targetNode,
+    context.namespace,
+  );
+  if (source === undefined || target === undefined) {
+    error(
+      context.issues,
+      "invalid-data-association",
+      "Data association edges must reference local data",
+      element,
+    );
+    return;
+  }
+  return { source, target };
+}
+
+export function readTaskData(
+  task: Element,
+  context: ReadContext,
+): { inputs: BpmnDataInput[]; outputs: BpmnDataOutput[] } {
+  const specifications = named(task, "ioSpecification");
+  const io = specifications[0];
+  if (specifications.length > 1)
+    error(
+      context.issues,
+      "invalid-task-io-set",
+      "A task may have one I/O specification",
+      task,
+    );
+  if (io) {
+    checkAttributes(io, ["id"], context.issues);
+    checkChildren(
+      io,
+      ["documentation", "dataInput", "dataOutput", "inputSet", "outputSet"],
+      context.issues,
+    );
+  }
+  const inputPorts = readPorts(io, "input", context);
+  const outputPorts = readPorts(io, "output", context);
+  const inputs: BpmnDataInput[] = [];
+  const outputs: BpmnDataOutput[] = [];
+  const seenInputs = new Set<string>();
+  const seenOutputs = new Set<string>();
+  const seenTargets = new Set<string>();
+  for (const node of named(task, "dataInputAssociation")) {
+    const pair = association(node, context);
+    if (!pair) continue;
+    const port = inputPorts.get(pair.target);
+    const field = Object.hasOwn(context.fields, pair.source)
+      ? context.fields[pair.source]
+      : undefined;
+    if (!port || port.kind !== field || seenInputs.has(port.id)) {
+      error(
+        context.issues,
+        "invalid-data-association",
+        "Input must map one field to an unmapped input port of the same type",
+        node,
+      );
+      continue;
+    }
+    inputs.push({ name: port.name, kind: port.kind, source: pair.source });
+    seenInputs.add(port.id);
+  }
+  for (const node of named(task, "dataOutputAssociation")) {
+    const pair = association(node, context);
+    if (!pair) continue;
+    const port = outputPorts.get(pair.source);
+    const field = Object.hasOwn(context.fields, pair.target)
+      ? context.fields[pair.target]
+      : undefined;
+    if (
+      !port ||
+      port.kind !== field ||
+      seenOutputs.has(port.id) ||
+      seenTargets.has(pair.target)
+    ) {
+      error(
+        context.issues,
+        "invalid-data-association",
+        "Output must map one unmapped output port to one distinct field of the same type",
+        node,
+      );
+      continue;
+    }
+    outputs.push({ name: port.name, kind: port.kind, target: pair.target });
+    seenOutputs.add(port.id);
+    seenTargets.add(pair.target);
+  }
+  if (inputs.length !== inputPorts.size || outputs.length !== outputPorts.size)
+    error(
+      context.issues,
+      "invalid-data-association",
+      "Each task port needs a direct data association",
+      task,
+    );
+  return { inputs, outputs };
+}

@@ -1,0 +1,655 @@
+import { validateGraph } from "./graph.js";
+import type {
+  BpmnCapability,
+  BpmnDiagnostic,
+  BpmnFlow,
+  BpmnImportOptions,
+  BpmnImportResult,
+  BpmnModel,
+  BpmnNode,
+} from "./model.js";
+import {
+  localRef,
+  type ReadContext,
+  readActivityLoop,
+  readExpression,
+  readFields,
+  readItemTypes,
+  readResource,
+  readTaskData,
+  required,
+} from "./profile.js";
+import {
+  attr,
+  BPMN_DI_NAMESPACE,
+  BPMN_NAMESPACE,
+  bpmn,
+  checkAttributes,
+  checkChildren,
+  checkIds,
+  children,
+  type Element,
+  EXTENSION_NAMESPACE,
+  error,
+  named,
+  parseDocument,
+  XSD_NAMESPACE,
+} from "./xml.js";
+
+export type * from "./model.js";
+export { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "./xml.js";
+
+const drawingElements = [
+  "documentation",
+  "textAnnotation",
+  "association",
+  "group",
+  "laneSet",
+];
+const vertexElements = [
+  "startEvent",
+  "endEvent",
+  "exclusiveGateway",
+  "parallelGateway",
+  "userTask",
+  "serviceTask",
+];
+const taskElements = [
+  "standardLoopCharacteristics",
+  "ioSpecification",
+  "dataInputAssociation",
+  "dataOutputAssociation",
+];
+
+interface LocatedNode {
+  readonly node: BpmnNode;
+  readonly element: Element;
+}
+
+interface LocatedFlow {
+  readonly flow: BpmnFlow;
+  readonly element: Element;
+}
+
+function readNode(
+  element: Element,
+  context: ReadContext,
+): LocatedNode | undefined {
+  const { issues, namespace } = context;
+  const id = required(element, "id", issues);
+  if (id === undefined) return;
+  const common = ["id", "name"];
+  const flowNodeChildren = ["incoming", "outgoing", "documentation"];
+  if (bpmn(element, "startEvent") || bpmn(element, "endEvent")) {
+    checkAttributes(element, common, issues);
+    checkChildren(element, flowNodeChildren, issues);
+    return {
+      element,
+      node: { id, kind: bpmn(element, "startEvent") ? "start" : "end" },
+    };
+  }
+  if (bpmn(element, "exclusiveGateway") || bpmn(element, "parallelGateway")) {
+    const xor = bpmn(element, "exclusiveGateway");
+    checkAttributes(
+      element,
+      [...common, "gatewayDirection", ...(xor ? ["default"] : [])],
+      issues,
+    );
+    checkChildren(element, flowNodeChildren, issues);
+    const rawDefault = attr(element, "default");
+    const defaultFlowId =
+      rawDefault === undefined
+        ? undefined
+        : localRef(rawDefault, element, namespace);
+    if (rawDefault !== undefined && defaultFlowId === undefined) {
+      error(
+        issues,
+        "invalid-default",
+        "Expected a local default flow reference",
+        element,
+      );
+    }
+    return {
+      element,
+      node: xor
+        ? {
+            id,
+            kind: "xor",
+            ...(defaultFlowId === undefined ? {} : { defaultFlowId }),
+          }
+        : { id, kind: "and" },
+    };
+  }
+  const user = bpmn(element, "userTask");
+  checkAttributes(element, [...common, "implementation"], issues, [
+    ...(user ? [] : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
+  ]);
+  checkChildren(
+    element,
+    [...flowNodeChildren, ...taskElements, ...(user ? ["potentialOwner"] : [])],
+    issues,
+  );
+  const implementation = attr(element, "implementation");
+  if (implementation !== undefined && implementation !== "##unspecified") {
+    error(
+      issues,
+      "unsupported-task-implementation",
+      "Explicit external task implementations are outside this profile",
+      element,
+    );
+  }
+  const loop = readActivityLoop(element, context);
+  const data = readTaskData(element, context);
+  const base = { id, ...data, ...(loop === undefined ? {} : { loop }) };
+  if (user) {
+    const resourceId = readResource(element, context);
+    return resourceId === undefined
+      ? undefined
+      : { element, node: { ...base, kind: "userTask", resourceId } };
+  }
+  const handler = element.getAttributeNS(EXTENSION_NAMESPACE, "handler");
+  if (handler === null || handler.trim() === "" || handler.trim() !== handler) {
+    error(
+      issues,
+      "missing-handler",
+      "Expected a Getriebe handler name",
+      element,
+    );
+    return;
+  }
+  return { element, node: { ...base, kind: "serviceTask", handler } };
+}
+
+function readFlow(
+  element: Element,
+  context: ReadContext,
+): LocatedFlow | undefined {
+  const { issues, namespace } = context;
+  checkAttributes(
+    element,
+    ["id", "name", "sourceRef", "targetRef", "isImmediate"],
+    issues,
+  );
+  checkChildren(element, ["conditionExpression", "documentation"], issues);
+  const immediate = attr(element, "isImmediate");
+  if (immediate !== undefined && immediate !== "true" && immediate !== "1")
+    error(
+      issues,
+      "unsupported-sequence-flow",
+      "Executable Sequence Flows must be immediate",
+      element,
+    );
+  const id = required(element, "id", issues);
+  const rawSource = required(element, "sourceRef", issues);
+  const rawTarget = required(element, "targetRef", issues);
+  const source =
+    rawSource === undefined
+      ? undefined
+      : localRef(rawSource, element, namespace);
+  const target =
+    rawTarget === undefined
+      ? undefined
+      : localRef(rawTarget, element, namespace);
+  if (source === undefined || target === undefined) {
+    error(
+      issues,
+      "invalid-flow-reference",
+      "Sequence Flow must connect local workflow nodes",
+      element,
+    );
+    return;
+  }
+  const conditions = named(element, "conditionExpression");
+  if (conditions.length > 1)
+    error(
+      issues,
+      "invalid-condition",
+      "A Sequence Flow may have one condition",
+      element,
+    );
+  const condition =
+    conditions[0] && readExpression(conditions[0], context, "boolean");
+  return id === undefined
+    ? undefined
+    : {
+        element,
+        flow: {
+          id,
+          source,
+          target,
+          ...(condition === undefined ? {} : { condition }),
+        },
+      };
+}
+
+function checkReferences(
+  element: Element,
+  direction: "incoming" | "outgoing",
+  flows: readonly LocatedFlow[],
+  context: ReadContext,
+): readonly (string | undefined)[] | undefined {
+  const refs = named(element, direction);
+  if (refs.length === 0) return undefined;
+  const declared = refs.map((ref) => {
+    checkAttributes(ref, [], context.issues);
+    checkChildren(ref, [], context.issues);
+    return localRef(ref.textContent ?? "", ref, context.namespace);
+  });
+  const expected = new Set(flows.map(({ flow }) => flow.id));
+  if (
+    declared.length !== expected.size ||
+    new Set(declared).size !== declared.length ||
+    declared.some((id) => id === undefined || !expected.has(id))
+  ) {
+    error(
+      context.issues,
+      "inconsistent-flow-references",
+      `The ${direction} list must identify each connected flow once`,
+      element,
+    );
+    return undefined;
+  }
+  return declared;
+}
+
+function checkNodeFlows(
+  { node, element }: LocatedNode,
+  incoming: readonly LocatedFlow[],
+  outgoing: readonly LocatedFlow[],
+  context: ReadContext,
+): void {
+  const { issues } = context;
+  checkReferences(element, "incoming", incoming, context);
+  const order = checkReferences(element, "outgoing", outgoing, context);
+  const inputs = incoming.length;
+  const outputs = outgoing.length;
+  if (node.kind === "start" || node.kind === "end") {
+    if (
+      (node.kind === "start" && (inputs !== 0 || outputs !== 1)) ||
+      (node.kind === "end" && (inputs !== 1 || outputs !== 0))
+    )
+      error(
+        issues,
+        "invalid-event-degree",
+        "Expected one outgoing flow at the start or one incoming flow at the end",
+        element,
+      );
+  } else if (node.kind === "xor" || node.kind === "and") {
+    if (inputs < 1 || outputs < 1 || (inputs > 1 && outputs > 1))
+      error(
+        issues,
+        "invalid-gateway-degree",
+        "A gateway must have input and output; split and join roles are separate",
+        element,
+      );
+    const direction = attr(element, "gatewayDirection");
+    if (
+      direction !== undefined &&
+      direction !== "Unspecified" &&
+      !(direction === "Diverging" && inputs === 1) &&
+      !(direction === "Converging" && outputs === 1)
+    )
+      error(
+        issues,
+        "invalid-gateway-direction",
+        "Gateway direction disagrees with the supported split or join structure",
+        element,
+      );
+  } else if (inputs !== 1 || outputs !== 1) {
+    error(
+      issues,
+      "invalid-task-degree",
+      "A task requires one incoming and one outgoing flow",
+      element,
+    );
+  }
+
+  const branching = node.kind === "xor" && outputs > 1;
+  const defaultId = node.kind === "xor" ? node.defaultFlowId : undefined;
+  if (
+    defaultId !== undefined &&
+    (!branching || !outgoing.some(({ flow }) => flow.id === defaultId))
+  )
+    error(
+      issues,
+      "invalid-default",
+      "The default must be an outgoing flow of an XOR split",
+      element,
+    );
+
+  for (const next of outgoing) {
+    const hasCondition = next.flow.condition !== undefined;
+    if (branching && next.flow.id !== defaultId && !hasCondition)
+      error(
+        issues,
+        "missing-xor-condition",
+        "Non-default XOR split flow requires a condition",
+        next.element,
+      );
+    if ((!branching || next.flow.id === defaultId) && hasCondition)
+      error(
+        issues,
+        "unsupported-flow-condition",
+        "Conditions are supported only on non-default XOR split flows",
+        next.element,
+      );
+  }
+  if (
+    branching &&
+    order &&
+    order.filter((id) => id !== defaultId).join(" ") !==
+      outgoing
+        .map(({ flow }) => flow.id)
+        .filter((id) => id !== defaultId)
+        .join(" ")
+  )
+    error(
+      issues,
+      "ambiguous-xor-order",
+      "XOR outgoing references and definitions disagree about condition order",
+      element,
+    );
+}
+
+function inspectGraph(
+  process: Element,
+  nodes: readonly LocatedNode[],
+  flows: readonly LocatedFlow[],
+  context: ReadContext,
+): boolean {
+  const { issues } = context;
+  const ids = new Map(nodes.map((entry) => [entry.node.id, entry]));
+  const starts = nodes.filter(({ node }) => node.kind === "start");
+  const start = starts[0];
+  if (starts.length !== 1 || !start)
+    error(
+      issues,
+      "invalid-start-count",
+      "An executable process requires exactly one None Start Event",
+      process,
+    );
+  if (!nodes.some(({ node }) => node.kind === "end"))
+    error(
+      issues,
+      "missing-end",
+      "An executable process requires a None End Event",
+      process,
+    );
+  const edges = new Set<string>();
+  const incoming = new Map<string, LocatedFlow[]>();
+  const outgoing = new Map<string, LocatedFlow[]>();
+  for (const entry of flows) {
+    const { source, target } = entry.flow;
+    if (!ids.has(source) || !ids.has(target)) {
+      error(
+        issues,
+        "invalid-flow-reference",
+        "Sequence Flow must connect supported nodes of this process",
+        entry.element,
+      );
+      continue;
+    }
+    const edge = `${source} ${target}`;
+    if (edges.has(edge))
+      error(
+        issues,
+        "duplicate-flow-edge",
+        "Duplicate Sequence Flow between the same endpoints",
+        entry.element,
+      );
+    edges.add(edge);
+    const inputs = incoming.get(target) ?? [];
+    inputs.push(entry);
+    incoming.set(target, inputs);
+    const outputs = outgoing.get(source) ?? [];
+    outputs.push(entry);
+    outgoing.set(source, outputs);
+  }
+  for (const entry of nodes) {
+    const { id } = entry.node;
+    checkNodeFlows(
+      entry,
+      incoming.get(id) ?? [],
+      outgoing.get(id) ?? [],
+      context,
+    );
+  }
+  if (issues.length !== 0 || !start) return false;
+  return validateGraph(
+    nodes.map(({ node }) => node),
+    flows.map(({ flow }) => flow),
+    start.node.id,
+    (code, message, id) =>
+      error(
+        issues,
+        code,
+        message,
+        id ? (ids.get(id)?.element ?? process) : process,
+      ),
+  );
+}
+
+function requiredCapabilities(
+  nodes: readonly BpmnNode[],
+  flows: readonly BpmnFlow[],
+  hasFields: boolean,
+  hasGraphLoops: boolean,
+): BpmnCapability[] {
+  const required = new Set<BpmnCapability>(["sequence"]);
+  if (hasFields) required.add("typed-data");
+  if (hasGraphLoops) required.add("graph-loop");
+  if (flows.some((flow) => flow.condition)) required.add("expressions");
+  for (const node of nodes) {
+    if (node.kind === "xor" || node.kind === "and") required.add(node.kind);
+    if (node.kind === "userTask") required.add("user-task");
+    if (node.kind === "serviceTask") required.add("service-task");
+    if (
+      (node.kind === "userTask" || node.kind === "serviceTask") &&
+      node.loop
+    ) {
+      required.add("activity-loop");
+      required.add("expressions");
+    }
+  }
+  return [...required].sort();
+}
+
+function readDefinition(
+  root: Element,
+  issues: BpmnDiagnostic[],
+):
+  | {
+      targetNamespace: string;
+      processId: string;
+      process: Element;
+    }
+  | undefined {
+  if (!bpmn(root, "definitions")) {
+    error(
+      issues,
+      "invalid-bpmn-root",
+      "Expected BPMN Definitions in the BPMN model namespace",
+      root,
+    );
+    return;
+  }
+  checkAttributes(
+    root,
+    [
+      "id",
+      "name",
+      "targetNamespace",
+      "expressionLanguage",
+      "typeLanguage",
+      "exporter",
+      "exporterVersion",
+    ],
+    issues,
+  );
+  for (const element of children(root)) {
+    if (
+      element.namespaceURI === BPMN_DI_NAMESPACE &&
+      element.localName === "BPMNDiagram"
+    )
+      continue;
+    if (
+      element.namespaceURI === BPMN_NAMESPACE &&
+      [
+        "process",
+        "itemDefinition",
+        "resource",
+        "documentation",
+        "category",
+      ].includes(element.localName ?? "")
+    )
+      continue;
+    error(
+      issues,
+      "unsupported-definition",
+      `Unsupported BPMN definition ${element.nodeName}`,
+      element,
+    );
+  }
+  const targetNamespace = required(root, "targetNamespace", issues);
+  const typeLanguage = attr(root, "typeLanguage");
+  if (typeLanguage !== undefined && typeLanguage !== XSD_NAMESPACE)
+    error(
+      issues,
+      "unsupported-type-language",
+      "The profile uses XML Schema scalar types",
+      root,
+    );
+  const executable = named(root, "process").filter((element) => {
+    const value = attr(element, "isExecutable");
+    if (value === "true" || value === "1") return true;
+    if (value !== undefined && value !== "false" && value !== "0")
+      error(
+        issues,
+        "invalid-attribute",
+        "Expected an XML boolean for isExecutable",
+        element,
+      );
+    return false;
+  });
+  const process = executable[0];
+  if (executable.length !== 1 || !process) {
+    error(
+      issues,
+      "invalid-process-count",
+      "Expected exactly one executable BPMN process",
+      root,
+    );
+    return;
+  }
+  checkAttributes(process, ["id", "name", "isExecutable"], issues);
+  checkChildren(
+    process,
+    [
+      ...drawingElements,
+      ...vertexElements,
+      "sequenceFlow",
+      "dataObject",
+      "property",
+    ],
+    issues,
+  );
+  const processId = required(process, "id", issues);
+  return targetNamespace === undefined || processId === undefined
+    ? undefined
+    : { targetNamespace, processId, process };
+}
+
+function readResources(
+  root: Element,
+  issues: BpmnDiagnostic[],
+): BpmnModel["resources"] {
+  return named(root, "resource").flatMap((element) => {
+    checkAttributes(element, ["id", "name"], issues);
+    checkChildren(element, ["documentation"], issues);
+    const id = required(element, "id", issues);
+    const name = attr(element, "name");
+    return id === undefined
+      ? []
+      : [{ id, ...(name === undefined ? {} : { name }) }];
+  });
+}
+
+export function importBpmn(
+  xml: string,
+  options: BpmnImportOptions = {},
+): BpmnImportResult {
+  const issues: BpmnDiagnostic[] = [];
+  const root = parseDocument(xml, issues);
+  if (!root) return { status: "invalid", diagnostics: issues };
+  checkIds(root, issues);
+  const definition = readDefinition(root, issues);
+  if (!definition || issues.length > 0)
+    return { status: "invalid", diagnostics: issues };
+
+  const { targetNamespace, processId, process } = definition;
+  const resources = readResources(root, issues);
+  const itemTypes = readItemTypes(root, issues);
+  const contextBase = { issues, namespace: targetNamespace, itemTypes };
+  const fields = readFields(process, contextBase);
+  const context: ReadContext = {
+    ...contextBase,
+    fields,
+    resourceIds: new Set(resources.map(({ id }) => id)),
+    language: attr(root, "expressionLanguage"),
+  };
+  const nodes = children(process).flatMap((element) => {
+    if (
+      element.namespaceURI !== BPMN_NAMESPACE ||
+      !vertexElements.includes(element.localName ?? "")
+    )
+      return [];
+    const read = readNode(element, context);
+    return read ? [read] : [];
+  });
+  const flows = named(process, "sequenceFlow").flatMap((element) => {
+    const read = readFlow(element, context);
+    return read ? [read] : [];
+  });
+  const hasGraphLoops = inspectGraph(process, nodes, flows, context);
+  if (issues.length > 0) return { status: "invalid", diagnostics: issues };
+
+  const parsedNodes = nodes.map(({ node }) => node);
+  const parsedFlows = flows.map(({ flow }) => flow);
+  const capabilities = requiredCapabilities(
+    parsedNodes,
+    parsedFlows,
+    Object.keys(fields).length > 0,
+    hasGraphLoops,
+  );
+  if (options.availableCapabilities) {
+    for (const capability of capabilities) {
+      if (!options.availableCapabilities.has(capability))
+        error(
+          issues,
+          "missing-capability",
+          `Configured runtime lacks ${capability}`,
+          process,
+        );
+    }
+  }
+  if (issues.length > 0) return { status: "invalid", diagnostics: issues };
+  return {
+    status: "valid",
+    model: {
+      processId,
+      targetNamespace,
+      originalXml: xml,
+      hasDiagram: children(root).some(
+        (element) =>
+          element.namespaceURI === BPMN_DI_NAMESPACE &&
+          element.localName === "BPMNDiagram",
+      ),
+      nodes: parsedNodes,
+      flows: parsedFlows,
+      fields,
+      resources,
+      requiredCapabilities: capabilities,
+    },
+    diagnostics: [],
+  };
+}
