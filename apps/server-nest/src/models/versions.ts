@@ -1,0 +1,416 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { BpmnCapability, BpmnModel } from "@getriebe/bpmn";
+import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import { retainRoleReference } from "../auth/references.ts";
+import { HttpProblem } from "../http/problems.ts";
+import type { ModelRoleBinding, ModelValidationReport } from "./validation.ts";
+
+interface BpmnIdentity {
+  readonly targetNamespace: string;
+  readonly processId: string;
+}
+
+export interface StoredModel {
+  readonly id: string;
+  readonly bpmnIdentity: BpmnIdentity;
+  readonly versionIds: readonly string[];
+}
+
+export interface StoredModelVersion {
+  readonly id: string;
+  readonly modelId: string;
+  readonly deploymentId: string;
+  readonly versionNumber: number;
+  readonly archived: boolean;
+  readonly deployedAt: string;
+  readonly validation: ModelValidationReport;
+  readonly definition: BpmnModel;
+  readonly roleBindings: readonly ModelRoleBinding[];
+}
+
+export interface ModelActor {
+  readonly id: string;
+  readonly displayName: string;
+}
+
+export type ModelHistoryEvent = {
+  readonly id: string;
+  readonly event: "deployed" | "archived" | "reactivated";
+  readonly versionId: string;
+  readonly at: string;
+} & (
+  | {
+      readonly origin: "user";
+      readonly actor: ModelActor;
+    }
+  | { readonly origin: "system" }
+);
+
+function object(
+  value: JsonValue | undefined,
+): value is { readonly [key: string]: JsonValue } {
+  return (
+    value !== undefined &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  );
+}
+
+function readModel(id: string, record: JsonValue): StoredModel {
+  if (
+    !object(record) ||
+    typeof record.targetNamespace !== "string" ||
+    typeof record.processId !== "string" ||
+    !Array.isArray(record.versionIds) ||
+    !record.versionIds.every((item): item is string => typeof item === "string")
+  ) {
+    throw new Error("Invalid stored model");
+  }
+  return {
+    id,
+    bpmnIdentity: {
+      targetNamespace: record.targetNamespace,
+      processId: record.processId,
+    },
+    versionIds: record.versionIds,
+  };
+}
+
+function readVersion(id: string, record: JsonValue): StoredModelVersion {
+  if (
+    !object(record) ||
+    record.format !== 1 ||
+    typeof record.modelId !== "string" ||
+    typeof record.deploymentId !== "string" ||
+    typeof record.versionNumber !== "number" ||
+    !Number.isSafeInteger(record.versionNumber) ||
+    record.versionNumber < 1 ||
+    typeof record.archived !== "boolean" ||
+    typeof record.deployedAt !== "string" ||
+    typeof record.definition !== "string" ||
+    typeof record.validation !== "string" ||
+    typeof record.roleBindings !== "string"
+  ) {
+    throw new Error("Invalid stored model version");
+  }
+  // These versioned payloads originate in the importer and validator, never
+  // from request JSON. Keep the accepted normalized model alongside its XML.
+  const definition = JSON.parse(record.definition) as BpmnModel;
+  const validation = JSON.parse(record.validation) as ModelValidationReport;
+  const roleBindings = JSON.parse(
+    record.roleBindings,
+  ) as readonly ModelRoleBinding[];
+  return {
+    id,
+    definition,
+    validation,
+    roleBindings,
+    modelId: record.modelId,
+    deploymentId: record.deploymentId,
+    versionNumber: record.versionNumber,
+    archived: record.archived,
+    deployedAt: record.deployedAt,
+  };
+}
+
+export async function getModel(
+  tx: StorageTransaction,
+  id: string,
+): Promise<StoredModel | undefined> {
+  const record = await tx.get("models", id);
+  return record === undefined ? undefined : readModel(id, record);
+}
+
+export async function listModels(
+  tx: StorageTransaction,
+): Promise<StoredModel[]> {
+  return (await tx.list("models")).map(({ id, value }) => readModel(id, value));
+}
+
+export async function getModelVersion(
+  tx: StorageTransaction,
+  id: string,
+): Promise<StoredModelVersion | undefined> {
+  const record = await tx.get("model-versions", id);
+  return record === undefined ? undefined : readVersion(id, record);
+}
+
+export async function listModelVersions(
+  tx: StorageTransaction,
+  model: StoredModel,
+): Promise<StoredModelVersion[]> {
+  const versions: StoredModelVersion[] = [];
+  for (const id of model.versionIds) {
+    const version = await getModelVersion(tx, id);
+    if (!version || version.modelId !== model.id)
+      throw new Error("Invalid model version index");
+    versions.push(version);
+  }
+  return versions;
+}
+
+export async function getDeployment(
+  tx: StorageTransaction,
+  id: string,
+): Promise<StoredModelVersion | undefined> {
+  const versionId = await tx.get("deployment-versions", id);
+  if (versionId === undefined) return undefined;
+  if (typeof versionId !== "string")
+    throw new Error("Invalid deployment index");
+  const version = await getModelVersion(tx, versionId);
+  if (!version || version.deploymentId !== id)
+    throw new Error("Invalid deployment version");
+  return version;
+}
+
+export function hasVersionCapabilities(
+  version: StoredModelVersion,
+  availableCapabilities?: ReadonlySet<BpmnCapability>,
+): boolean {
+  return (
+    availableCapabilities === undefined ||
+    version.definition.requiredCapabilities.every((capability) =>
+      availableCapabilities.has(capability),
+    )
+  );
+}
+
+export function newestStartableVersion(
+  versions: readonly StoredModelVersion[],
+  availableCapabilities?: ReadonlySet<BpmnCapability>,
+): StoredModelVersion | undefined {
+  return versions.findLast(
+    (version) =>
+      !version.archived &&
+      hasVersionCapabilities(version, availableCapabilities),
+  );
+}
+
+export function missingModel(): HttpProblem {
+  return new HttpProblem(404, "model-not-found", "Model not found");
+}
+
+export function missingVersion(): HttpProblem {
+  return new HttpProblem(
+    404,
+    "model-version-not-found",
+    "Model version not found",
+  );
+}
+
+export async function selectStartableVersion(
+  tx: StorageTransaction,
+  modelId: string,
+  requestedVersionId?: string,
+  availableCapabilities?: ReadonlySet<BpmnCapability>,
+): Promise<StoredModelVersion> {
+  const model = await getModel(tx, modelId);
+  if (!model) throw missingModel();
+  if (requestedVersionId !== undefined) {
+    const version = await getModelVersion(tx, requestedVersionId);
+    if (version?.modelId !== model.id) throw missingVersion();
+    if (version.archived)
+      throw new HttpProblem(
+        409,
+        "model-version-archived",
+        "Model version is archived",
+      );
+    if (!hasVersionCapabilities(version, availableCapabilities))
+      throw new HttpProblem(
+        409,
+        "model-version-not-startable",
+        "Model version requires unavailable runtime capabilities",
+      );
+    return version;
+  }
+  const version = newestStartableVersion(
+    await listModelVersions(tx, model),
+    availableCapabilities,
+  );
+  if (!version)
+    throw new HttpProblem(
+      409,
+      "no-startable-version",
+      "Model has no startable version",
+    );
+  return version;
+}
+
+async function saveVersion(
+  tx: StorageTransaction,
+  version: StoredModelVersion,
+): Promise<void> {
+  await tx.put("model-versions", version.id, {
+    format: 1,
+    modelId: version.modelId,
+    deploymentId: version.deploymentId,
+    versionNumber: version.versionNumber,
+    deployedAt: version.deployedAt,
+    archived: version.archived,
+    definition: JSON.stringify(version.definition),
+    validation: JSON.stringify(version.validation),
+    roleBindings: JSON.stringify(version.roleBindings),
+  });
+}
+
+async function writeEvent(
+  tx: StorageTransaction,
+  modelId: string,
+  versionId: string,
+  event: ModelHistoryEvent["event"],
+  at: string,
+  actor?: ModelActor,
+): Promise<void> {
+  const id = randomUUID();
+  const base = { event, versionId, at };
+  if (actor === undefined) {
+    await tx.put(`model-history:${modelId}`, id, { ...base, origin: "system" });
+  } else {
+    await tx.put(`model-history:${modelId}`, id, {
+      ...base,
+      origin: "user",
+      actor: { id: actor.id, displayName: actor.displayName },
+    });
+  }
+}
+
+export async function listModelHistory(
+  tx: StorageTransaction,
+  modelId: string,
+): Promise<ModelHistoryEvent[]> {
+  return (await tx.list(`model-history:${modelId}`)).map(({ id, value }) => {
+    if (
+      !object(value) ||
+      (value.event !== "deployed" &&
+        value.event !== "archived" &&
+        value.event !== "reactivated") ||
+      typeof value.versionId !== "string" ||
+      typeof value.at !== "string"
+    )
+      throw new Error("Invalid stored history event");
+    const base: Pick<ModelHistoryEvent, "id" | "event" | "versionId" | "at"> = {
+      id,
+      event: value.event,
+      versionId: value.versionId,
+      at: value.at,
+    };
+    if (value.origin === "system") return { ...base, origin: "system" };
+    if (
+      value.origin !== "user" ||
+      !object(value.actor) ||
+      typeof value.actor.id !== "string" ||
+      typeof value.actor.displayName !== "string"
+    )
+      throw new Error("Invalid stored history actor");
+    return {
+      ...base,
+      origin: "user",
+      actor: { id: value.actor.id, displayName: value.actor.displayName },
+    };
+  });
+}
+
+export async function recordDeployment(
+  tx: StorageTransaction,
+  definition: BpmnModel,
+  validation: ModelValidationReport,
+  roleBindings: readonly ModelRoleBinding[],
+  actor?: ModelActor,
+): Promise<StoredModelVersion> {
+  if (!validation.deployable)
+    throw new TypeError("Cannot record a rejected model");
+  const { targetNamespace, processId } = definition;
+  const key = createHash("sha256")
+    .update(JSON.stringify([targetNamespace, processId]))
+    .digest("hex");
+  const indexed = await tx.get("model-identities", key);
+  if (indexed !== undefined && typeof indexed !== "string")
+    throw new Error("Invalid model identity index");
+  const current =
+    indexed === undefined ? undefined : await getModel(tx, indexed);
+  if (
+    indexed !== undefined &&
+    (!current ||
+      current.bpmnIdentity.targetNamespace !== targetNamespace ||
+      current.bpmnIdentity.processId !== processId)
+  ) {
+    throw new Error("Model identity index mismatch");
+  }
+  const modelId = current?.id ?? randomUUID();
+  const versionIds = current?.versionIds ?? [];
+  const versionNumber = versionIds.length + 1;
+  const version: StoredModelVersion = {
+    id: randomUUID(),
+    modelId,
+    deploymentId: randomUUID(),
+    versionNumber,
+    deployedAt: new Date().toISOString(),
+    archived: false,
+    definition,
+    validation,
+    roleBindings,
+  };
+  await tx.put("models", modelId, {
+    targetNamespace,
+    processId,
+    versionIds: [...versionIds, version.id],
+  });
+  if (indexed === undefined) await tx.put("model-identities", key, modelId);
+  await saveVersion(tx, version);
+  await tx.put("deployment-versions", version.deploymentId, version.id);
+  for (const { roleKey } of roleBindings)
+    await retainRoleReference(tx, roleKey);
+  await writeEvent(
+    tx,
+    modelId,
+    version.id,
+    "deployed",
+    version.deployedAt,
+    actor,
+  );
+  return version;
+}
+
+export async function setArchived(
+  tx: StorageTransaction,
+  id: string,
+  archived: boolean,
+  actor: ModelActor,
+): Promise<void> {
+  const version = await getModelVersion(tx, id);
+  if (!version) throw missingVersion();
+  if (version.archived === archived) return;
+  await saveVersion(tx, { ...version, archived });
+  await writeEvent(
+    tx,
+    version.modelId,
+    version.id,
+    archived ? "archived" : "reactivated",
+    new Date().toISOString(),
+    actor,
+  );
+}
+
+export function startSchemaFor(version: StoredModelVersion) {
+  const properties = Object.fromEntries(
+    Object.entries(version.definition.fields).map(([name, kind]) => [
+      name,
+      {
+        type: kind === "boolean" ? "boolean" : "string",
+        "x-getriebe-type": kind,
+      },
+    ]),
+  );
+  return {
+    modelId: version.modelId,
+    versionId: version.id,
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      properties,
+      required: [] as readonly string[],
+      additionalProperties: false,
+    },
+  };
+}

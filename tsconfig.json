@@ -5,5 +5,11 @@
     "types": ["node"]
   },
   "include": ["**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx"],
-  "exclude": ["**/node_modules", "**/dist", "**/coverage", "apps/backoffice"]
+  "exclude": [
+    "**/node_modules",
+    "**/dist",
+    "**/coverage",
+    "apps/backoffice",
+    "apps/server-nest"
+  ]
 }

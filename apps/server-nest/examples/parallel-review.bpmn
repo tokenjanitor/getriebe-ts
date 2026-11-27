@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:getriebe:examples" xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1">
+  <bpmn:itemDefinition id="DecimalValue" structureRef="xsd:decimal" />
+  <bpmn:itemDefinition id="BooleanValue" structureRef="xsd:boolean" />
+  <bpmn:resource id="reviewer" name="Reviewer" />
+  <bpmn:process id="parallelReview" name="Parallel order checks" isExecutable="true">
+    <bpmn:dataObject id="amount" itemSubjectRef="DecimalValue" />
+    <bpmn:dataObject id="eligible" itemSubjectRef="BooleanValue" />
+    <bpmn:startEvent id="startChecks" name="Checks requested" />
+    <bpmn:parallelGateway id="splitChecks" name="Start both checks" gatewayDirection="Diverging" />
+    <bpmn:serviceTask id="checkAmount" name="Check order amount" getriebe:handler="check-amount">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="checkInput" name="amount" itemSubjectRef="DecimalValue" />
+        <bpmn:dataOutput id="checkOutput" name="eligible" itemSubjectRef="BooleanValue" />
+        <bpmn:inputSet>
+          <bpmn:dataInputRefs>checkInput</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>checkOutput</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>checkInput</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>checkOutput</bpmn:sourceRef>
+        <bpmn:targetRef>eligible</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="checkDocuments" name="Check supporting documents">
+      <bpmn:potentialOwner>
+        <bpmn:resourceRef>reviewer</bpmn:resourceRef>
+      </bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:parallelGateway id="joinChecks" name="Both checks finished" gatewayDirection="Converging" />
+    <bpmn:endEvent id="checksFinished" name="Checks completed" />
+    <bpmn:sequenceFlow id="beginChecks" sourceRef="startChecks" targetRef="splitChecks" />
+    <bpmn:sequenceFlow id="beginAmount" sourceRef="splitChecks" targetRef="checkAmount" />
+    <bpmn:sequenceFlow id="beginDocuments" sourceRef="splitChecks" targetRef="checkDocuments" />
+    <bpmn:sequenceFlow id="amountChecked" sourceRef="checkAmount" targetRef="joinChecks" />
+    <bpmn:sequenceFlow id="documentsChecked" sourceRef="checkDocuments" targetRef="joinChecks" />
+    <bpmn:sequenceFlow id="finishChecks" sourceRef="joinChecks" targetRef="checksFinished" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="parallelReviewDiagram">
+    <bpmndi:BPMNPlane id="parallelReviewPlane" bpmnElement="parallelReview">
+      <bpmndi:BPMNShape id="startChecksShape" bpmnElement="startChecks">
+        <dc:Bounds x="60" y="146" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="splitChecksShape" bpmnElement="splitChecks">
+        <dc:Bounds x="146" y="139" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="checkAmountShape" bpmnElement="checkAmount">
+        <dc:Bounds x="260" y="66" width="175" height="72" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="checkDocumentsShape" bpmnElement="checkDocuments">
+        <dc:Bounds x="260" y="186" width="175" height="72" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="joinChecksShape" bpmnElement="joinChecks">
+        <dc:Bounds x="497" y="139" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="checksFinishedShape" bpmnElement="checksFinished">
+        <dc:Bounds x="620" y="146" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="beginChecksEdge" bpmnElement="beginChecks">
+        <di:waypoint x="96" y="164" />
+        <di:waypoint x="146" y="164" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="beginAmountEdge" bpmnElement="beginAmount">
+        <di:waypoint x="171" y="139" />
+        <di:waypoint x="171" y="102" />
+        <di:waypoint x="260" y="102" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="beginDocumentsEdge" bpmnElement="beginDocuments">
+        <di:waypoint x="171" y="189" />
+        <di:waypoint x="171" y="222" />
+        <di:waypoint x="260" y="222" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="amountCheckedEdge" bpmnElement="amountChecked">
+        <di:waypoint x="435" y="102" />
+        <di:waypoint x="522" y="102" />
+        <di:waypoint x="522" y="139" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="documentsCheckedEdge" bpmnElement="documentsChecked">
+        <di:waypoint x="435" y="222" />
+        <di:waypoint x="522" y="222" />
+        <di:waypoint x="522" y="189" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishChecksEdge" bpmnElement="finishChecks">
+        <di:waypoint x="547" y="164" />
+        <di:waypoint x="620" y="164" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
