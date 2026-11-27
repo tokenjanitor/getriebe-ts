@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { BPMN_NAMESPACE, type BpmnModel, importBpmn } from "@getriebe/bpmn";
 import {
   type BehaviorProperty,
@@ -7,6 +6,7 @@ import {
   checkModelBehavior,
   deploymentDecision,
 } from "@getriebe/model-check";
+import { test } from "vitest";
 
 const language =
   "https://tokenjanitor.github.io/getriebe/languages/expression/v1";

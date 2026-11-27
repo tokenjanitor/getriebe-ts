@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { test } from "vitest";
 import { createServer } from "../src/index.ts";
 import { csrf, sessionHeaders } from "../test-support/session-client.ts";
 
@@ -123,7 +123,7 @@ test("demo bootstraps once and a claimed order survives restart, revision, and a
     storage: { kind: "sqlite", path: join(directory, "orders.db") },
   } as const;
   let app: Awaited<ReturnType<typeof createServer>> | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await app?.close();
     await rm(directory, { recursive: true, force: true });
   });
@@ -209,7 +209,7 @@ test("AND sample waits for both a service result and human document review", asy
     examples: true,
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
   const requester = await signIn(address, "requester");
   const reviewer = await signIn(address, "reviewer");

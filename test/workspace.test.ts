@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 
 test("workspace entry points resolve to built modules", async () => {
   const entryPoints: readonly string[] = [

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import {
   Workflow,
   type WorkflowDefinition,
   WorkflowDefinitionError,
 } from "@getriebe/workflow";
+import { test } from "vitest";
 
 const definition = {
   id: "document-intake",

@@ -66,6 +66,9 @@ Adapter failures use stable `PersistenceError.code` values.
 
 From the repository root, `pnpm check` runs the SQLite and in-memory tests.
 Supply a PostgreSQL test URL to run the same contract against PostgreSQL.
+This example covers the persistence contract; the full server PostgreSQL suite
+also needs the two separate disposable databases described in the
+[root guide](../../README.md#postgresql-test-coverage).
 The tests create and remove their own schemas and require permission to
 create schemas and terminate their own sessions.
 

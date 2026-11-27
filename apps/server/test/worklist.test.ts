@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { openSqlite } from "@getriebe/persistence";
+import { test } from "vitest";
 import { createServer } from "../src/index.ts";
 import { getTask } from "../src/worklist/repository.ts";
 import {
@@ -18,7 +18,7 @@ interface Task {
 test("worklist claims, rejection and completion run through versioned BPMN over HTTP", async (t) => {
   const persistence = await openSqlite({ path: ":memory:" });
   const app = await createServer({ persistence });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await app.close();
     await persistence.close();
   });
@@ -135,7 +135,7 @@ test("removing a role atomically releases its claim, and missing input waits out
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = await signedClient(app, "admin");
   const requester = await signedClient(app, "requester");
   const reviewer = await signedClient(app, "reviewer");

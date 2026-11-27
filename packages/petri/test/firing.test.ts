@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { maxLiveTokens, PetriNet } from "@getriebe/petri";
+import { test } from "vitest";
 
 const net = new PetriNet({
   places: ["incoming", "left", "right", "unrelated"],

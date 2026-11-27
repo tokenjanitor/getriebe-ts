@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
 import { BPMN_NAMESPACE } from "@getriebe/bpmn";
 import { openSqlite } from "@getriebe/persistence";
 import type { FastifyInstance } from "fastify";
+import { test } from "vitest";
 import { createServer } from "../src/index.ts";
 import { selectStartableVersion } from "../src/models/versions.ts";
 import {
@@ -112,7 +112,7 @@ test("preflight and deployment report the same strict XML and behavior decisions
       ]),
     },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const actor = client(app, await login(app, "admin"));
   const starter = client(app, await login(app, "requester"));
   assert.equal(
@@ -195,7 +195,7 @@ test("preflight and deployment report the same strict XML and behavior decisions
 test("concurrent deployments are distinct and start selection and model data survive archival and restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "getriebe-models-"));
   const path = join(dir, "database.sqlite");
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const persistence = await openSqlite({ path });
   const app = await createServer({
     persistence,
@@ -377,7 +377,7 @@ test("model mutations require modeling permission while historical reads honor r
       },
     },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = client(app, await login(app, "admin"));
   const reviewer = client(app, await login(app, "reviewer"));
   const task =

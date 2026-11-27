@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import {
   calculate,
   compareNumbers,
@@ -13,6 +12,7 @@ import {
   LONG_MIN,
   longValue,
 } from "@getriebe/process-values";
+import { test } from "vitest";
 
 const decimal = (value: string) => decodeProcessValue("decimal", value);
 

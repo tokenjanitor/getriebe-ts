@@ -36,7 +36,8 @@ pnpm check
 
 `pnpm check` checks formatting and lint rules with Biome, builds workspace
 packages in dependency order, strictly type-checks authored TypeScript, and
-runs the Node test runner. It resolves the workspace smoke test through the
+runs the Vitest suites once. Test files run in parallel; each file runs its
+tests sequentially. It resolves the workspace smoke test through the
 same built exports a consumer would use.
 
 Use `pnpm format` to apply formatting, `pnpm lint` for a lint-only pass, and
@@ -45,7 +46,8 @@ Use `pnpm format` to apply formatting, `pnpm lint` for a lint-only pass, and
 a fresh install.
 
 Use explicit package dependencies with `workspace:*` and import their public
-entry points. Node runs tests with native TypeScript type stripping. Use
+entry points. Vitest transforms test TypeScript; `tsc` separately checks the
+tests and Vitest configuration. Use
 type-only imports where appropriate and include the `.ts` extension for
 relative TypeScript imports. The compiler rewrites those extensions in
 emitted ES modules.
@@ -53,3 +55,15 @@ emitted ES modules.
 TypeScript checks project source strictly. External declaration files are
 trusted (`skipLibCheck`). The pinned expression parser ships a declaration
 for an unused helper without a parameter type.
+
+### PostgreSQL test coverage
+
+The PostgreSQL tests are skipped unless their URLs are supplied. For the full
+suite, set `GETRIEBE_TEST_POSTGRES_URL`,
+`GETRIEBE_TEST_PROCESS_START_POSTGRES_URL`, and
+`GETRIEBE_TEST_TASK_DATA_POSTGRES_URL` to three separate disposable databases.
+The server tests can leave committed records. The persistence contract creates
+and removes schemas and requires permission to terminate its own sessions.
+See the [persistence guide](packages/persistence/README.md#verify-locally)
+for a local database example. Formal verification commands remain separate;
+see the [Petri guide](packages/petri/README.md#local-evidence).

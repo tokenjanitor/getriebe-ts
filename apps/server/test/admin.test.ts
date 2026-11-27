@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { openSqlite } from "@getriebe/persistence";
 import type { FastifyInstance } from "fastify";
+import { test } from "vitest";
 import {
   retainRoleReference,
   retainUserReference,
@@ -48,7 +48,7 @@ function asUser(app: FastifyInstance, session: ClientSession) {
 test("administrators manage stable roles and users and protect historical references", async (t) => {
   const persistence = await openSqlite({ path: ":memory:" });
   const app = await createServer({ persistence });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await app.close();
     await persistence.close();
   });
@@ -133,7 +133,7 @@ test("password changes and administrator resets invalidate existing sessions", a
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = asUser(app, await login(app, "admin", "admin"));
   const user = asUser(app, await login(app, "reviewer", "reviewer"));
   const secondSession = asUser(app, await login(app, "reviewer", "reviewer"));
@@ -173,7 +173,7 @@ test("the last active administrator survives concurrent administrative changes",
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = asUser(app, await login(app, "admin", "admin"));
   const {
     user: { id: adminId },

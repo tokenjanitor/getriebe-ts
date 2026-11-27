@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
 import { BPMN_NAMESPACE } from "@getriebe/bpmn";
+import { test } from "vitest";
 import { createServer, type StorageOptions } from "../src/index.ts";
 import { signedClient } from "../test-support/worklist-client.ts";
 
@@ -266,15 +266,13 @@ test("SQLite detects stale Task data and preserves the attempt through an explic
   completeWithConflict({ kind: "sqlite", path: ":memory:" }));
 
 const postgresUrl = process.env.GETRIEBE_TEST_TASK_DATA_POSTGRES_URL;
-test("PostgreSQL detects stale Task data and preserves the attempt through an explicit retry", {
-  skip:
-    postgresUrl === undefined
-      ? "Set the URL of a disposable PostgreSQL test database"
-      : false,
-}, async () => {
-  if (postgresUrl !== undefined)
-    await completeWithConflict({
-      kind: "postgres",
-      connectionString: postgresUrl,
-    });
-});
+test.skipIf(postgresUrl === undefined)(
+  "PostgreSQL detects stale Task data and preserves the attempt through an explicit retry",
+  async () => {
+    if (postgresUrl !== undefined)
+      await completeWithConflict({
+        kind: "postgres",
+        connectionString: postgresUrl,
+      });
+  },
+);

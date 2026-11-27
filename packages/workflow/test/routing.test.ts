@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { EXPRESSION_LANGUAGE } from "@getriebe/expressions";
 import { decodeProcessValue, type ProcessData } from "@getriebe/process-values";
 import {
@@ -7,6 +6,7 @@ import {
   type WorkflowDefinition,
   WorkflowDefinitionError,
 } from "@getriebe/workflow";
+import { test } from "vitest";
 
 const guard = (source: string) => ({ source, language: EXPRESSION_LANGUAGE });
 const boolean = (value: boolean) => decodeProcessValue("boolean", value);

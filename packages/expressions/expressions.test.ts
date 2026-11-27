@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { compileExpression, EXPRESSION_LANGUAGE } from "@getriebe/expressions";
 import {
   decodeProcessData,
   decodeProcessValue,
   type ValueKind,
 } from "@getriebe/process-values";
+import { test } from "vitest";
 
 const fields = {
   amount: "decimal",

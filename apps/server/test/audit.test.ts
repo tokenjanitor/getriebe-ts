@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, vi } from "vitest";
 import { createServer } from "../src/index.ts";
 import {
   orderApprovalXml,
@@ -90,7 +90,7 @@ test("task history keeps original actor, administrative cause, result and histor
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = await signedClient(app, "admin");
   const requester = await signedClient(app, "requester");
   const reviewer = await signedClient(app, "reviewer");
@@ -259,20 +259,21 @@ async function allPages<T>(client: Client, path: string): Promise<T[]> {
 }
 
 test("instance and worklist cursors follow creation time and a stable ID at ties", async (t) => {
-  t.mock.timers.enable({
-    apis: ["Date"],
-    now: new Date("2025-01-01T00:00:00.000Z"),
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2025-01-01T00:00:00.000Z"));
+  t.onTestFinished(() => {
+    vi.useRealTimers();
   });
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = await signedClient(app, "admin");
   const requester = await signedClient(app, "requester");
   const reviewer = await signedClient(app, "reviewer");
   const { modelId } = await deploy(admin);
   const first = await start(requester, modelId);
-  t.mock.timers.tick(1000);
+  vi.setSystemTime(Date.now() + 1000);
   const laterA = await start(requester, modelId);
   const laterB = await start(requester, modelId);
 

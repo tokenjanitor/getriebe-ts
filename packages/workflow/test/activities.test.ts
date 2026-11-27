@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import {
   Workflow,
   WorkflowActivityError,
   type WorkflowDefinition,
 } from "@getriebe/workflow";
+import { test } from "vitest";
 
 const language =
   "https://tokenjanitor.github.io/getriebe/languages/expression/v1";

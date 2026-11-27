@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "@getriebe/bpmn";
 import type { FastifyInstance } from "fastify";
+import { test } from "vitest";
 import {
   createServer,
   defineServiceHandler,
@@ -183,7 +183,7 @@ test("registry checks required schema and explicitly retried failures preserve h
     storage: { kind: "sqlite", path: ":memory:" },
     serviceHandlers: handlers(handler),
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = client(app, await login(app, "admin"));
   const requester = client(app, await login(app, "requester"));
   const unrelated = client(app, await login(app, "reviewer"));
@@ -316,7 +316,7 @@ test("an asynchronous result does not commit when a parallel user task changes t
     storage: { kind: "sqlite", path: ":memory:" },
     serviceHandlers: handlers(handler),
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const admin = client(app, await login(app, "admin"));
   const requester = client(app, await login(app, "requester"));
   const reviewer = client(app, await login(app, "reviewer"));
@@ -385,7 +385,7 @@ test("shutdown records an unfinished external attempt as unknown and reopening d
   });
   const dir = await mkdtemp(join(tmpdir(), "getriebe-service-restart-"));
   const path = join(dir, "state.sqlite");
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const storage = { kind: "sqlite", path } as const;
   const serviceHandlers = handlers(handler);
   const app = await createServer({ storage, serviceHandlers });

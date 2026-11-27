@@ -4,7 +4,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, type TestContext, test } from "node:test";
 import {
   openPostgres,
   openSqlite,
@@ -14,6 +13,7 @@ import {
   type StorageTransaction,
 } from "@getriebe/persistence";
 import pg from "pg";
+import { describe, type TestContext, test } from "vitest";
 
 interface Fixture {
   open(): Promise<Persistence>;
@@ -29,7 +29,7 @@ interface PostgresFixture extends Fixture {
 async function sqlite(context: TestContext): Promise<Fixture> {
   const directory = await mkdtemp(join(tmpdir(), "getriebe-sqlite-"));
   const path = join(directory, "contract.sqlite");
-  context.after(() => rm(directory, { force: true, recursive: true }));
+  context.onTestFinished(() => rm(directory, { force: true, recursive: true }));
   return {
     open: () => openSqlite({ path }),
     async setSchemaVersion(version) {
@@ -52,7 +52,7 @@ async function postgres(
     await client.end();
     throw error;
   }
-  context.after(async () => {
+  context.onTestFinished(async () => {
     try {
       await client.query(`DROP SCHEMA ${schema} CASCADE`);
     } finally {
@@ -97,18 +97,10 @@ function isCode(code: PersistenceErrorCode) {
 
 function storageContract(
   name: string,
-  create: CreateFixture | undefined,
+  create: CreateFixture,
+  skip = false,
 ): void {
-  describe(name, {
-    skip:
-      create === undefined
-        ? "Set GETRIEBE_TEST_POSTGRES_URL to run against PostgreSQL"
-        : false,
-  }, () => {
-    if (create === undefined) {
-      return;
-    }
-
+  describe.skipIf(skip)(name, () => {
     test("commits multiple namespaces and reopens a durable database", async (context) => {
       const fixture = await create(context);
       const payload = {
@@ -245,14 +237,18 @@ storageContract("SQLite storage contract", sqlite);
 const postgresUrl = process.env.GETRIEBE_TEST_POSTGRES_URL;
 storageContract(
   "PostgreSQL storage contract",
-  postgresUrl === undefined
-    ? undefined
-    : (context) => postgres(context, postgresUrl),
+  (context) => {
+    if (postgresUrl === undefined) {
+      throw new Error("GETRIEBE_TEST_POSTGRES_URL is required");
+    }
+    return postgres(context, postgresUrl);
+  },
+  postgresUrl === undefined,
 );
 
 test("invalid SQLite file path is an unavailable store", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "getriebe-sqlite-"));
-  context.after(() => rm(directory, { force: true, recursive: true }));
+  context.onTestFinished(() => rm(directory, { force: true, recursive: true }));
   await assert.rejects(
     openSqlite({ path: join(directory, "missing", "contract.sqlite") }),
     isCode("unavailable"),
@@ -280,36 +276,40 @@ test("SQLite in-memory storage is explicitly non-durable, drains accepted work, 
   }
 });
 
-test("invalid PostgreSQL database is an unavailable store", {
-  skip: postgresUrl === undefined,
-}, async () => {
-  if (postgresUrl === undefined) {
-    return;
-  }
-  const invalidDatabase = new URL(postgresUrl);
-  invalidDatabase.pathname = `/missing_${randomUUID().replaceAll("-", "")}`;
-  await assert.rejects(
-    openPostgres({ connectionString: invalidDatabase.href }),
-    isCode("unavailable"),
-  );
-});
-
-test("an interrupted PostgreSQL commit reports an unknown outcome", {
-  skip: postgresUrl === undefined,
-}, async (context) => {
-  if (postgresUrl === undefined) {
-    return;
-  }
-  const fixture = await postgres(context, postgresUrl);
-  const store = await fixture.open();
-  try {
-    await fixture.disconnectDuringCommit();
+test.skipIf(postgresUrl === undefined)(
+  "invalid PostgreSQL database is an unavailable store",
+  async () => {
+    if (postgresUrl === undefined) {
+      return;
+    }
+    const invalidDatabase = new URL(postgresUrl);
+    invalidDatabase.pathname = `/missing_${randomUUID().replaceAll("-", "")}`;
     await assert.rejects(
-      store.transaction((tx) => tx.put("disconnect", "order", true)),
-      isCode("commit-unknown"),
+      openPostgres({ connectionString: invalidDatabase.href }),
+      isCode("unavailable"),
     );
-    await store.transaction((tx) => tx.put("workflow", "separate-order", true));
-  } finally {
-    await store.close();
-  }
-});
+  },
+);
+
+test.skipIf(postgresUrl === undefined)(
+  "an interrupted PostgreSQL commit reports an unknown outcome",
+  async (context) => {
+    if (postgresUrl === undefined) {
+      return;
+    }
+    const fixture = await postgres(context, postgresUrl);
+    const store = await fixture.open();
+    try {
+      await fixture.disconnectDuringCommit();
+      await assert.rejects(
+        store.transaction((tx) => tx.put("disconnect", "order", true)),
+        isCode("commit-unknown"),
+      );
+      await store.transaction((tx) =>
+        tx.put("workflow", "separate-order", true),
+      );
+    } finally {
+      await store.close();
+    }
+  },
+);

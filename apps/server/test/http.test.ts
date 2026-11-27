@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
 import { openSqlite } from "@getriebe/persistence";
 import { createServer, type ServerOptions } from "@getriebe/server";
+import { type TestContext, test, vi } from "vitest";
 import { csrf, sessionHeaders } from "../test-support/session-client.ts";
 
 async function listen(context: TestContext, options: ServerOptions) {
   const app = await createServer(options);
-  context.after(() => app.close());
+  context.onTestFinished(() => app.close());
   const origin = await app.listen({ host: "127.0.0.1", port: 0 });
   return { app, origin };
 }
@@ -155,7 +155,7 @@ test("origin and input requirements are applied to HTTP login and logout", async
 
 test("ordered restart preserves the configured admin, hash, roles and account IDs", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "getriebe-server-"));
-  context.after(() => rm(directory, { force: true, recursive: true }));
+  context.onTestFinished(() => rm(directory, { force: true, recursive: true }));
   const path = join(directory, "nested", "server.sqlite");
   const storage = { kind: "sqlite", path } as const;
   await assert.rejects(
@@ -233,7 +233,7 @@ test("ordered restart preserves the configured admin, hash, roles and account ID
 
 test("profile uses current account state and readiness reflects storage loss", async (context) => {
   const persistence = await openSqlite({ path: ":memory:" });
-  context.after(() => persistence.close());
+  context.onTestFinished(() => persistence.close());
   const { origin } = await listen(context, { persistence });
   const loginResponse = await login(origin, "requester", "requester");
   const cookie = cookieFrom(loginResponse);
@@ -271,7 +271,7 @@ test("profile uses current account state and readiness reflects storage loss", a
 
 test("server reports a bad SQLite data path instead of choosing another adapter", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "getriebe-server-"));
-  context.after(() => rm(directory, { force: true, recursive: true }));
+  context.onTestFinished(() => rm(directory, { force: true, recursive: true }));
   const file = join(directory, "plain-file");
   await writeFile(file, "occupied");
   await assert.rejects(
@@ -354,17 +354,20 @@ test("write requests need a token from the same session before and after login",
 });
 
 test("session ends after eight hours without rolling extension", async (context) => {
-  context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  context.onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const { origin } = await listen(context, {
     storage: { kind: "sqlite", path: ":memory:" },
   });
   const cookie = cookieFrom(await login(origin, "admin", "admin"));
   const fromCookie = () =>
     request(origin, "/profile", { headers: { Cookie: cookie } });
-  context.mock.timers.tick(7 * 60 * 60 * 1000);
+  vi.setSystemTime(Date.now() + 7 * 60 * 60 * 1000);
   assert.equal((await fromCookie()).status, 200);
   await csrf(origin, cookie);
-  context.mock.timers.tick(61 * 60 * 1000);
+  vi.setSystemTime(Date.now() + 61 * 60 * 1000);
   assert.equal((await fromCookie()).status, 401);
 });
 

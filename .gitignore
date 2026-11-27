@@ -6,3 +6,4 @@ getriebe.sqlite
 getriebe.sqlite-journal
 getriebe.sqlite-wal
 getriebe.sqlite-shm
+.vitest/

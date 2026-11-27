@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import {
   BPMN_NAMESPACE,
   EXTENSION_NAMESPACE,
   importBpmn,
 } from "@getriebe/bpmn";
 import { EXPRESSION_LANGUAGE } from "@getriebe/expressions";
+import { test } from "vitest";
 
 const start = '<bpmn:startEvent id="start"/>';
 const end = '<bpmn:endEvent id="end"/>';

@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
 import { BPMN_NAMESPACE } from "@getriebe/bpmn";
 import type { FastifyInstance } from "fastify";
+import { test } from "vitest";
 import { createServer, type StorageOptions } from "../src/index.ts";
 import {
   type ClientSession,
@@ -89,7 +89,7 @@ function problem(
 
 test("explicit process start uses the selected older schema and keeps its version across archive and restart", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "getriebe-instances-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const storage = {
     kind: "sqlite",
     path: join(directory, "store.sqlite"),
@@ -213,7 +213,7 @@ test("instance creation can succeed with a visible execution issue while keeping
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
   });
-  t.after(() => app.close());
+  t.onTestFinished(() => app.close());
   const administrator = client(app, await loginSession(app, "admin"));
   const starter = client(app, await loginSession(app, "requester"));
   const definition = xml(
@@ -289,12 +289,10 @@ test("archival and concurrent start have a serial outcome on SQLite", () =>
   archiveRace({ kind: "sqlite", path: ":memory:" }));
 
 const postgresUrl = process.env.GETRIEBE_TEST_PROCESS_START_POSTGRES_URL;
-test("archival and concurrent start have a serial outcome on PostgreSQL", {
-  skip:
-    postgresUrl === undefined
-      ? "Set the URL of a disposable PostgreSQL test database"
-      : false,
-}, async () => {
-  if (postgresUrl !== undefined)
-    await archiveRace({ kind: "postgres", connectionString: postgresUrl });
-});
+test.skipIf(postgresUrl === undefined)(
+  "archival and concurrent start have a serial outcome on PostgreSQL",
+  async () => {
+    if (postgresUrl !== undefined)
+      await archiveRace({ kind: "postgres", connectionString: postgresUrl });
+  },
+);
