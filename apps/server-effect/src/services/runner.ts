@@ -93,10 +93,12 @@ interface RunnerDependencies {
 
 export class ServiceRunner {
   readonly #jobs = new Set<Promise<void>>();
+  readonly #settlements = new Set<Promise<void>>();
   #fill: Promise<void> | undefined;
   #dirty = false;
   #closing = false;
   #closed = false;
+  #needsRecovery = false;
 
   readonly #binding: RunnerDependencies;
 
@@ -123,7 +125,7 @@ export class ServiceRunner {
     this.#dirty = true;
     if (this.#fill) return;
     this.#fill = this.#schedule()
-      .catch(this.#binding.reportError)
+      .catch(this.#reportError)
       .finally(() => {
         this.#fill = undefined;
         if (this.#dirty) this.wake();
@@ -135,8 +137,17 @@ export class ServiceRunner {
     await this.#fill;
     await gracePeriod([...this.#jobs]);
     this.#closed = true;
-    if (this.#jobs.size > 0) await this.recoverInterrupted();
+    const outstanding = this.#jobs.size > 0;
+    // Handlers may still be running. Only drain outcomes that crossed the
+    // storage boundary before the grace period expired.
+    await Promise.allSettled(this.#settlements);
+    if (outstanding || this.#needsRecovery) await this.recoverInterrupted();
   }
+
+  readonly #reportError = () => {
+    this.#needsRecovery = true;
+    this.#binding.reportError();
+  };
 
   async #schedule(): Promise<void> {
     this.#dirty = false;
@@ -148,7 +159,7 @@ export class ServiceRunner {
         break;
       }
       const job = this.#run(work)
-        .catch(this.#binding.reportError)
+        .catch(this.#reportError)
         .finally(() => {
           this.#jobs.delete(job);
           this.wake();
@@ -292,6 +303,16 @@ export class ServiceRunner {
     // The claim transaction committed before any extension code is invoked.
     const outcome = await this.#invoke(work);
     if (this.#closed) return;
+    const settlement = this.#settle(work, outcome);
+    this.#settlements.add(settlement);
+    try {
+      await settlement;
+    } finally {
+      this.#settlements.delete(settlement);
+    }
+  }
+
+  async #settle(work: Work, outcome: Outcome): Promise<void> {
     if (outcome.status === "failed") {
       await this.#mark(work, "failed", outcome.diagnostic);
       return;

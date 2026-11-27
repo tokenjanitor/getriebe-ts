@@ -117,6 +117,10 @@ function mediaType(
   return request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
 }
 
+function lastForwardedValue(value: string | undefined): string | undefined {
+  return value?.slice(value.lastIndexOf(",") + 1).trim();
+}
+
 function requestOrigin(
   request: HttpServerRequest.HttpServerRequest,
   trustProxy: boolean,
@@ -126,10 +130,11 @@ function requestOrigin(
     trustProxy &&
     (peer === "::1" || peer === "127.0.0.1" || peer === "::ffff:127.0.0.1");
   const protocol = trusted
-    ? (request.headers["x-forwarded-proto"] ?? "http")
+    ? (lastForwardedValue(request.headers["x-forwarded-proto"]) ?? "http")
     : "http";
   const host = trusted
-    ? (request.headers["x-forwarded-host"] ?? request.headers.host)
+    ? (lastForwardedValue(request.headers["x-forwarded-host"]) ??
+      request.headers.host)
     : request.headers.host;
   if (host === undefined || (protocol !== "https" && protocol !== "http"))
     return undefined;
@@ -307,27 +312,31 @@ export class Routes {
           const request = { ...context, body } as RequestContext<G>;
           const reply = new Reply();
           reply.header("Cache-Control", "no-store");
-          const result = yield* Effect.tryPromise({
-            try: async () => handler(request, reply),
-            catch: toProblem,
-          });
-          const response = yield* Effect.try({
-            try: () => reply.response(result, session.cookie),
-            catch: toProblem,
-          });
-          if (
-            method === "POST" &&
-            response.status >= 200 &&
-            response.status < 400
-          )
-            this.#wake();
-          return response;
+          // Before the handler starts, a stalled upload can be interrupted.
+          // Once started, the transaction and dispatch wake must settle together.
+          return yield* Effect.uninterruptible(
+            Effect.gen({ self: this }, function* () {
+              const result = yield* Effect.tryPromise({
+                try: async () => handler(request, reply),
+                catch: toProblem,
+              });
+              const response = yield* Effect.try({
+                try: () => reply.response(result, session.cookie),
+                catch: toProblem,
+              });
+              if (
+                method === "POST" &&
+                response.status >= 200 &&
+                response.status < 400
+              )
+                this.#wake();
+              return response;
+            }),
+          );
         }).pipe(
           Effect.catch((error) => Effect.succeed(problemResponse(error))),
         );
-      this.#routes.push(
-        HttpRouter.route(method, path, run, { uninterruptible: true }),
-      );
+      this.#routes.push(HttpRouter.route(method, path, run));
     };
   }
 }

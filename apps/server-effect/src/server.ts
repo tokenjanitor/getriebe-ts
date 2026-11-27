@@ -13,13 +13,13 @@ import { HttpRouter, HttpServerError } from "effect/http";
 import {
   type BootstrapOptions,
   bootstrapAccounts,
-  hasInitialized,
   StartupConfigurationError,
 } from "./auth/bootstrap.ts";
 import { bootstrapDemoModels, demoServiceHandlers } from "./demo.ts";
 import { registerAdminRoutes } from "./http/admin.ts";
 import { registerAdminProblemRoutes } from "./http/admin-problems.ts";
 import { type LoginIdentityProvider, registerAuthRoutes } from "./http/auth.ts";
+import { healthRoutes } from "./http/health.ts";
 import { registerInstanceRoutes } from "./http/instances.ts";
 import {
   configureModelRegistry,
@@ -188,16 +188,9 @@ export async function createServer(
       complete: completeUserTask,
       startAttempt: startTaskAttempt,
     });
-    app.get("/api/v1/health/ready", async (_request, reply) => {
-      let ready: boolean;
-      try {
-        ready = await persistence.transaction(hasInitialized);
-      } catch {
-        ready = false;
-      }
-      reply.code(ready ? 200 : 503);
-      return { ready };
-    });
+    const routes = Layer.merge(app.layer, healthRoutes(persistence)).pipe(
+      Layer.provide(NodeHttpServer.layerHttpServices),
+    );
     let started = false;
     return {
       close,
@@ -210,7 +203,7 @@ export async function createServer(
         started = true;
         return run(
           Effect.gen(function* () {
-            const handler = yield* HttpRouter.toHttpEffect(app.layer);
+            const handler = yield* HttpRouter.toHttpEffect(routes);
             const server = yield* NodeHttpServer.make(
               () => createNodeServer(),
               address,

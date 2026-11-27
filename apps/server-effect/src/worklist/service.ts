@@ -3,7 +3,6 @@ import type { StorageTransaction } from "@getriebe/persistence";
 import { ValueError } from "@getriebe/process-values";
 import type { Account } from "../auth/accounts.ts";
 import { HttpProblem } from "../http/problems.ts";
-import type { TaskCompletionRequest } from "../http/worklist.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
 import {
   clearAssignmentIssue,
@@ -39,6 +38,11 @@ export async function canViewInstance(
     instance !== undefined &&
     (await canReadProcessInstance(tx, actor, instance))
   );
+}
+
+export interface TaskCompletionRequest {
+  readonly attemptId: string;
+  readonly result: unknown;
 }
 
 export type Completion =

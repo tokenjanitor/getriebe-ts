@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { SessionActor } from "../auth/accounts.ts";
 import { HttpProblem, unauthorized } from "./problems.ts";
 
@@ -15,6 +15,12 @@ function randomToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
+function equalTokens(expected: string, received: string): boolean {
+  const left = Buffer.from(expected);
+  const right = Buffer.from(received);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 export interface BrowserSession {
   readonly actor: SessionActor | undefined;
   readonly cookie: string | undefined;
@@ -24,16 +30,36 @@ export interface BrowserSession {
   signOut(): void;
 }
 
-export function browserSessions(secure: boolean) {
+export function browserSessions(
+  secure: boolean,
+  clock: () => number = Date.now,
+) {
   const sessions = new Map<string, SessionRecord>();
+  const signingKey = randomBytes(32);
   let scheduledSweep = 0;
   const attributes = `Path=/api/v1; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`;
+
+  function signature(id: string): string {
+    return createHmac("sha256", signingKey).update(id).digest("base64url");
+  }
+
+  function verifyCookie(value: string | undefined): string | undefined {
+    const match = value?.match(/^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/);
+    const id = match?.[1];
+    const mac = match?.[2];
+    return id !== undefined &&
+      mac !== undefined &&
+      equalTokens(signature(id), mac)
+      ? id
+      : undefined;
+  }
+
   return {
     open(existing: string | undefined): BrowserSession {
-      let id = existing;
+      let id = verifyCookie(existing);
       let cookie: string | undefined;
-      if (Date.now() >= scheduledSweep) {
-        const now = Date.now();
+      const now = clock();
+      if (now >= scheduledSweep) {
         for (const [key, record] of sessions) {
           if (record.expiresAt <= now) sessions.delete(key);
         }
@@ -42,7 +68,7 @@ export function browserSessions(secure: boolean) {
       function current(): SessionRecord | undefined {
         if (id === undefined) return undefined;
         const record = sessions.get(id);
-        return record && record.expiresAt > Date.now() ? record : undefined;
+        return record && record.expiresAt > clock() ? record : undefined;
       }
       function replace(record: SessionRecord | undefined) {
         if (id !== undefined) sessions.delete(id);
@@ -52,7 +78,8 @@ export function browserSessions(secure: boolean) {
         } else {
           id = randomToken();
           sessions.set(id, record);
-          cookie = `${cookieName}=${id}; ${attributes}; Max-Age=${Math.ceil((record.expiresAt - Date.now()) / 1000)}`;
+          const maxAge = Math.ceil((record.expiresAt - clock()) / 1000);
+          cookie = `${cookieName}=${id}.${signature(id)}; ${attributes}; Max-Age=${maxAge}`;
         }
       }
       return {
@@ -66,17 +93,15 @@ export function browserSessions(secure: boolean) {
           const previous = current();
           if (previous !== undefined) return previous.csrf;
           const csrf = randomToken();
-          replace({ csrf, expiresAt: Date.now() + sessionDurationMs });
+          replace({ csrf, expiresAt: clock() + sessionDurationMs });
           return csrf;
         },
         allows(token) {
           const csrf = current()?.csrf;
-          if (csrf === undefined || token === undefined) return false;
-          const expected = Buffer.from(csrf);
-          const received = Buffer.from(token);
           return (
-            expected.length === received.length &&
-            timingSafeEqual(expected, received)
+            csrf !== undefined &&
+            token !== undefined &&
+            equalTokens(csrf, token)
           );
         },
         signIn(actor) {

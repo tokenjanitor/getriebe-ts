@@ -25,7 +25,7 @@ import {
   taskActor,
   type UserTask,
 } from "../worklist/repository.ts";
-import type { Completion } from "../worklist/service.ts";
+import type { Completion, TaskCompletionRequest } from "../worklist/service.ts";
 import { requireActor } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, problemDetails } from "./problems.ts";
@@ -33,7 +33,6 @@ import type { Routes } from "./transport.ts";
 
 type TaskPath = { taskId: string };
 type WorklistQuery = PageQuery & { roleKey?: string; instanceId?: string };
-export type TaskCompletionRequest = { attemptId: string; result: unknown };
 
 export interface WorklistServices {
   canViewInstance(
