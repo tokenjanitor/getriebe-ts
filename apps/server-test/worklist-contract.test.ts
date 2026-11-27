@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { startCli } from "../../test-support/cli-fixture.ts";
-import { json, request, signIn } from "../../test-support/http-client.ts";
+import { startCli } from "./support/cli-fixture.ts";
+import { json, request, signIn } from "./support/http-client.ts";
 import {
   type PoolTask,
   profile,
   startPoolOrder,
-} from "../../test-support/pool-order.ts";
-import { durableStorageSuite } from "../../test-support/storage-fixture.ts";
-import { orderApprovalXml } from "../../test-support/workflow-fixtures.ts";
+} from "./support/pool-order.ts";
+import { durableStorageSuite } from "./support/storage-fixture.ts";
+import { orderApprovalXml } from "./support/workflow-fixtures.ts";
 
 durableStorageSuite("HTTP worklist and model contract", (storage) => {
   test("a competing pool claim produces exactly one assignee and audit event", async (t) => {

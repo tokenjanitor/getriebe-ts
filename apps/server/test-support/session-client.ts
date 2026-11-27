@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import type { FastifyInstance } from "fastify";
 
-import { type ClientSession, sessionHeaders } from "./http-client.ts";
+import {
+  type ClientSession,
+  sessionHeaders,
+} from "../../server-test/support/http-client.ts";
 
-export { type ClientSession, sessionHeaders } from "./http-client.ts";
+export {
+  type ClientSession,
+  sessionHeaders,
+} from "../../server-test/support/http-client.ts";
 
 export async function injectCsrf(
   app: FastifyInstance,

@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "vitest";
-import { launchCli, startCli } from "../../test-support/cli-fixture.ts";
+import { launchCli, startCli } from "./support/cli-fixture.ts";
 import {
   type HttpClient as Client,
   json,
   signIn,
-} from "../../test-support/http-client.ts";
+} from "./support/http-client.ts";
 import {
   durableStorageSuite,
   sqliteStorage,
-} from "../../test-support/storage-fixture.ts";
+} from "./support/storage-fixture.ts";
 
 type DemoModel = {
   id: string;

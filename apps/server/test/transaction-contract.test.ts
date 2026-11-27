@@ -5,14 +5,14 @@ import {
   type StorageTransaction,
 } from "@getriebe/persistence";
 import { test } from "vitest";
-import { json, problem } from "../test-support/http-client.ts";
-import { startPoolOrder } from "../test-support/pool-order.ts";
-import { listen, openStorage } from "../test-support/server-fixture.ts";
+import { json, problem } from "../../server-test/support/http-client.ts";
+import { startPoolOrder } from "../../server-test/support/pool-order.ts";
 import {
   durableStorageSuite,
   postgresStorage,
   postgresUrl,
-} from "../test-support/storage-fixture.ts";
+} from "../../server-test/support/storage-fixture.ts";
+import { listen, openStorage } from "../test-support/server-fixture.ts";
 
 type Fault =
   | "after-write"

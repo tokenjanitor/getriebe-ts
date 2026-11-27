@@ -4,34 +4,11 @@ Run from the repository root after installing with `pnpm install --frozen-lockfi
 
 ```sh
 pnpm build
-pnpm exec vitest run apps/server/test/blackbox
 pnpm exec vitest run apps/server/test packages/persistence/test
 ```
 
 `pnpm check` also checks formatting, strict TypeScript and all workspace tests.
-
-## Black-box tests
-
-The [black-box suite](blackbox) starts the built server as a separate process.
-Tests send real HTTP requests, configure storage through the CLI environment
-and observe CLI output and exit status. They use no in-process server hooks,
-storage records or mocked clocks.
-
-| File                                                      | Coverage                                                                                                                          |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| [HTTP sessions](blackbox/http.test.ts)                    | Readiness, login, cookie rotation, logout, origin, CSRF and Secure host-only cookies behind a loopback proxy                      |
-| [Browser contract](blackbox/browser-contract.test.ts)     | Password changes and resets invalidate sessions, invalid body and media type, request size and login rate limits                  |
-| [Worklist and models](blackbox/worklist-contract.test.ts) | Competing claims, claim versus role removal, concurrent deployments, exact version selection and current versus historical access |
-| [Demo workflows](blackbox/demo.test.ts)                   | Order approval, revision and withdrawal, continuation after SIGTERM, and a parallel human task and service task                   |
-| [Runtime](blackbox/runtime-contract.test.ts)              | Administrator bootstrap, persistent and in-memory storage, startup diagnostics and a real workflow problem in the admin overview  |
-
-By default the suite launches `apps/server/dist/cli.js`. To compare another
-implementation, set `GETRIEBE_TEST_SERVER_ENTRY` to the absolute path of its
-built Node entry point or a CLI wrapper. The entry point uses the [server
-configuration](../README.md), accepts port `0`, prints `Getriebe listening at
-http://127.0.0.1:<port>` on startup, and handles SIGTERM. Any framework can
-provide this launch interface. REST paths, demo BPMN and expected results are
-the same for each target.
+Run the [shared server black-box suite](../../server-test/README.md) separately.
 
 ## Tests with implementation-specific setup
 

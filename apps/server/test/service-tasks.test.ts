@@ -3,6 +3,7 @@ import { setTimeout } from "node:timers/promises";
 import { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "@getriebe/bpmn";
 import type { FastifyInstance } from "fastify";
 import { test } from "vitest";
+import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
 import {
   createServer,
   defineServiceHandler,
@@ -13,7 +14,6 @@ import {
   injectCsrf,
   sessionHeaders,
 } from "../test-support/session-client.ts";
-import { durableStorageSuite } from "../test-support/storage-fixture.ts";
 
 const start = '<bpmn:startEvent id="start"/>';
 const end = '<bpmn:endEvent id="end"/>';

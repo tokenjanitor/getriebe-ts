@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { loginSession, sessionHeaders } from "./session-client.ts";
 
-export { orderApprovalXml } from "./workflow-fixtures.ts";
+export { orderApprovalXml } from "../../server-test/support/workflow-fixtures.ts";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 

@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
-import { launchCli, startCli } from "../../test-support/cli-fixture.ts";
-import { json, problem, signIn } from "../../test-support/http-client.ts";
-import { profile } from "../../test-support/pool-order.ts";
-import { durableStorageSuite } from "../../test-support/storage-fixture.ts";
-import { BPMN_NAMESPACE } from "../../test-support/workflow-fixtures.ts";
+import { launchCli, startCli } from "./support/cli-fixture.ts";
+import { json, problem, signIn } from "./support/http-client.ts";
+import { profile } from "./support/pool-order.ts";
+import { durableStorageSuite } from "./support/storage-fixture.ts";
+import { BPMN_NAMESPACE } from "./support/workflow-fixtures.ts";
 
 durableStorageSuite("CLI storage profiles", (storage) => {
   test("non-demo bootstraps exactly one admin and keeps its identity on restart", async (t) => {

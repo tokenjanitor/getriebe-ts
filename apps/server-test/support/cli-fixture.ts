@@ -7,7 +7,7 @@ import type { TestStorage } from "./storage-fixture.ts";
 
 const entry =
   process.env.GETRIEBE_TEST_SERVER_ENTRY ??
-  fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  fileURLToPath(new URL("../../server/dist/cli.js", import.meta.url));
 
 interface ProcessOptions {
   readonly demo?: boolean;

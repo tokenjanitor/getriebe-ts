@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { startCli } from "../../test-support/cli-fixture.ts";
+import { startCli } from "./support/cli-fixture.ts";
 import {
   cookieFrom,
   csrf,
   login,
   request,
   sessionHeaders,
-} from "../../test-support/http-client.ts";
+} from "./support/http-client.ts";
 
 test("real HTTP login establishes, rotates and revokes a session", async (context) => {
   const origin = await startCli(context);

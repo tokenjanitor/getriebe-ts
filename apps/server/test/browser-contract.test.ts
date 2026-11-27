@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
+import {
+  json,
+  problem,
+  signIn,
+} from "../../server-test/support/http-client.ts";
+import {
+  profile,
+  startPoolOrder,
+} from "../../server-test/support/pool-order.ts";
 import { getAccount } from "../src/auth/accounts.ts";
-import { json, problem, signIn } from "../test-support/http-client.ts";
-import { profile, startPoolOrder } from "../test-support/pool-order.ts";
 import { listen, openStorage } from "../test-support/server-fixture.ts";
 
 const memory = { kind: "sqlite", path: ":memory:" } as const;

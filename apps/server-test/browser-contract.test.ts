@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { startCli } from "../../test-support/cli-fixture.ts";
+import { startCli } from "./support/cli-fixture.ts";
 import {
   csrf,
   problem,
   request,
   sessionHeaders,
   signIn,
-} from "../../test-support/http-client.ts";
-import { profile } from "../../test-support/pool-order.ts";
+} from "./support/http-client.ts";
+import { profile } from "./support/pool-order.ts";
 
 test("password changes and resets revoke sessions over a real HTTP connection", async (t) => {
   const origin = await startCli(t);

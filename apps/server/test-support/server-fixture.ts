@@ -1,7 +1,7 @@
 import { openPostgres, openSqlite } from "@getriebe/persistence";
 import type { TestContext } from "vitest";
+import type { TestStorage } from "../../server-test/support/storage-fixture.ts";
 import { createServer, type ServerOptions } from "../src/index.ts";
-import type { TestStorage } from "./storage-fixture.ts";
 
 export async function listen(context: TestContext, options: ServerOptions) {
   const app = await createServer(options);

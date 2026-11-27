@@ -10,7 +10,7 @@ import {
   csrf,
   login,
   request,
-} from "../test-support/http-client.ts";
+} from "../../server-test/support/http-client.ts";
 
 async function listen(context: TestContext, options: ServerOptions) {
   const app = await createServer(options);
