@@ -50,6 +50,9 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "and",
   "expressions",
   "typed-data",
+  "user-task",
+  "graph-loop",
+  "activity-loop",
 ];
 const knownCapabilities: readonly BpmnCapability[] = [
   "sequence",

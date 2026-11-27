@@ -13,6 +13,7 @@ import {
 } from "@getriebe/workflow";
 import { HttpProblem } from "../http/problems.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
+import { openUserTask } from "../worklist/activation.ts";
 import type {
   InstanceData,
   InstanceIssue,
@@ -25,7 +26,8 @@ export function compileVersion(version: StoredModelVersion): Workflow {
     if (node.kind === "userTask" || node.kind === "serviceTask") {
       return {
         id: node.id,
-        kind: "step",
+        kind: node.kind,
+        requiredInputs: node.inputs.map(({ source }) => source),
         ...(node.loop === undefined ? {} : { loop: node.loop }),
       };
     }
@@ -109,7 +111,7 @@ function executionIssue(failure: WorkflowFailure): InstanceIssue {
 }
 
 export async function driveInstance(
-  _tx: StorageTransaction,
+  tx: StorageTransaction,
   record: ProcessInstance,
   version: StoredModelVersion,
 ): Promise<ProcessInstance> {
@@ -119,11 +121,7 @@ export async function driveInstance(
     );
   }
 
-  if (
-    version.definition.nodes.some(
-      ({ kind }) => kind === "userTask" || kind === "serviceTask",
-    )
-  ) {
+  if (version.definition.nodes.some(({ kind }) => kind === "serviceTask")) {
     throw new HttpProblem(
       409,
       "runtime-capability-unavailable",
@@ -134,8 +132,15 @@ export async function driveInstance(
   const workflow = compileVersion(version);
   const data = decodeProcessData(version.definition.fields, record.data);
   let instance = workflow.restore(record.workflowSnapshot);
-  while (instance.status === "running")
-    instance = workflow.advance(instance, data).instance;
+  while (instance.status === "running") {
+    const next = workflow.advance(instance, data).instance;
+    if (next === instance) break;
+    instance = next;
+  }
+  for (const activity of instance.activities) {
+    if (activity.kind === "userTask")
+      await openUserTask(tx, record, version, activity);
+  }
 
   return {
     ...record,

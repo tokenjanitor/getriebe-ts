@@ -166,3 +166,12 @@ For the optional PostgreSQL start-versus-archive test, set
 `GETRIEBE_TEST_PROCESS_START_POSTGRES_URL` to the URL of a disposable
 PostgreSQL database when running `pnpm check`. The test creates and archives
 a uniquely named model and can leave a committed test instance.
+
+## Worklist
+
+After an instance activates a User Task with all required inputs, users in its
+bound role see an item in `GET /api/v1/worklist`. Its detail at
+`GET /api/v1/tasks/{taskId}` includes the frozen inputs of the current attempt
+and its result schema. Claim and release take no request body. Complete sends
+the current `attemptId` and the typed `result`. Assignment and accepted
+results are committed together with their history and workflow state.

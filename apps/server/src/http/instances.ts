@@ -10,6 +10,8 @@ import {
   saveProcessInstance,
 } from "../instances/repository.ts";
 import { selectStartableVersion } from "../models/versions.ts";
+import { taskSummary } from "../worklist/presentation.ts";
+import { listTasks } from "../worklist/repository.ts";
 import { requireActor } from "./auth.ts";
 import type { ModelRegistryConfiguration } from "./models.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
@@ -159,7 +161,11 @@ export function registerInstanceRoutes(
           ...viewOf(record),
           data: record.data,
           issues: record.issues,
-          userTasks: [],
+          userTasks: (await listTasks(tx))
+            .filter(
+              (task) => task.instanceId === record.id && task.state === "open",
+            )
+            .map((task) => taskSummary(task, actor)),
           serviceTasks: [],
         };
       });

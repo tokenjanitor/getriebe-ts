@@ -20,6 +20,7 @@ import {
   type Role,
   saveRole,
 } from "../auth/roles.ts";
+import { actorSnapshot, releaseClaims } from "../worklist/repository.ts";
 import { requireActor } from "./auth.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, unauthorized } from "./problems.ts";
@@ -262,7 +263,7 @@ export function registerAdminRoutes(
     `${prefix}/users/:userId`,
     { schema: bodySchema({ ...userFields, active: flag }) },
     async (request) =>
-      asAdmin(request, async (tx) => {
+      asAdmin(request, async (tx, actor) => {
         const before = await requireUser(tx, request.params.userId);
         const {
           displayName = before.displayName,
@@ -281,6 +282,14 @@ export function registerAdminRoutes(
             !active && before.active ? randomUUID() : before.sessionVersion,
         };
         await preserveAdministrator(tx, before, changed);
+        if (before.active && !changed.active) {
+          await releaseClaims(
+            tx,
+            before.id,
+            actorSnapshot(actor),
+            "user_deactivated",
+          );
+        }
         await saveAccount(tx, changed);
         return userView(changed);
       }),
@@ -308,10 +317,21 @@ export function registerAdminRoutes(
     `${prefix}/users/:userId/roles`,
     { schema: bodySchema({ roles }, ["roles"]) },
     async (request) =>
-      asAdmin(request, async (tx) => {
+      asAdmin(request, async (tx, actor) => {
         const before = await requireUser(tx, request.params.userId);
         await ensureRolesExist(tx, request.body.roles);
         const changed = { ...before, roles: request.body.roles };
+        const revoked = new Set(
+          before.roles.filter((role) => !changed.roles.includes(role)),
+        );
+        if (revoked.size > 0)
+          await releaseClaims(
+            tx,
+            before.id,
+            actorSnapshot(actor),
+            "role_revoked",
+            revoked,
+          );
         await saveAccount(tx, changed);
         return userView(changed);
       }),

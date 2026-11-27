@@ -227,6 +227,9 @@ importers:
       '@getriebe/process-values':
         specifier: workspace:*
         version: link:../../packages/process-values
+      '@getriebe/resource':
+        specifier: workspace:*
+        version: link:../../packages/resource
       '@getriebe/workflow':
         specifier: workspace:*
         version: link:../../packages/workflow
@@ -288,6 +291,8 @@ importers:
       '@types/big.js':
         specifier: 7.0.0
         version: 7.0.0
+
+  packages/resource: {}
 
   packages/workflow:
     dependencies:

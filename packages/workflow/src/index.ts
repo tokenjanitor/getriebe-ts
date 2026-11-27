@@ -1,15 +1,22 @@
 import type { CompiledExpression } from "@getriebe/expressions";
-import { type Marking, PetriNet } from "@getriebe/petri";
+import {
+  type Marking,
+  PetriNet,
+  type PlaceTokens,
+  type TokenId,
+} from "@getriebe/petri";
 import type { ProcessData } from "@getriebe/process-values";
 import {
   compileDefinition,
   initialPlace,
+  type WorkflowActivityKind,
   type WorkflowDefinition,
 } from "./definition.js";
 
 export type {
   ActivityLoop,
   SequenceFlow,
+  WorkflowActivityKind,
   WorkflowDefinition,
   WorkflowDefinitionErrorCode,
   WorkflowExpression,
@@ -31,6 +38,22 @@ export type WorkflowFailure =
 
 export type WorkflowStatus = "running" | "completed" | "failed";
 
+export interface WorkflowActivity {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly kind: WorkflowActivityKind;
+  readonly iteration: number;
+}
+
+export class WorkflowActivityError extends Error {
+  readonly code = "not-active";
+
+  constructor(id: string) {
+    super(`Activity ${id} is not active`);
+    this.name = "WorkflowActivityError";
+  }
+}
+
 type Progress =
   | { readonly status: "running" | "completed" }
   | { readonly status: "failed"; readonly failure: WorkflowFailure };
@@ -46,9 +69,16 @@ class WorkflowInstance {
   readonly #state: State;
   readonly #definitionKey: string;
 
-  constructor(state: State, definitionKey: string) {
+  readonly activities: readonly WorkflowActivity[];
+
+  constructor(
+    state: State,
+    definitionKey: string,
+    activities: readonly WorkflowActivity[],
+  ) {
     this.#state = state;
     this.#definitionKey = definitionKey;
+    this.activities = activities;
     Object.freeze(this);
   }
 
@@ -84,6 +114,7 @@ export type { WorkflowInstance };
 export interface WorkflowAdvance {
   readonly instance: WorkflowInstance;
   readonly executedNodeId?: string;
+  readonly activatedActivity?: WorkflowActivity;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -138,12 +169,26 @@ function evaluateCondition(
 
 type CompiledDefinition = ReturnType<typeof compileDefinition>;
 
+function activityId(token: TokenId): string {
+  return `activity:${token}`;
+}
+
+function hasInputs(
+  requiredInputs: readonly string[],
+  data: ProcessData,
+): boolean {
+  return requiredInputs.every(
+    (field) => Object.hasOwn(data, field) && data[field] !== undefined,
+  );
+}
+
 export class Workflow {
   readonly #definitionKey: string;
   readonly #endIds: ReadonlySet<string>;
   readonly #net: PetriNet;
   readonly #steps: CompiledDefinition["steps"];
   readonly #loops: CompiledDefinition["loops"];
+  readonly #activities: CompiledDefinition["activities"];
   readonly #states = new WeakMap<WorkflowInstance, State>();
 
   constructor(definition: WorkflowDefinition) {
@@ -153,6 +198,7 @@ export class Workflow {
     this.#net = new PetriNet(compiled.net);
     this.#steps = compiled.steps;
     this.#loops = compiled.loops;
+    this.#activities = compiled.activities;
   }
 
   start(): WorkflowInstance {
@@ -171,11 +217,17 @@ export class Workflow {
     if (state.progress.status !== "running") return { instance };
 
     const enabled = new Set(this.#net.enabledTransitions(state.marking));
+    let waitingForInput = false;
     for (const step of this.#steps) {
       if (step.kind === "fire") {
-        if (enabled.has(step.transitionId))
+        if (!enabled.has(step.transitionId)) continue;
+        if (step.activity === undefined)
           return this.#fire(state, step.nodeId, step.transitionId);
-        continue;
+        if (!hasInputs(step.activity.requiredInputs, data)) {
+          waitingForInput = true;
+          continue;
+        }
+        return this.#activate(state, step.nodeId, step.transitionId);
       }
       if (step.kind === "xor") {
         if (!enabled.has(step.guardTransitionId)) continue;
@@ -194,6 +246,11 @@ export class Workflow {
           return this.#conditionFailure(state, step.nodeId, cause);
         }
       }
+      if (
+        step.activity !== undefined &&
+        state.marking.count(step.activity.place) > 0
+      )
+        continue;
       const active = enabled.has(step.iterationTransitionId);
       if (!active && !enabled.has(step.firstTransitionId)) continue;
       const count = state.loopIterations.get(step.nodeId) ?? 0;
@@ -207,6 +264,14 @@ export class Workflow {
       } catch (cause) {
         return this.#conditionFailure(state, step.nodeId, cause);
       }
+      if (
+        execute &&
+        step.activity !== undefined &&
+        !hasInputs(step.activity.requiredInputs, data)
+      ) {
+        waitingForInput = true;
+        continue;
+      }
       if (execute && !Number.isSafeInteger(count + 1)) {
         return this.#fail(state, {
           code: "firing-rejected",
@@ -216,12 +281,12 @@ export class Workflow {
       const iterations = new Map(state.loopIterations);
       if (execute) {
         iterations.set(step.nodeId, count + 1);
-        return this.#fire(
-          state,
-          step.nodeId,
-          active ? step.iterationTransitionId : step.firstTransitionId,
-          iterations,
-        );
+        const transition = active
+          ? step.iterationTransitionId
+          : step.firstTransitionId;
+        return step.activity === undefined
+          ? this.#fire(state, step.nodeId, transition, iterations)
+          : this.#activate(state, step.nodeId, transition, iterations);
       }
       iterations.delete(step.nodeId);
       return this.#fire(
@@ -232,7 +297,51 @@ export class Workflow {
         false,
       );
     }
+    if (waitingForInput || instance.activities.length > 0) return { instance };
     return this.#fail(state, { code: "deadlock" });
+  }
+
+  completeActivity(instance: WorkflowInstance, id: string): WorkflowAdvance {
+    const state = this.#states.get(instance);
+    if (state === undefined)
+      throw new TypeError("Instance belongs to a different workflow");
+    if (state.progress.status !== "running")
+      throw new WorkflowActivityError(id);
+    const activity = instance.activities.find((entry) => entry.id === id);
+    const plan =
+      activity === undefined
+        ? undefined
+        : this.#activities.get(activity.nodeId);
+    if (plan === undefined) throw new WorkflowActivityError(id);
+    const token = state.marking
+      .tokens(plan.place)
+      .find((token) => activityId(token) === id);
+    if (token === undefined) throw new WorkflowActivityError(id);
+    return this.#fire(
+      state,
+      plan.nodeId,
+      plan.completeTransitionId,
+      state.loopIterations,
+      true,
+      [{ place: plan.place, tokens: [token] }],
+    );
+  }
+
+  #activate(
+    state: State,
+    nodeId: string,
+    transitionId: string,
+    iterations = state.loopIterations,
+  ): WorkflowAdvance {
+    const result = this.#fire(state, nodeId, transitionId, iterations, false);
+    if (result.instance.status === "failed") return result;
+    const id = activityId(state.marking.nextTokenId);
+    const activity = result.instance.activities.find(
+      (entry) => entry.id === id,
+    );
+    if (activity === undefined)
+      throw new Error("Activity activation did not yield a waiting occurrence");
+    return { ...result, activatedActivity: activity };
   }
 
   #fail(state: State, failure: WorkflowFailure): WorkflowAdvance {
@@ -265,8 +374,9 @@ export class Workflow {
     transitionId: string,
     loopIterations = state.loopIterations,
     countsAsExecution = true,
+    binding?: readonly PlaceTokens[],
   ): WorkflowAdvance {
-    const result = this.#net.fire(state.marking, transitionId);
+    const result = this.#net.fire(state.marking, transitionId, binding);
     if (result.status === "rejected")
       return this.#fail(state, { code: "firing-rejected", nodeId });
     const reachedEnds = this.#endIds.has(nodeId)
@@ -318,11 +428,18 @@ export class Workflow {
     if (!isRecord(rawIterations))
       throw new TypeError("Invalid activity loop snapshot");
     const loopIterations = new Map<string, number>();
+    const loopTokenCount = (id: string, place: string): number => {
+      const activity = this.#activities.get(id);
+      return (
+        marking.count(place) +
+        (activity === undefined ? 0 : marking.count(activity.place))
+      );
+    };
     for (const [id, count] of Object.entries(rawIterations)) {
       const place = this.#loops.get(id);
       if (
         place === undefined ||
-        marking.count(place) !== 1 ||
+        loopTokenCount(id, place) !== 1 ||
         typeof count !== "number" ||
         !Number.isSafeInteger(count) ||
         count < 1
@@ -332,7 +449,7 @@ export class Workflow {
       loopIterations.set(id, count);
     }
     for (const [id, place] of this.#loops) {
-      if (marking.count(place) > 0 && !loopIterations.has(id)) {
+      if (loopTokenCount(id, place) > 0 && !loopIterations.has(id)) {
         throw new TypeError("Activity loop iteration count is missing");
       }
     }
@@ -349,7 +466,25 @@ export class Workflow {
       ...state,
       reachedEnds: Object.freeze([...state.reachedEnds]),
     };
-    const instance = new WorkflowInstance(immutable, this.#definitionKey);
+    const activities: WorkflowActivity[] = [];
+    for (const plan of this.#activities.values()) {
+      const iteration = state.loopIterations.get(plan.nodeId) ?? 1;
+      for (const token of state.marking.tokens(plan.place)) {
+        activities.push(
+          Object.freeze({
+            id: activityId(token),
+            nodeId: plan.nodeId,
+            kind: plan.kind,
+            iteration,
+          }),
+        );
+      }
+    }
+    const instance = new WorkflowInstance(
+      immutable,
+      this.#definitionKey,
+      Object.freeze(activities),
+    );
     this.#states.set(instance, immutable);
     return instance;
   }

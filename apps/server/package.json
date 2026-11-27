@@ -23,6 +23,7 @@
     "@getriebe/bpmn": "workspace:*",
     "@getriebe/model-check": "workspace:*",
     "@getriebe/process-values": "workspace:*",
-    "@getriebe/workflow": "workspace:*"
+    "@getriebe/workflow": "workspace:*",
+    "@getriebe/resource": "workspace:*"
   }
 }

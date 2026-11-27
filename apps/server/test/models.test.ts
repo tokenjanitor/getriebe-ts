@@ -103,6 +103,14 @@ interface Deployment {
 test("preflight and deployment report the same strict XML and behavior decisions without writing rejected models", async (t) => {
   const app = await createServer({
     storage: { kind: "sqlite", path: ":memory:" },
+    modelRegistry: {
+      availableCapabilities: new Set([
+        "sequence",
+        "xor",
+        "expressions",
+        "typed-data",
+      ]),
+    },
   });
   t.after(() => app.close());
   const actor = client(app, await login(app, "admin"));

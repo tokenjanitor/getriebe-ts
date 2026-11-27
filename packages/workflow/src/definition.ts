@@ -17,9 +17,18 @@ export interface ActivityLoop {
   readonly maximum?: number;
 }
 
+export type WorkflowActivityKind = "userTask" | "serviceTask";
+
 export interface WorkflowNode {
   readonly id: string;
-  readonly kind: "start" | "step" | "end" | "xor" | "and";
+  readonly kind:
+    | "start"
+    | "step"
+    | "end"
+    | "xor"
+    | "and"
+    | WorkflowActivityKind;
+  readonly requiredInputs?: readonly string[];
   readonly defaultFlowId?: string;
   readonly loop?: ActivityLoop;
 }
@@ -47,6 +56,7 @@ export type WorkflowDefinitionErrorCode =
   | "invalid-connections"
   | "invalid-condition"
   | "invalid-loop"
+  | "invalid-activity"
   | "disconnected";
 
 export class WorkflowDefinitionError extends Error {
@@ -74,11 +84,26 @@ interface NodeConnections {
   readonly outgoing: SequenceFlow[];
 }
 
+interface ActivityPlan {
+  readonly kind: WorkflowActivityKind;
+  readonly nodeId: string;
+  readonly place: string;
+  readonly completeTransitionId: string;
+  readonly requiredInputs: readonly string[];
+}
+
+export function isActivityKind(
+  kind: WorkflowNode["kind"],
+): kind is WorkflowActivityKind {
+  return kind === "userTask" || kind === "serviceTask";
+}
+
 type Step =
   | {
       readonly kind: "fire";
       readonly nodeId: string;
       readonly transitionId: string;
+      readonly activity?: ActivityPlan;
     }
   | {
       readonly kind: "xor";
@@ -99,6 +124,7 @@ type Step =
       readonly exitId: string;
       readonly condition: CompiledExpression;
       readonly testBefore: boolean;
+      readonly activity?: ActivityPlan;
       readonly maximum?: number;
     };
 
@@ -107,6 +133,7 @@ interface CompiledDefinition {
   readonly key: string;
   readonly endIds: ReadonlySet<string>;
   readonly loops: ReadonlyMap<string, string>;
+  readonly activities: ReadonlyMap<string, ActivityPlan>;
   readonly steps: readonly Step[];
 }
 
@@ -144,7 +171,8 @@ export function compileDefinition(
       kind !== "step" &&
       kind !== "end" &&
       kind !== "xor" &&
-      kind !== "and"
+      kind !== "and" &&
+      !isActivityKind(kind)
     ) {
       throw new WorkflowDefinitionError(
         "unsupported-node",
@@ -160,8 +188,23 @@ export function compileDefinition(
       );
     }
     if (
+      node.requiredInputs !== undefined &&
+      (!isActivityKind(kind) ||
+        node.requiredInputs.some(
+          (input) =>
+            definition.fields === undefined ||
+            !Object.hasOwn(definition.fields, input),
+        ))
+    ) {
+      throw new WorkflowDefinitionError(
+        "invalid-activity",
+        "Required inputs must refer to declared data fields on an activity",
+        id,
+      );
+    }
+    if (
       loop !== undefined &&
-      (kind !== "step" ||
+      ((kind !== "step" && !isActivityKind(kind)) ||
         typeof loop.testBefore !== "boolean" ||
         (loop.maximum !== undefined &&
           (!Number.isSafeInteger(loop.maximum) || loop.maximum <= 0)))
@@ -285,6 +328,7 @@ export function compileDefinition(
   const transitions: TransitionDefinition[] = [];
   const steps: Step[] = [];
   const loops = new Map<string, string>();
+  const activities = new Map<string, ActivityPlan>();
   function addTransition(
     inputs: readonly string[],
     outputs: readonly string[],
@@ -296,6 +340,22 @@ export function compileDefinition(
       outputs: outputs.map((place) => ({ place })),
     });
     return id;
+  }
+  function activityPlan(
+    node: WorkflowNode,
+    continuation: readonly string[],
+  ): ActivityPlan | undefined {
+    if (!isActivityKind(node.kind)) return undefined;
+    const place = `activity:${node.id}`;
+    const plan = {
+      kind: node.kind,
+      nodeId: node.id,
+      place,
+      completeTransitionId: addTransition([place], continuation),
+      requiredInputs: Array.from(new Set(node.requiredInputs)),
+    };
+    activities.set(node.id, plan);
+    return plan;
   }
   function condition(
     expression: WorkflowExpression,
@@ -356,24 +416,32 @@ export function compileDefinition(
     } else if (node.loop !== undefined) {
       const place = loopPlace(nodeId);
       loops.set(nodeId, place);
+      const activity = activityPlan(node, [place]);
+      const workPlace = activity?.place ?? place;
       steps.push({
         kind: "loop",
         nodeId,
-        firstTransitionId: addTransition(inputs, [place]),
+        firstTransitionId: addTransition(inputs, [workPlace]),
         firstExitId: addTransition(inputs, outputs),
-        iterationTransitionId: addTransition([place], [place]),
+        iterationTransitionId: addTransition([place], [workPlace]),
         exitId: addTransition([place], outputs),
         condition: condition(node.loop.condition, nodeId),
         testBefore: node.loop.testBefore,
+        ...(activity === undefined ? {} : { activity }),
         ...(node.loop.maximum === undefined
           ? {}
           : { maximum: node.loop.maximum }),
       });
     } else {
+      const activity = activityPlan(node, outputs);
       steps.push({
         kind: "fire",
         nodeId,
-        transitionId: addTransition(inputs, outputs),
+        transitionId: addTransition(
+          inputs,
+          activity === undefined ? outputs : [activity.place],
+        ),
+        ...(activity === undefined ? {} : { activity }),
       });
     }
   }
@@ -386,12 +454,14 @@ export function compileDefinition(
     }),
     endIds,
     loops,
+    activities,
     steps,
     net: {
       places: [
         initialPlace,
         ...Array.from(flows.values(), flowPlace),
         ...loops.values(),
+        ...Array.from(activities.values(), ({ place }) => place),
       ],
       transitions,
     },

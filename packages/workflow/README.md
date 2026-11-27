@@ -54,3 +54,9 @@ without executing the activity. Iteration counts are retained in a snapshot.
 The embedding supplies current typed data to each advance, so a later check
 can observe changes introduced by the embedding. Human and external service
 integration uses the same workflow contracts as those activities are added.
+
+## Activity boundary
+
+A `userTask` or `serviceTask` node requires an explicit companion to carry out its work. Call `advance(instance, processData)` to progress the workflow. When a task can start, `activatedActivity` identifies the node, kind, one-based iteration and opaque occurrence ID. A task with missing `requiredInputs` waits for data. Other enabled branches can still advance, and a workflow waiting for work remains running. `instance.activities` lists the current occurrences and keeps their identity across snapshot restore.
+
+The companion records and completes a specific occurrence with `completeActivity(instance, id)`. Unknown, stale or terminal occurrences raise `WorkflowActivityError`. After completion the caller can advance with updated process data, including the result of the work. A new loop iteration creates a different occurrence ID. Keep snapshots, task updates, data and audit consistent in the surrounding transaction. Roles, input/result mappings, execution attempts and external handlers belong to the surrounding composition. These boundaries support **WF-007** and **WF-008**.

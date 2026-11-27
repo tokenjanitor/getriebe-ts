@@ -1,4 +1,5 @@
 import {
+  isActivityKind,
   type SequenceFlow,
   WorkflowDefinitionError,
   type WorkflowNode,
@@ -8,6 +9,10 @@ interface ConnectedNode {
   readonly node: WorkflowNode;
   readonly incoming: readonly SequenceFlow[];
   readonly outgoing: readonly SequenceFlow[];
+}
+
+function isActivity(node: WorkflowNode): boolean {
+  return node.kind === "step" || isActivityKind(node.kind);
 }
 
 function backEdges(
@@ -27,7 +32,7 @@ function backEdges(
     if (
       !initial ||
       retired.has(root) ||
-      (excludeSteps && initial.node.kind === "step")
+      (excludeSteps && isActivity(initial.node))
     )
       continue;
     const stack: Frame[] = [{ id: root, outgoing: initial.outgoing.values() }];
@@ -51,7 +56,7 @@ function backEdges(
       if (
         !target ||
         retired.has(flow.target) ||
-        (excludeSteps && target.node.kind === "step")
+        (excludeSteps && isActivity(target.node))
       )
         continue;
       stack.push({ id: flow.target, outgoing: target.outgoing.values() });
