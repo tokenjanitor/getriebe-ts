@@ -4,7 +4,9 @@ Getriebe is an experimental study of workflow execution and formal verification.
 Its TypeScript workspace keeps standalone libraries in `packages/` and
 applications in `apps/`. The libraries cover Petri net firing, workflow execution,
 process data, expressions, resources, persistence, and BPMN model checks.
-The server composes them behind an HTTP API.
+The [Effect server](apps/server/README.md) composes them behind an HTTP API.
+The Fastify and NestJS implementations are archived in
+`apps/server-fastify` and `apps/server-nest`.
 
 APIs and persisted formats may change as the study progresses.
 
@@ -38,9 +40,16 @@ pnpm check
 
 `pnpm check` checks formatting and lint rules with Biome, builds workspace
 packages in dependency order, strictly type-checks authored TypeScript, and
-runs the Vitest suites once. Test files run in parallel; each file runs its
+runs the active Vitest suites once. The default build and checks cover the
+Effect server and the shared HTTP contract suite. Test files run in parallel; each file runs its
 tests sequentially. It resolves the workspace smoke test through the
 same built exports a consumer would use.
+
+The archived apps remain workspace packages for historical reproduction.
+Build them explicitly with
+`pnpm -r --filter @getriebe/server-fastify --filter @getriebe/server-nest build`.
+Set `GETRIEBE_TEST_ARCHIVED_SERVERS=true` when invoking Vitest to include their
+test suites.
 
 Use `pnpm format` to apply formatting, `pnpm lint` for a lint-only pass, and
 `pnpm build`, `pnpm typecheck` or `pnpm test` to run individual checks.
@@ -60,12 +69,10 @@ for an unused helper without a parameter type.
 
 ### PostgreSQL test coverage
 
-The PostgreSQL tests are skipped unless their URLs are supplied. For the full
-suite, set `GETRIEBE_TEST_POSTGRES_URL`,
-`GETRIEBE_TEST_PROCESS_START_POSTGRES_URL`, and
-`GETRIEBE_TEST_TASK_DATA_POSTGRES_URL` to three separate disposable databases.
-The server tests can leave committed records. The persistence contract creates
-and removes schemas and requires permission to terminate its own sessions.
-See the [persistence guide](packages/persistence/README.md#verify-locally)
+Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable PostgreSQL database to
+include the active adapter, server and HTTP contract tests. The fixtures
+create and remove isolated schemas and require permission to terminate their
+own sessions. See the
+[persistence guide](packages/persistence/README.md#verify-locally)
 for a local database example. Formal verification commands remain separate;
 see the [Petri guide](packages/petri/README.md#local-evidence).

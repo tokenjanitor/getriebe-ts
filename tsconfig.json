@@ -5,5 +5,11 @@
     "types": ["node"]
   },
   "include": ["**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx"],
-  "exclude": ["**/node_modules", "**/dist", "**/coverage", "apps/server-nest"]
+  "exclude": [
+    "**/node_modules",
+    "**/dist",
+    "**/coverage",
+    "apps/server-fastify",
+    "apps/server-nest"
+  ]
 }

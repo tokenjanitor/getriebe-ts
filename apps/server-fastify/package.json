@@ -1,0 +1,29 @@
+{
+  "name": "@getriebe/server-fastify",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@fastify/rate-limit": "11.3.0",
+    "@fastify/session": "11.2.1",
+    "@getriebe/persistence": "workspace:*",
+    "fastify": "5.12.8",
+    "@fastify/csrf-protection": "8.0.2",
+    "@getriebe/bpmn": "workspace:*",
+    "@getriebe/model-check": "workspace:*",
+    "@getriebe/process-values": "workspace:*",
+    "@getriebe/workflow": "workspace:*",
+    "@getriebe/resource": "workspace:*"
+  }
+}

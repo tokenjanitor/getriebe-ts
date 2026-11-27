@@ -1,4 +1,6 @@
-import type { JsonValue, StorageTransaction } from "@getriebe/persistence";
+import type { JsonValue } from "@getriebe/persistence";
+import { Effect } from "effect";
+import type { StorageTransaction } from "../persistence/transactions.ts";
 
 export interface Role {
   readonly key: string;
@@ -17,30 +19,30 @@ function toRole(key: string, record: JsonValue): Role {
   return { key, name: record.name };
 }
 
-export async function getRole(
+export const getRole = Effect.fn("Roles.getRole")(function* (
   tx: StorageTransaction,
   key: string,
-): Promise<Role | undefined> {
-  const record = await tx.get("roles", key);
+) {
+  const record = yield* tx.get("roles", key);
   return record === undefined ? undefined : toRole(key, record);
-}
+});
 
-export async function listRoles(
+export const listRoles = Effect.fn("Roles.listRoles")(function* (
   tx: StorageTransaction,
-): Promise<readonly Role[]> {
-  return (await tx.list("roles")).map(({ id, value }) => toRole(id, value));
-}
+) {
+  return (yield* tx.list("roles")).map(({ id, value }) => toRole(id, value));
+});
 
-export async function saveRole(
+export const saveRole = Effect.fn("Roles.saveRole")(function* (
   tx: StorageTransaction,
   role: Role,
-): Promise<void> {
-  await tx.put("roles", role.key, { name: role.name });
-}
+) {
+  yield* tx.put("roles", role.key, { name: role.name });
+});
 
-export async function deleteRole(
+export const deleteRole = Effect.fn("Roles.deleteRole")(function* (
   tx: StorageTransaction,
   key: string,
-): Promise<void> {
-  await tx.delete("roles", key);
-}
+) {
+  yield* tx.delete("roles", key);
+});

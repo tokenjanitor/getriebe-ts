@@ -1,10 +1,11 @@
-import { readFile } from "node:fs/promises";
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
+import { fileURLToPath } from "node:url";
 import { compareNumbers, decodeProcessValue } from "@getriebe/process-values";
+import { Effect, FileSystem } from "effect";
 import { StartupConfigurationError } from "./auth/bootstrap.ts";
 import type { ModelRegistryConfiguration } from "./http/models.ts";
 import { bindModelRoles, inspectModel } from "./models/validation.ts";
 import { recordDeployment } from "./models/versions.ts";
+import type { TransactionService } from "./persistence/transactions.ts";
 import { defineServiceHandler } from "./services/handlers.ts";
 
 const zero = decodeProcessValue("decimal", "0");
@@ -30,64 +31,82 @@ export const demoServiceHandlers = new Map([
 const examples = ["order-approval.bpmn", "parallel-review.bpmn"] as const;
 const bootstrapKey = "demo-models-installed";
 
-async function installed(tx: StorageTransaction): Promise<boolean> {
-  return (await tx.get("server", bootstrapKey)) === true;
-}
+export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
+  function* (
+    transactions: TransactionService,
+    registry: ModelRegistryConfiguration,
+  ) {
+    const installed = transactions.run((tx) =>
+      tx
+        .get("server", bootstrapKey)
+        .pipe(Effect.map((value) => value === true)),
+    );
+    if (yield* installed) return;
 
-export async function bootstrapDemoModels(
-  persistence: Persistence,
-  registry: ModelRegistryConfiguration,
-): Promise<void> {
-  if (await persistence.transaction(installed)) return;
+    const filesystem = yield* FileSystem.FileSystem;
+    const models = yield* Effect.forEach(
+      examples,
+      Effect.fnUntraced(function* (filename) {
+        const xml = yield* filesystem
+          .readFileString(
+            fileURLToPath(new URL(`../examples/${filename}`, import.meta.url)),
+          )
+          .pipe(
+            Effect.mapError(
+              () =>
+                new StartupConfigurationError(
+                  `Could not read demo model ${filename}`,
+                ),
+            ),
+          );
+        return {
+          filename,
+          inspection: inspectModel(
+            xml,
+            registry.availableCapabilities,
+            registry.behaviorLimits,
+          ),
+        };
+      }),
+      { concurrency: "unbounded" },
+    );
 
-  const models = await Promise.all(
-    examples.map(async (filename) => {
-      let xml: string;
-      try {
-        xml = await readFile(
-          new URL(`../examples/${filename}`, import.meta.url),
-          "utf8",
-        );
-      } catch {
-        throw new StartupConfigurationError(
-          `Could not read demo model ${filename}`,
-        );
-      }
-      return {
-        filename,
-        inspection: inspectModel(
-          xml,
-          registry.availableCapabilities,
-          registry.behaviorLimits,
-        ),
-      };
-    }),
-  );
+    yield* transactions.run((tx) =>
+      Effect.gen(function* () {
+        if ((yield* tx.get("server", bootstrapKey)) === true) return;
 
-  await persistence.transaction(async (tx) => {
-    if (await installed(tx)) return;
-    for (const { filename, inspection } of models) {
-      if (inspection.status !== "imported") {
-        throw new StartupConfigurationError(
-          `Demo model ${filename} could not be imported`,
-        );
-      }
-      const { validation, roleBindings } = await bindModelRoles(
-        tx,
-        inspection,
-        registry.serviceHandlerContracts,
-      );
-      if (!validation.deployable) {
-        const errors = validation.diagnostics
-          .filter(({ severity }) => severity === "error")
-          .map(({ code }) => code)
-          .join(", ");
-        throw new StartupConfigurationError(
-          `Demo model ${filename} did not pass deployment checks: ${errors}`,
-        );
-      }
-      await recordDeployment(tx, inspection.model, validation, roleBindings);
-    }
-    await tx.put("server", bootstrapKey, true);
-  });
-}
+        for (const { filename, inspection } of models) {
+          if (inspection.status !== "imported")
+            return yield* Effect.fail(
+              new StartupConfigurationError(
+                `Demo model ${filename} could not be imported`,
+              ),
+            );
+          const { validation, roleBindings } = yield* bindModelRoles(
+            tx,
+            inspection,
+            registry.serviceHandlerContracts,
+          );
+          if (!validation.deployable) {
+            const errors = validation.diagnostics
+              .filter(({ severity }) => severity === "error")
+              .map(({ code }) => code)
+              .join(", ");
+            return yield* Effect.fail(
+              new StartupConfigurationError(
+                `Demo model ${filename} did not pass deployment checks: ${errors}`,
+              ),
+            );
+          }
+          yield* recordDeployment(
+            tx,
+            inspection.model,
+            validation,
+            roleBindings,
+          );
+        }
+        yield* tx.put("server", bootstrapKey, true);
+      }),
+    );
+  },
+);

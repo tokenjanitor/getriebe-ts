@@ -1,79 +1,78 @@
-import type { Persistence } from "@getriebe/persistence";
-import type { FastifyInstance } from "fastify";
-import { assignmentIssues } from "../instances/assignment-issues.ts";
-import { problemSummary } from "../instances/issue-view.ts";
-import { listProcessInstances } from "../instances/repository.ts";
-import { serviceIssue } from "../services/presentation.ts";
-import { listServiceExecutions } from "../services/repository.ts";
-import { requireActor } from "./auth.ts";
+import { Effect, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+} from "effect/http-api";
+import type { TransactionService } from "../persistence/transactions.ts";
+import { listProblems } from "../services/problem-query.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  pageOf,
+  pageQuery,
+  problem,
+} from "./api-support.ts";
+import { requireActorEffect } from "./auth.ts";
+import { publicIssueFields } from "./instance-schema.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem } from "./problems.ts";
+import { HttpProblem, httpEffect, httpFailure } from "./problems.ts";
+import type { RequestContext } from "./transport.ts";
 
-export function registerAdminProblemRoutes(
-  app: FastifyInstance,
-  persistence: Persistence,
-): void {
-  app.get<{ Querystring: PageQuery }>(
-    "/api/v1/admin/problems",
-    async (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      return persistence.transaction(async (tx) => {
-        const actor = await requireActor(tx, request);
-        if (!actor.permissions.includes("admin"))
-          throw new HttpProblem(
-            403,
-            "forbidden",
-            "Administrator permission required",
-          );
+const summary = Schema.Struct({
+  id: Schema.String,
+  instanceId: Schema.String,
+  modelId: Schema.String,
+  versionId: Schema.String,
+  ...publicIssueFields,
+});
 
-        const instances = await listProcessInstances(tx);
-        const services = await listServiceExecutions(tx);
-        const items = [];
-        for (const instance of instances) {
-          for (const [index, issue] of instance.issues.entries())
-            items.push(
-              problemSummary(
-                instance,
-                issue,
-                "workflow",
-                `${issue.bpmnElementId ?? "process"}:${issue.type}:${index}`,
-              ),
-            );
-          const assignments = await assignmentIssues(tx, instance.id);
-          for (const issue of assignments)
-            items.push(
-              problemSummary(
-                instance,
-                issue,
-                "assignment",
-                issue.taskId !== undefined
-                  ? `user:${issue.taskId}`
-                  : `service:${issue.serviceExecutionId ?? issue.bpmnElementId ?? "process"}`,
-              ),
-            );
-          for (const service of services.filter(
-            (entry) => entry.instanceId === instance.id,
-          )) {
-            const issue = serviceIssue(service);
-            const currentAttemptId = service.attempts.at(-1)?.id;
-            const represented = assignments.some(
-              (entry) =>
-                entry.serviceExecutionId === service.id &&
-                entry.attemptId === currentAttemptId,
-            );
-            if (issue !== undefined && !represented)
-              items.push(
-                problemSummary(instance, issue, "service", service.id),
+export const adminProblemGroup = HttpApiGroup.make("adminProblems")
+  .add(
+    HttpApiEndpoint.get("listProblems", "/api/v1/admin/problems", {
+      query: pageQuery,
+      success: jsonSuccess(pageOf(summary)),
+      error: [problem(401), problem(409), problem(503)],
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const api = HttpApi.make(apiIdentifier).add(adminProblemGroup);
+
+export function adminProblemHandlers(transactions: TransactionService) {
+  return HttpApiBuilder.group(api, "adminProblems", (group) =>
+    group.handle(
+      "listProblems",
+      browserHandler((request: RequestContext<{ Querystring: PageQuery }>) =>
+        transactions
+          .run((tx) =>
+            Effect.gen(function* () {
+              const actor = yield* requireActorEffect(tx, request);
+              if (!actor.permissions.includes("admin"))
+                return yield* Effect.fail(
+                  new HttpProblem(
+                    403,
+                    "forbidden",
+                    "Administrator permission required",
+                  ),
+                );
+
+              const items = yield* listProblems(tx);
+              return yield* httpEffect(() =>
+                paginate(
+                  "admin-problems",
+                  items,
+                  (item) => item.id,
+                  request.query,
+                ),
               );
-          }
-        }
-        return paginate(
-          "admin-problems",
-          items,
-          (item) => item.id,
-          request.query,
-        );
-      });
-    },
+            }),
+          )
+          .pipe(Effect.mapError(httpFailure)),
+      ),
+    ),
   );
 }

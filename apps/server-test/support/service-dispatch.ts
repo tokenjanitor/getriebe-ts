@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
+import type { ProcessData, ValueKind } from "@getriebe/process-values";
 import { test, vi } from "vitest";
-import type { ServiceHandler } from "../../server/src/index.ts";
 import { json, signIn } from "./http-client.ts";
 import { serviceTaskModel } from "./service-task-model.ts";
 import { durableStorageSuite, type TestStorage } from "./storage-fixture.ts";
 
+interface TestServiceHandler {
+  readonly inputs: Readonly<Record<string, ValueKind>>;
+  readonly outputs: Readonly<Record<string, ValueKind>>;
+  invoke(
+    inputs: ProcessData,
+    context: { readonly attemptId: string },
+  ): Promise<ProcessData>;
+}
+
 interface DispatchOptions {
   readonly storage: TestStorage;
-  readonly serviceHandlers: ReadonlyMap<string, ServiceHandler>;
+  readonly serviceHandlers: ReadonlyMap<string, TestServiceHandler>;
 }
 
 interface ListeningServer {
@@ -50,7 +59,7 @@ export function serviceDispatchSuite(
         const releaseRetry = Promise.withResolvers<void>();
         const retryStarted = Promise.withResolvers<string>();
         const calls: string[] = [];
-        const handler: ServiceHandler = {
+        const handler: TestServiceHandler = {
           ...ports,
           async invoke(_, { attemptId }) {
             calls.push(attemptId);

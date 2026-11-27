@@ -1,5 +1,9 @@
 # Getriebe server
 
+The Getriebe server runs the workflow engine behind the MVP HTTP API. It uses
+Effect for routing, typed failures, configuration and scoped resources. See
+the [server design](docs/effect-design.md) for its architecture.
+
 Build and run the local server from the repository root.
 
 ```sh
@@ -9,7 +13,11 @@ node apps/server/dist/cli.js
 ```
 
 The defaults are `http://127.0.0.1:3000` and SQLite at `./getriebe.sqlite`
-relative to the process working directory. The server creates the SQLite parent
+relative to the process working directory. Set `GETRIEBE_SQLITE_PATH=:memory:`
+for an in-memory installation. If you used the earlier standalone Effect app,
+set `GETRIEBE_SQLITE_PATH=./.getriebe-effect/getriebe.sqlite` to reopen its
+default store, or set `GETRIEBE_POSTGRES_URL` to its PostgreSQL database.
+The server creates the SQLite parent
 directory, opens the chosen store, checks its schema, and bootstraps identity
 before listening. A startup error stops the process with a diagnostic.
 
@@ -31,6 +39,7 @@ database for a separate installation.
 | Environment variable                | Meaning                                                                                                          |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `GETRIEBE_DEMO`                     | `true` by default. Set `false` to initialize without the demo accounts.                                          |
+| `GETRIEBE_EXAMPLES`                 | Defaults to the demo setting. Set `false` to skip the sample models.                                             |
 | `GETRIEBE_ADMIN_USERNAME`           | Initial non-demo admin name. Defaults to `admin`.                                                                |
 | `GETRIEBE_ADMIN_PASSWORD`           | Initial non-demo admin password. Required for the first non-demo start.                                          |
 | `GETRIEBE_HOST` and `GETRIEBE_PORT` | Listener. Defaults to `127.0.0.1:3000`.                                                                          |
@@ -40,7 +49,9 @@ database for a separate installation.
 | `GETRIEBE_SECURE_COOKIES`           | Set `true` when a loopback reverse proxy terminates HTTPS. The proxy must supply the external host and protocol. |
 
 Use `docker compose up -d --wait postgres` and `GETRIEBE_STORAGE=postgres`
-to select the bundled local PostgreSQL container. See the
+to select the bundled local PostgreSQL database `getriebe` at
+`127.0.0.1:55432`. PostgreSQL TLS and password configuration are documented
+in the [storage design](docs/effect-design.md#native-storage). See the
 [persistence contract](../../packages/persistence/README.md) for the database
 assumptions and local contract tests.
 
@@ -70,6 +81,18 @@ and Secure when configured for HTTPS termination.
 
 `pnpm check` runs real HTTP tests for the authentication flow, session
 revocation, readiness, and durable restart.
+
+## Typed client and OpenAPI
+
+The app exports `getriebeApi` for `HttpApiClient.make` and
+`getriebeOpenApi()` for an OpenAPI 3.1 document. The document describes the
+session cookie and CSRF header, including the anonymous CSRF handshake and
+cookie rotation on login. In browsers, Fetch manages the same-origin session
+cookie and hides `Set-Cookie` from application code. In Node.js, configure the
+client with a cookie jar. With `HttpApiClient.make`, use `transformClient` to
+add `X-CSRF-Token` to writes. Read the token from the session handshake and
+refresh it after login, when the session rotates. OpenAPI is available through
+the package export.
 
 ## User and role administration
 
@@ -162,11 +185,6 @@ Use `GET /api/v1/instances` to list visible instances and
 `GET /api/v1/instances/{instanceId}` to read the instance and its data.
 The list supports `modelId` and `status` filters plus `limit` and `cursor`.
 
-For the optional PostgreSQL start-versus-archive test, set
-`GETRIEBE_TEST_PROCESS_START_POSTGRES_URL` to the URL of a disposable
-PostgreSQL database when running `pnpm check`. The test creates and archives
-a uniquely named model and can leave a committed test instance.
-
 ## Worklist
 
 After an instance activates a User Task with all required inputs, eligible
@@ -180,11 +198,6 @@ and its result schema. Claim and release take no request body. Complete sends
 the current `attemptId` and the typed `result`. Assignment and accepted
 results are committed together with their history and workflow state.
 
-To run the optional PostgreSQL personal-assignment tests, set
-`GETRIEBE_TEST_PERSONAL_ASSIGNMENT_POSTGRES_URL` and
-`GETRIEBE_TEST_PERSONAL_RACE_POSTGRES_URL` to separate disposable databases.
-The tests create and retain records in those databases.
-
 A task attempt that reads or writes process data captures the version of the
 instance's flat dataset. Completing another task that writes data advances
 that version. A stale completion returns `409 data-conflict` and keeps its
@@ -194,22 +207,32 @@ from the new inputs. Attempt resources remain available by their IDs.
 
 ## Service tasks
 
-Register synchronous or asynchronous handlers when composing the server.
+Register a synchronous handler with `defineServiceHandler` or an Effect-based
+handler with `defineEffectServiceHandler` when composing the server.
 A handler receives typed inputs and an execution context containing its
 instance, version, execution and attempt IDs. Use the attempt ID to
 correlate calls to external systems.
 
 ```ts
-import { createServer, defineServiceHandler } from "@getriebe/server";
+import { defineServiceHandler, makeServer } from "@getriebe/server";
+import { Effect } from "effect";
 
 const makeReceipt = defineServiceHandler(
   { inputs: { amount: "decimal" }, outputs: { receipt: "string" } },
   ({ amount }) => ({ receipt: { kind: "string", value: amount.value } }),
 );
 
-const server = await createServer({
-  serviceHandlers: new Map([["receipt", makeReceipt]]),
-});
+await Effect.runPromise(
+  Effect.scoped(
+    Effect.gen(function* () {
+      const server = yield* makeServer({
+        serviceHandlers: new Map([["receipt", makeReceipt]]),
+      });
+      yield* server.listen({ host: "127.0.0.1", port: 3000 });
+      return yield* Effect.never;
+    }),
+  ),
+);
 ```
 
 The BPMN service binding names the handler and supplies matching input and
@@ -303,7 +326,7 @@ than zero and at most 10,000. Document review takes an empty result object.
 Use `GETRIEBE_EXAMPLES=false` to skip demo model provisioning on a new
 installation, or `GETRIEBE_DEMO=false` for a separate installation with
 operator-provided initial credentials. The programmatic server factory
-enables model provisioning explicitly through `createServer({ examples: true })`.
+enables model provisioning explicitly through `makeServer({ examples: true })`.
 
 ## Service dispatch verification
 
@@ -325,6 +348,22 @@ Quint sets up its pinned Lean and Veil dependencies on first use. The
 checks the invariant for all reachable states of that model.
 
 The [shared HTTP test](../server-test/support/service-dispatch.ts) exercises one
-trace against Fastify, NestJS and Effect on SQLite and PostgreSQL. It keeps the retry running while the original handler
+trace against the server on SQLite and PostgreSQL. It keeps the retry running
+while the original handler
 returns, checks that the original attempt remains unknown, and then checks
 that the retry's result advances the workflow.
+
+## Local server tests
+
+From the repository root:
+
+```sh
+pnpm build
+pnpm exec vitest run apps/server/test apps/server-test
+```
+
+Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable PostgreSQL database to include
+PostgreSQL cases. The server tests cover model lifecycle, user tasks,
+service dispatch, transaction rollback and unknown commit outcomes,
+and compatibility with the shared record format. The
+[HTTP contract suite](../server-test/README.md) exercises the built CLI.

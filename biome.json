@@ -1,7 +1,13 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!**/dist", "!**/coverage"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/coverage",
+      "!apps/server-fastify",
+      "!apps/server-nest"
+    ]
   },
   "formatter": {
     "indentStyle": "space"

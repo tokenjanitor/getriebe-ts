@@ -15,16 +15,15 @@
     "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean"
   },
   "dependencies": {
-    "@fastify/cookie": "11.1.5",
-    "@fastify/rate-limit": "11.3.0",
-    "@fastify/session": "11.2.1",
-    "@getriebe/persistence": "workspace:*",
-    "fastify": "5.12.8",
-    "@fastify/csrf-protection": "8.0.2",
+    "@effect/platform-node": "4.1.6",
+    "@effect/sql-pg": "4.1.6",
+    "@effect/sql-sqlite-node": "4.1.6",
     "@getriebe/bpmn": "workspace:*",
     "@getriebe/model-check": "workspace:*",
+    "@getriebe/persistence": "workspace:*",
     "@getriebe/process-values": "workspace:*",
+    "@getriebe/resource": "workspace:*",
     "@getriebe/workflow": "workspace:*",
-    "@getriebe/resource": "workspace:*"
+    "effect": "4.1.6"
   }
 }

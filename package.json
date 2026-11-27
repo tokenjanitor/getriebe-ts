@@ -7,7 +7,7 @@
     "node": ">=26.13.1 <27"
   },
   "scripts": {
-    "build": "pnpm -r build",
+    "build": "pnpm -r --filter '!@getriebe/server-fastify' --filter '!@getriebe/server-nest' build",
     "check": "biome check --error-on-warnings . && pnpm typecheck && vitest run",
     "format": "biome format --write .",
     "lint": "biome lint --error-on-warnings .",
@@ -17,6 +17,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@getriebe/petri": "workspace:*",
+    "@getriebe/process-values": "workspace:*",
     "@getriebe/server": "workspace:*",
     "@types/node": "26.6.11",
     "typescript": "7.0.2",

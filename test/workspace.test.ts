@@ -11,5 +11,8 @@ test("workspace entry points resolve to built modules", async () => {
     assert.ok(entryPoint.endsWith("/dist/index.js"));
   }
 
-  await Promise.all([import("@getriebe/petri"), import("@getriebe/server")]);
+  await import("@getriebe/petri");
+  const server = await import("@getriebe/server");
+  assert.equal(typeof server.makeServer, "function");
+  assert.ok(server.getriebeOpenApi().paths["/api/v1/health/ready"]?.get);
 });

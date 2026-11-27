@@ -1,104 +1,250 @@
-import { randomUUID } from "node:crypto";
-import type { Persistence, StorageTransaction } from "@getriebe/persistence";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import { Effect, Schema } from "effect";
 import {
-  type Account,
-  deleteAccount,
-  findAccountByUsername,
-  getAccount,
-  listAccounts,
-  type Permission,
-  saveAccount,
-} from "../auth/accounts.ts";
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
+import type { Account } from "../auth/accounts.ts";
+import {
+  type AdministrationRejected,
+  type CreateUser,
+  makeAdministration,
+  type UpdateUser,
+} from "../auth/administration.ts";
 import { maxPasswordLength, maxUsernameLength } from "../auth/bootstrap.ts";
-import { hashPassword, verifyPassword } from "../auth/password.ts";
-import { roleReferenced, userReferenced } from "../auth/references.ts";
+import type { SessionNotAuthenticated } from "../auth/identity.ts";
+import type { PasswordFailure } from "../auth/password.ts";
+import type { Role } from "../auth/roles.ts";
+import type {
+  StorageFailure,
+  TransactionService,
+} from "../persistence/transactions.ts";
 import {
-  deleteRole,
-  getRole,
-  listRoles,
-  type Role,
-  saveRole,
-} from "../auth/roles.ts";
-import { actorSnapshot, releaseClaims } from "../worklist/repository.ts";
-import { requireActor } from "./auth.ts";
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  pageOf,
+  pageQuery,
+  problem,
+} from "./api-support.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
-import { HttpProblem, unauthorized } from "./problems.ts";
+import {
+  HttpProblem,
+  httpEffect,
+  httpFailure,
+  toProblem,
+  unauthorized,
+} from "./problems.ts";
+import type { RequestContext } from "./transport.ts";
 
-type WorkPermission = Exclude<Permission, "admin">;
-type CreateUser = {
-  username: string;
-  password: string;
-  displayName?: string;
-  roles?: string[];
-  administrator?: boolean;
-  permissions?: WorkPermission[];
-};
-type UpdateUser = {
-  displayName?: string;
-  active?: boolean;
-  administrator?: boolean;
-  permissions?: WorkPermission[];
-};
 type UserPath = { userId: string };
 type RolePath = { roleKey: string };
 
-const password = { type: "string", minLength: 1, maxLength: maxPasswordLength };
-const name = { type: "string", minLength: 1, maxLength: 128 };
-const flag = { type: "boolean" };
-const key = { ...name, pattern: "^[A-Za-z_][A-Za-z0-9._-]*$" };
-const roles = { type: "array", maxItems: 100, uniqueItems: true, items: key };
-const permissions = {
-  type: "array",
-  maxItems: 2,
-  uniqueItems: true,
-  items: { type: "string", enum: ["model_manage", "process_start"] },
+const password = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(maxPasswordLength),
+);
+const name = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+);
+const key = name.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9._-]*$/));
+const roles = Schema.Array(key).check(
+  Schema.isMaxLength(100),
+  Schema.isUnique(),
+);
+const permissions = Schema.Array(
+  Schema.Literals(["model_manage", "process_start"]),
+).check(Schema.isMaxLength(2), Schema.isUnique());
+const userFields = {
+  displayName: Schema.optionalKey(name),
+  administrator: Schema.optionalKey(Schema.Boolean),
+  permissions: Schema.optionalKey(permissions),
 };
-const userFields = { displayName: name, administrator: flag, permissions };
 
-function bodySchema(
-  properties: Record<string, object>,
-  required: readonly string[] = [],
-) {
-  return {
-    body: {
-      type: "object",
-      additionalProperties: false,
-      minProperties: 1,
-      properties,
-      required,
-    },
-  };
-}
+const createUserBody = Schema.Struct({
+  ...userFields,
+  username: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(maxUsernameLength),
+  ),
+  password,
+  roles: Schema.optionalKey(roles),
+});
+const updateUserBody = Schema.Struct({
+  ...userFields,
+  active: Schema.optionalKey(Schema.Boolean),
+}).check(Schema.isMinProperties(1));
+const replaceRolesBody = Schema.Struct({ roles });
+const changePasswordBody = Schema.Struct({
+  currentPassword: password,
+  newPassword: password,
+});
+const resetPasswordBody = Schema.Struct({ newPassword: password });
+const createRoleBody = Schema.Struct({ key, name });
+const renameRoleBody = Schema.Struct({ name });
 
-async function requireAdmin(
-  tx: StorageTransaction,
-  request: FastifyRequest,
-): Promise<Account> {
-  const actor = await requireActor(tx, request);
-  if (!actor.permissions.includes("admin"))
-    throw new HttpProblem(
-      403,
-      "forbidden",
-      "Administrator permission required",
-    );
-  return actor;
-}
+const user = Schema.Struct({
+  id: Schema.String,
+  username: Schema.String,
+  displayName: Schema.String,
+  active: Schema.Boolean,
+  roles: Schema.Array(Schema.String),
+  permissions: Schema.Array(
+    Schema.Literals(["admin", "model_manage", "process_start"]),
+  ),
+  administrator: Schema.Boolean,
+});
+const role = Schema.Struct({ key: Schema.String, name: Schema.String });
+const users = jsonSuccess(pageOf(user));
+const roleList = jsonSuccess(pageOf(role));
+const userResponse = jsonSuccess(user);
+const roleResponse = jsonSuccess(role);
+const createdUser = HttpApiSchema.WithHeaders(jsonSuccess(user, 201), {
+  location: Schema.String,
+});
+const createdRole = HttpApiSchema.WithHeaders(jsonSuccess(role, 201), {
+  location: Schema.String,
+});
+const userPath = { userId: Schema.String };
+const rolePath = { roleKey: Schema.String };
 
-async function requireRoleReader(
-  tx: StorageTransaction,
-  request: FastifyRequest,
-): Promise<void> {
-  const actor = await requireActor(tx, request);
-  if (
-    !actor.permissions.includes("admin") &&
-    !actor.permissions.includes("model_manage")
-  ) {
-    throw new HttpProblem(
-      403,
-      "forbidden",
-      "Administrator or modeling permission required",
-    );
+const prefix = "/api/v1";
+const authenticatedErrors = [problem(401), problem(409), problem(503)] as const;
+const errorsWithNotFound = [...authenticatedErrors, problem(404)] as const;
+
+export const adminGroup = HttpApiGroup.make("administration")
+  .add(
+    HttpApiEndpoint.get("listUsers", "/users", {
+      error: authenticatedErrors,
+      query: pageQuery,
+      success: users,
+    }),
+    HttpApiEndpoint.post("createUser", "/users", {
+      error: errorsWithNotFound,
+      payload: createUserBody,
+      success: createdUser,
+    }),
+    HttpApiEndpoint.get("getUser", "/users/:userId", {
+      error: errorsWithNotFound,
+      params: userPath,
+      success: userResponse,
+    }),
+    HttpApiEndpoint.patch("updateUser", "/users/:userId", {
+      error: errorsWithNotFound,
+      params: userPath,
+      payload: updateUserBody,
+      success: userResponse,
+    }),
+    HttpApiEndpoint.delete("deleteUser", "/users/:userId", {
+      error: errorsWithNotFound,
+      params: userPath,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.put("replaceRoles", "/users/:userId/roles", {
+      error: errorsWithNotFound,
+      params: userPath,
+      payload: replaceRolesBody,
+      success: userResponse,
+    }),
+    HttpApiEndpoint.post("changePassword", "/profile/password", {
+      error: authenticatedErrors,
+      payload: changePasswordBody,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.post("resetPassword", "/users/:userId/password", {
+      error: errorsWithNotFound,
+      params: userPath,
+      payload: resetPasswordBody,
+      success: HttpApiSchema.NoContent,
+    }),
+    HttpApiEndpoint.get("listRoles", "/roles", {
+      error: authenticatedErrors,
+      query: pageQuery,
+      success: roleList,
+    }),
+    HttpApiEndpoint.get("getRole", "/roles/:roleKey", {
+      error: errorsWithNotFound,
+      params: rolePath,
+      success: roleResponse,
+    }),
+    HttpApiEndpoint.post("createRole", "/roles", {
+      error: authenticatedErrors,
+      payload: createRoleBody,
+      success: createdRole,
+    }),
+    HttpApiEndpoint.patch("renameRole", "/roles/:roleKey", {
+      error: errorsWithNotFound,
+      params: rolePath,
+      payload: renameRoleBody,
+      success: roleResponse,
+    }),
+    HttpApiEndpoint.delete("deleteRole", "/roles/:roleKey", {
+      error: errorsWithNotFound,
+      params: rolePath,
+      success: HttpApiSchema.NoContent,
+    }),
+  )
+  .prefix(prefix)
+  .middleware(BrowserGuard);
+
+const api = HttpApi.make(apiIdentifier).add(adminGroup);
+
+const problems = {
+  "administrator-required": [
+    403,
+    "forbidden",
+    "Administrator permission required",
+  ],
+  "role-reader-required": [
+    403,
+    "forbidden",
+    "Administrator or modeling permission required",
+  ],
+  "user-not-found": [404, "user-not-found", "User not found"],
+  "role-not-found": [404, "role-not-found", "Role not found"],
+  "last-active-admin": [
+    409,
+    "last-active-admin",
+    "The last active administrator must be retained",
+  ],
+  "invalid-username": [400, "invalid-username", "Invalid username"],
+  "username-exists": [409, "username-exists", "Username is already in use"],
+  "user-in-use": [409, "user-in-use", "User is referenced by process history"],
+  "current-password-incorrect": [
+    403,
+    "invalid-credentials",
+    "Current password is incorrect",
+  ],
+  "role-exists": [409, "role-exists", "Role key is already in use"],
+  "role-in-use": [
+    409,
+    "role-in-use",
+    "Role is referenced by users, models or task history",
+  ],
+} satisfies Record<AdministrationRejected["reason"], [number, string, string]>;
+
+function adminProblem(
+  error:
+    | AdministrationRejected
+    | SessionNotAuthenticated
+    | PasswordFailure
+    | StorageFailure,
+): HttpProblem {
+  switch (error._tag) {
+    case "AdministrationRejected": {
+      const [status, kind, title] = problems[error.reason];
+      return new HttpProblem(status, kind, title);
+    }
+    case "SessionNotAuthenticated":
+      return unauthorized();
+    case "PasswordFailure":
+      return toProblem(error.cause);
+    default:
+      return httpFailure(error);
   }
 }
 
@@ -115,362 +261,189 @@ function userView(account: Account) {
   };
 }
 
-function userMissing(): HttpProblem {
-  return new HttpProblem(404, "user-not-found", "User not found");
+function session(request: RequestContext) {
+  return Effect.sync(() => request.session.actor);
 }
 
-function roleMissing(): HttpProblem {
-  return new HttpProblem(404, "role-not-found", "Role not found");
-}
-
-async function requireUser(
-  tx: StorageTransaction,
-  id: string,
-): Promise<Account> {
-  const account = await getAccount(tx, id);
-  if (account === undefined) throw userMissing();
-  return account;
-}
-
-async function ensureRolesExist(
-  tx: StorageTransaction,
-  keys: readonly string[],
-): Promise<void> {
-  for (const role of keys) {
-    if ((await getRole(tx, role)) === undefined) throw roleMissing();
-  }
-}
-
-async function preserveAdministrator(
-  tx: StorageTransaction,
-  before: Account,
-  after?: Account,
-): Promise<void> {
-  if (
-    !before.active ||
-    !before.permissions.includes("admin") ||
-    (after?.active && after.permissions.includes("admin"))
-  )
-    return;
-  if (
-    !(await listAccounts(tx)).some(
-      (candidate) =>
-        candidate.id !== before.id &&
-        candidate.active &&
-        candidate.permissions.includes("admin"),
-    )
-  ) {
-    throw new HttpProblem(
-      409,
-      "last-active-admin",
-      "The last active administrator must be retained",
-    );
-  }
-}
-
-function userPermissions(
-  admin: boolean,
-  work: readonly WorkPermission[],
-): readonly Permission[] {
-  return admin ? ["admin", ...work] : [...work];
-}
-
-export function registerAdminRoutes(
-  app: FastifyInstance,
-  persistence: Persistence,
-): void {
-  const prefix = "/api/v1";
-  function asAdmin<T>(
-    request: FastifyRequest,
-    work: (tx: StorageTransaction, actor: Account) => Promise<T>,
-  ) {
-    return persistence.transaction(async (tx) =>
-      work(tx, await requireAdmin(tx, request)),
-    );
-  }
-
-  app.get<{ Querystring: PageQuery }>(`${prefix}/users`, async (request) =>
-    asAdmin(request, async (tx) =>
-      paginate(
-        "users",
-        (await listAccounts(tx)).map(userView),
-        ({ id }) => id,
-        request.query,
-      ),
-    ),
-  );
-
-  app.post<{ Body: CreateUser }>(
-    `${prefix}/users`,
-    {
-      schema: bodySchema(
-        {
-          ...userFields,
-          username: { ...name, maxLength: maxUsernameLength },
-          password,
-          roles,
-        },
-        ["username", "password"],
-      ),
-    },
-    async (request, reply) => {
-      const {
-        username,
-        password: secret,
-        displayName = username,
-        administrator = false,
-        roles: roleKeys = [],
-        permissions: work = [],
-      } = request.body;
-      await persistence.transaction((tx) => requireAdmin(tx, request));
-      if (username.trim() !== username || !username.trim())
-        throw new HttpProblem(400, "invalid-username", "Invalid username");
-      const passwordHash = await hashPassword(secret);
-      const account: Account = {
-        id: randomUUID(),
-        username,
-        displayName,
-        active: true,
-        roles: roleKeys,
-        permissions: userPermissions(administrator, work),
-        passwordHash,
-        sessionVersion: randomUUID(),
-      };
-      await asAdmin(request, async (tx) => {
-        if (await findAccountByUsername(tx, username))
-          throw new HttpProblem(
-            409,
-            "username-exists",
-            "Username is already in use",
-          );
-        await ensureRolesExist(tx, roleKeys);
-        await saveAccount(tx, account);
-      });
-      return reply
-        .code(201)
-        .header("Location", `${prefix}/users/${account.id}`)
-        .send(userView(account));
-    },
-  );
-
-  app.get<{ Params: UserPath }>(`${prefix}/users/:userId`, async (request) =>
-    asAdmin(request, async (tx) =>
-      userView(await requireUser(tx, request.params.userId)),
-    ),
-  );
-
-  app.patch<{ Params: UserPath; Body: UpdateUser }>(
-    `${prefix}/users/:userId`,
-    { schema: bodySchema({ ...userFields, active: flag }) },
-    async (request) =>
-      asAdmin(request, async (tx, actor) => {
-        const before = await requireUser(tx, request.params.userId);
-        const {
-          displayName = before.displayName,
-          active = before.active,
-          administrator = before.permissions.includes("admin"),
-          permissions: work = before.permissions.filter(
-            (permission) => permission !== "admin",
+export function adminHandlers(transactions: TransactionService) {
+  const admin = makeAdministration(transactions);
+  return HttpApiBuilder.group(api, "administration", (group) =>
+    group
+      .handle(
+        "listUsers",
+        browserHandler((request: RequestContext<{ Querystring: PageQuery }>) =>
+          admin.listUsers(session(request)).pipe(
+            Effect.mapError(adminProblem),
+            Effect.flatMap((accounts) =>
+              httpEffect(() =>
+                paginate(
+                  "users",
+                  accounts.map(userView),
+                  ({ id }) => id,
+                  request.query,
+                ),
+              ),
+            ),
           ),
-        } = request.body;
-        const changed: Account = {
-          ...before,
-          displayName,
-          active,
-          permissions: userPermissions(administrator, work),
-          sessionVersion:
-            !active && before.active ? randomUUID() : before.sessionVersion,
-        };
-        await preserveAdministrator(tx, before, changed);
-        if (before.active && !changed.active) {
-          await releaseClaims(
-            tx,
-            before.id,
-            actorSnapshot(actor),
-            "user_deactivated",
-          );
-        }
-        await saveAccount(tx, changed);
-        return userView(changed);
-      }),
-  );
-
-  app.delete<{ Params: UserPath }>(
-    `${prefix}/users/:userId`,
-    async (request, reply) => {
-      await asAdmin(request, async (tx) => {
-        const before = await requireUser(tx, request.params.userId);
-        await preserveAdministrator(tx, before);
-        if (await userReferenced(tx, before.id))
-          throw new HttpProblem(
-            409,
-            "user-in-use",
-            "User is referenced by process history",
-          );
-        await deleteAccount(tx, before.id);
-      });
-      return reply.code(204).send();
-    },
-  );
-
-  app.put<{ Params: UserPath; Body: { roles: string[] } }>(
-    `${prefix}/users/:userId/roles`,
-    { schema: bodySchema({ roles }, ["roles"]) },
-    async (request) =>
-      asAdmin(request, async (tx, actor) => {
-        const before = await requireUser(tx, request.params.userId);
-        await ensureRolesExist(tx, request.body.roles);
-        const changed = { ...before, roles: request.body.roles };
-        const revoked = new Set(
-          before.roles.filter((role) => !changed.roles.includes(role)),
-        );
-        if (revoked.size > 0)
-          await releaseClaims(
-            tx,
-            before.id,
-            actorSnapshot(actor),
-            "role_revoked",
-            revoked,
-          );
-        await saveAccount(tx, changed);
-        return userView(changed);
-      }),
-  );
-
-  app.post<{ Body: { currentPassword: string; newPassword: string } }>(
-    `${prefix}/profile/password`,
-    {
-      schema: bodySchema({ currentPassword: password, newPassword: password }, [
-        "currentPassword",
-        "newPassword",
-      ]),
-    },
-    async (request, reply) => {
-      const before = await persistence.transaction((tx) =>
-        requireActor(tx, request),
-      );
-      if (
-        !(await verifyPassword(
-          request.body.currentPassword,
-          before.passwordHash,
-        ))
-      ) {
-        throw new HttpProblem(
-          403,
-          "invalid-credentials",
-          "Current password is incorrect",
-        );
-      }
-      const passwordHash = await hashPassword(request.body.newPassword);
-      await persistence.transaction(async (tx) => {
-        const current = await requireActor(tx, request);
-        if (current.passwordHash !== before.passwordHash) throw unauthorized();
-        await saveAccount(tx, {
-          ...current,
-          passwordHash,
-          sessionVersion: randomUUID(),
-        });
-      });
-      return reply.code(204).send();
-    },
-  );
-
-  app.post<{ Params: UserPath; Body: { newPassword: string } }>(
-    `${prefix}/users/:userId/password`,
-    { schema: bodySchema({ newPassword: password }, ["newPassword"]) },
-    async (request, reply) => {
-      await asAdmin(request, async (tx) =>
-        requireUser(tx, request.params.userId),
-      );
-      const passwordHash = await hashPassword(request.body.newPassword);
-      await asAdmin(request, async (tx) => {
-        const current = await requireUser(tx, request.params.userId);
-        await saveAccount(tx, {
-          ...current,
-          passwordHash,
-          sessionVersion: randomUUID(),
-        });
-      });
-      return reply.code(204).send();
-    },
-  );
-
-  app.get<{ Querystring: PageQuery }>(`${prefix}/roles`, async (request) =>
-    persistence.transaction(async (tx) => {
-      await requireRoleReader(tx, request);
-      return paginate(
-        "roles",
-        await listRoles(tx),
-        (role) => role.key,
-        request.query,
-      );
-    }),
-  );
-
-  app.get<{ Params: RolePath }>(`${prefix}/roles/:roleKey`, async (request) =>
-    persistence.transaction(async (tx) => {
-      await requireRoleReader(tx, request);
-      const role = await getRole(tx, request.params.roleKey);
-      if (role === undefined) throw roleMissing();
-      return role;
-    }),
-  );
-
-  app.post<{ Body: Role }>(
-    `${prefix}/roles`,
-    { schema: bodySchema({ key, name }, ["key", "name"]) },
-    async (request, reply) => {
-      const role = request.body;
-      await asAdmin(request, async (tx) => {
-        if (await getRole(tx, role.key))
-          throw new HttpProblem(
-            409,
-            "role-exists",
-            "Role key is already in use",
-          );
-        await saveRole(tx, role);
-      });
-      return reply
-        .code(201)
-        .header("Location", `${prefix}/roles/${role.key}`)
-        .send(role);
-    },
-  );
-
-  app.patch<{ Params: RolePath; Body: { name: string } }>(
-    `${prefix}/roles/:roleKey`,
-    { schema: bodySchema({ name }, ["name"]) },
-    async (request) =>
-      asAdmin(request, async (tx) => {
-        const role = await getRole(tx, request.params.roleKey);
-        if (role === undefined) throw roleMissing();
-        const changed = { ...role, name: request.body.name };
-        await saveRole(tx, changed);
-        return changed;
-      }),
-  );
-
-  app.delete<{ Params: RolePath }>(
-    `${prefix}/roles/:roleKey`,
-    async (request, reply) => {
-      await asAdmin(request, async (tx) => {
-        const role = await getRole(tx, request.params.roleKey);
-        if (role === undefined) throw roleMissing();
-        if (
-          (await roleReferenced(tx, role.key)) ||
-          (await listAccounts(tx)).some((account) =>
-            account.roles.includes(role.key),
-          )
-        ) {
-          throw new HttpProblem(
-            409,
-            "role-in-use",
-            "Role is referenced by users, models or task history",
-          );
-        }
-        await deleteRole(tx, role.key);
-      });
-      return reply.code(204).send();
-    },
+        ),
+      )
+      .handleRaw(
+        "createUser",
+        browserHandler(
+          (request: RequestContext<{ Body: CreateUser }>) =>
+            admin.createUser(session(request), request.body).pipe(
+              Effect.mapError(adminProblem),
+              Effect.map((account) =>
+                HttpApiSchema.withHeaders({
+                  body: userView(account),
+                  headers: { location: `${prefix}/users/${account.id}` },
+                }),
+              ),
+            ),
+          { schema: createUserBody },
+        ),
+      )
+      .handle(
+        "getUser",
+        browserHandler((request: RequestContext<{ Params: UserPath }>) =>
+          admin
+            .getUser(session(request), request.params.userId)
+            .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+        ),
+      )
+      .handleRaw(
+        "updateUser",
+        browserHandler(
+          (request: RequestContext<{ Params: UserPath; Body: UpdateUser }>) =>
+            admin
+              .updateUser(session(request), request.params.userId, request.body)
+              .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+          { schema: updateUserBody },
+        ),
+      )
+      .handleRaw(
+        "deleteUser",
+        browserHandler((request: RequestContext<{ Params: UserPath }>) =>
+          admin
+            .deleteUser(session(request), request.params.userId)
+            .pipe(Effect.mapError(adminProblem)),
+        ),
+      )
+      .handleRaw(
+        "replaceRoles",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: UserPath;
+              Body: typeof replaceRolesBody.Type;
+            }>,
+          ) =>
+            admin
+              .replaceRoles(
+                session(request),
+                request.params.userId,
+                request.body.roles,
+              )
+              .pipe(Effect.mapError(adminProblem), Effect.map(userView)),
+          { schema: replaceRolesBody },
+        ),
+      )
+      .handleRaw(
+        "changePassword",
+        browserHandler(
+          (request: RequestContext<{ Body: typeof changePasswordBody.Type }>) =>
+            admin
+              .changePassword(
+                session(request),
+                request.body.currentPassword,
+                request.body.newPassword,
+              )
+              .pipe(Effect.mapError(adminProblem)),
+          { schema: changePasswordBody },
+        ),
+      )
+      .handleRaw(
+        "resetPassword",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: UserPath;
+              Body: typeof resetPasswordBody.Type;
+            }>,
+          ) =>
+            admin
+              .resetPassword(
+                session(request),
+                request.params.userId,
+                request.body.newPassword,
+              )
+              .pipe(Effect.mapError(adminProblem)),
+          { schema: resetPasswordBody },
+        ),
+      )
+      .handle(
+        "listRoles",
+        browserHandler((request: RequestContext<{ Querystring: PageQuery }>) =>
+          admin.listRoles(session(request)).pipe(
+            Effect.mapError(adminProblem),
+            Effect.flatMap((roles) =>
+              httpEffect(() =>
+                paginate("roles", roles, ({ key }) => key, request.query),
+              ),
+            ),
+          ),
+        ),
+      )
+      .handle(
+        "getRole",
+        browserHandler((request: RequestContext<{ Params: RolePath }>) =>
+          admin
+            .getRole(session(request), request.params.roleKey)
+            .pipe(Effect.mapError(adminProblem)),
+        ),
+      )
+      .handleRaw(
+        "createRole",
+        browserHandler(
+          (request: RequestContext<{ Body: Role }>) =>
+            admin.createRole(session(request), request.body).pipe(
+              Effect.mapError(adminProblem),
+              Effect.map((role) =>
+                HttpApiSchema.withHeaders({
+                  body: role,
+                  headers: { location: `${prefix}/roles/${role.key}` },
+                }),
+              ),
+            ),
+          { schema: createRoleBody },
+        ),
+      )
+      .handleRaw(
+        "renameRole",
+        browserHandler(
+          (
+            request: RequestContext<{
+              Params: RolePath;
+              Body: typeof renameRoleBody.Type;
+            }>,
+          ) =>
+            admin
+              .renameRole(
+                session(request),
+                request.params.roleKey,
+                request.body.name,
+              )
+              .pipe(Effect.mapError(adminProblem)),
+          { schema: renameRoleBody },
+        ),
+      )
+      .handleRaw(
+        "deleteRole",
+        browserHandler((request: RequestContext<{ Params: RolePath }>) =>
+          admin
+            .deleteRole(session(request), request.params.roleKey)
+            .pipe(Effect.mapError(adminProblem)),
+        ),
+      ),
   );
 }

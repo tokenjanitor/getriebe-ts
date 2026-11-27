@@ -191,6 +191,9 @@ importers:
       '@getriebe/petri':
         specifier: workspace:*
         version: link:packages/petri
+      '@getriebe/process-values':
+        specifier: workspace:*
+        version: link:packages/process-values
       '@getriebe/server':
         specifier: workspace:*
         version: link:apps/server
@@ -208,6 +211,39 @@ importers:
         version: 5.1.2(@types/node@26.6.11)(jsdom@31.0.1)(vite@8.3.8(@types/node@26.6.11))
 
   apps/server:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.1.6
+        version: 4.1.6(effect@4.1.6)(redis@6.4.0)
+      '@effect/sql-pg':
+        specifier: 4.1.6
+        version: 4.1.6(effect@4.1.6)
+      '@effect/sql-sqlite-node':
+        specifier: 4.1.6
+        version: 4.1.6(effect@4.1.6)
+      '@getriebe/bpmn':
+        specifier: workspace:*
+        version: link:../../packages/bpmn
+      '@getriebe/model-check':
+        specifier: workspace:*
+        version: link:../../packages/model-check
+      '@getriebe/persistence':
+        specifier: workspace:*
+        version: link:../../packages/persistence
+      '@getriebe/process-values':
+        specifier: workspace:*
+        version: link:../../packages/process-values
+      '@getriebe/resource':
+        specifier: workspace:*
+        version: link:../../packages/resource
+      '@getriebe/workflow':
+        specifier: workspace:*
+        version: link:../../packages/workflow
+      effect:
+        specifier: 4.1.6
+        version: 4.1.6
+
+  apps/server-fastify:
     dependencies:
       '@fastify/cookie':
         specifier: 11.1.5
@@ -242,39 +278,6 @@ importers:
       fastify:
         specifier: 5.12.8
         version: 5.12.8
-
-  apps/server-effect:
-    dependencies:
-      '@effect/platform-node':
-        specifier: 4.1.6
-        version: 4.1.6(effect@4.1.6)(redis@6.4.0)
-      '@effect/sql-pg':
-        specifier: 4.1.6
-        version: 4.1.6(effect@4.1.6)
-      '@effect/sql-sqlite-node':
-        specifier: 4.1.6
-        version: 4.1.6(effect@4.1.6)
-      '@getriebe/bpmn':
-        specifier: workspace:*
-        version: link:../../packages/bpmn
-      '@getriebe/model-check':
-        specifier: workspace:*
-        version: link:../../packages/model-check
-      '@getriebe/persistence':
-        specifier: workspace:*
-        version: link:../../packages/persistence
-      '@getriebe/process-values':
-        specifier: workspace:*
-        version: link:../../packages/process-values
-      '@getriebe/resource':
-        specifier: workspace:*
-        version: link:../../packages/resource
-      '@getriebe/workflow':
-        specifier: workspace:*
-        version: link:../../packages/workflow
-      effect:
-        specifier: 4.1.6
-        version: 4.1.6
 
   apps/server-nest:
     dependencies:

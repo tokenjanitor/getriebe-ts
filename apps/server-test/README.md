@@ -20,7 +20,7 @@ storage records or mocked clocks.
 | [Demo workflows](demo.test.ts)                   | Order approval, revision and withdrawal, continuation after SIGTERM, and a parallel human task and service task                   |
 | [Runtime](runtime-contract.test.ts)              | Administrator bootstrap, persistent and in-memory storage, startup diagnostics and a real workflow problem in the admin overview  |
 
-By default the suite launches `apps/server/dist/cli.js`. To compare another
+By default the suite launches the Effect server at `apps/server/dist/cli.js`. To compare another
 implementation, set `GETRIEBE_TEST_SERVER_ENTRY` to the absolute path of its
 built Node entry point or a CLI wrapper. The entry point uses the [server configuration](../server/README.md), accepts port `0`, prints `Getriebe listening at
 http://127.0.0.1:<port>` on startup, and handles SIGTERM. Any framework can

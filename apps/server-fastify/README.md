@@ -1,0 +1,333 @@
+# Archived Getriebe Fastify server
+
+> Archived Fastify documentation. The commands below describe the original
+> comparison setup. See the [maintained Effect server guide](../server/README.md).
+
+Build and run the local server from the repository root.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node apps/server/dist/cli.js
+```
+
+The defaults are `http://127.0.0.1:3000` and SQLite at `./getriebe.sqlite`
+relative to the process working directory. The server creates the SQLite parent
+directory, opens the chosen store, checks its schema, and bootstraps identity
+before listening. A startup error stops the process with a diagnostic.
+
+A new demo installation creates three accounts. Each password equals its
+username.
+
+| Username    | Role or permissions                                |
+| ----------- | -------------------------------------------------- |
+| `admin`     | Administration, model management and process start |
+| `requester` | Requester role and process start                   |
+| `reviewer`  | Reviewer role                                      |
+
+Demo startup serves only loopback. Disable it for other installations. A new
+non-demo installation requires an explicit initial administrator password.
+Existing users, credentials and roles survive restart. Switching demo settings
+does not rewrite an existing database. Use a separate SQLite file or PostgreSQL
+database for a separate installation.
+
+| Environment variable                | Meaning                                                                                                          |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GETRIEBE_DEMO`                     | `true` by default. Set `false` to initialize without the demo accounts.                                          |
+| `GETRIEBE_ADMIN_USERNAME`           | Initial non-demo admin name. Defaults to `admin`.                                                                |
+| `GETRIEBE_ADMIN_PASSWORD`           | Initial non-demo admin password. Required for the first non-demo start.                                          |
+| `GETRIEBE_HOST` and `GETRIEBE_PORT` | Listener. Defaults to `127.0.0.1:3000`.                                                                          |
+| `GETRIEBE_STORAGE`                  | `sqlite` or `postgres`. Defaults to `sqlite`.                                                                    |
+| `GETRIEBE_SQLITE_PATH`              | SQLite file path for this installation.                                                                          |
+| `GETRIEBE_POSTGRES_URL`             | PostgreSQL connection URL. Defaults to the local Compose database when PostgreSQL is selected.                   |
+| `GETRIEBE_SECURE_COOKIES`           | Set `true` when a loopback reverse proxy terminates HTTPS. The proxy must supply the external host and protocol. |
+
+Use `docker compose up -d --wait postgres` and `GETRIEBE_STORAGE=postgres`
+to select the bundled local PostgreSQL container. See the
+[persistence contract](../../packages/persistence/README.md) for the database
+assumptions and local contract tests.
+
+## Verify over HTTP
+
+- `GET /api/v1/health/ready` returns `{"ready":true}` once ready, or
+  `{"ready":false}` and 503 if the storage check fails while running.
+- `GET /api/v1/session/csrf` returns the CSRF token for the current cookie
+  or establishes an anonymous session and issues its cookie.
+- `POST /api/v1/login` accepts a JSON object with `username` and `password`.
+  It returns the current profile and establishes a session. Incorrect
+  credentials return 401 with the same response for incorrect passwords and
+  unknown accounts.
+- `GET /api/v1/profile` returns the authenticated user's ID, username, display
+  name, role keys and permissions.
+- `POST /api/v1/logout` invalidates the current session and returns 204.
+
+Use a cookie jar and request a token before login. Send the token in
+`X-CSRF-Token` along with the current cookie on every write. Login rotates
+the cookie and token. Fetch another token using the new cookie before
+subsequent writes. Profile reads require only the cookie. The application uses
+same-origin browser requests.
+
+Authenticated sessions expire eight hours after login. A server restart
+requires signing in again. The cookie is host-only, HTTP-only, SameSite=Strict
+and Secure when configured for HTTPS termination.
+
+`pnpm check` runs real HTTP tests for the authentication flow, session
+revocation, readiness, and durable restart.
+
+## User and role administration
+
+The administrator can create, read, change, disable, and delete users under
+`/api/v1/users`. Change your password at `POST /api/v1/profile/password`
+using `currentPassword` and `newPassword`. Administrators can reset another
+user's password at `POST /api/v1/users/{userId}/password`. Either password
+change invalidates that user's sessions. Disabling a user also invalidates
+their sessions.
+
+Use `PUT /api/v1/users/{userId}/roles` with a complete `roles` list to update
+role membership. The administrative `administrator` flag is independent of
+the optional `permissions` list. That list configures the global
+`model_manage` and `process_start` permissions. Neither grants a
+task's required role implicitly.
+
+Role keys are case-sensitive ASCII XML NCNames, up to 128 characters. They
+do not change when a role is renamed. Roles referenced by users or retained
+workflow history, and users referenced by process history, cannot be deleted.
+At least one active administrator remains available. User and role lists
+allow a 1–100 item page size, defaulting to 25. Follow the opaque
+`nextCursor` on the same list endpoint.
+
+## Models and deployments
+
+Model mutations require the `model_manage` permission, including for
+administrators. They use the same authenticated session and CSRF headers as
+other protected writes. Send one UTF-8 BPMN document as `application/xml`.
+The [BPMN import profile](../../packages/bpmn/README.md) defines the accepted
+subset and compatibility rules.
+
+| Request under `/api/v1`                                                                      | Result                                                                                                           |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `POST /model-validations`                                                                    | A validation report without changes to stored models.                                                            |
+| `POST /deployments`                                                                          | New deployment and model version on success, with status 201 and its `Location`.                                 |
+| `GET /deployments/{deploymentId}`                                                            | Deployment metadata and the saved report.                                                                        |
+| `GET /models` and `GET /models/{modelId}`                                                    | Visible models and their latest startable versions, if any.                                                      |
+| `GET /models/{modelId}/versions`                                                             | Visible versions in deployment order. Use `includeArchived=true` to include archived versions in scope.          |
+| `GET /model-versions/{versionId}`                                                            | Version metadata and role bindings as captured at deployment.                                                    |
+| `GET /model-versions/{versionId}/bpmn`                                                       | Original submitted XML.                                                                                          |
+| `GET /model-versions/{versionId}/start-data-schema`                                          | JSON Schema with `x-getriebe-type` and the version's declared fields.                                            |
+| `POST /model-versions/{versionId}/archive` and `POST /model-versions/{versionId}/reactivate` | Change availability for new starts. Both return 204 and take no body. Repeating the current state adds no event. |
+| `GET /models/{modelId}/history`                                                              | Deployment, archive and reactivation events.                                                                     |
+| `GET /capabilities`                                                                          | The configured server's model capabilities.                                                                      |
+
+Reports carry the structural result, diagnostics, the behavior checker
+version and property results with applicable bounds. A well-formed model
+with blocking findings gives a 200 report for preflight and a 422
+`invalid-model` problem with the same report for deployment. Malformed XML
+is a 400 error and an unsupported media type is 415. Unknown behavioral
+results are warnings. Missing runtime capabilities and unknown referenced
+roles or handlers block deployment.
+
+A successful write creates a distinct version even for identical XML. The
+identity is the pair of BPMN target namespace and Process ID. Each model's
+version numbers increase with successful deployment, and archive and
+reactivation preserve that order and the stored XML. The successful write
+also records the actor and the then-current names of bound server roles.
+A referenced role cannot be deleted. Deployment metadata and full model
+history are available to administrators and model managers. Start
+permission gives access to startable versions. Runtime composition can grant
+access to another exact version when the user can access an instance on that
+version.
+
+List cursors apply to the same endpoint and filters. Models sort by model ID,
+versions by version number and history by server time with an event-ID
+tie breaker. Each request checks current permissions.
+
+Long and decimal start data use strings, with the field type identified by
+`x-getriebe-type`. Process fields in this import profile can be left unset at
+start. Task input availability is a separate execution rule. JSON Schema
+alone does not enforce the numeric ranges and exact decimal constraints.
+
+## Process instances
+
+A caller with process start permission sends
+`POST /api/v1/models/{modelId}/instances` with a session and CSRF token.
+The optional `versionId` pins the start to that version's schema, even when
+a newer version exists. Without it the server selects the latest startable
+version. An archived version cannot start a new instance. Existing instances
+retain their original version, including after an ordered restart.
+
+Supply starting fields in `data`. Booleans use JSON booleans. Decimal and
+long values use exact strings. An omitted `data` object means empty start
+data and explicit null is rejected. A 201 response includes the instance's URI
+in `Location`. A process route that encounters an execution issue remains
+active and exposes the issue in the instance detail.
+
+Use `GET /api/v1/instances` to list visible instances and
+`GET /api/v1/instances/{instanceId}` to read the instance and its data.
+The list supports `modelId` and `status` filters plus `limit` and `cursor`.
+
+For the optional PostgreSQL start-versus-archive test, set
+`GETRIEBE_TEST_PROCESS_START_POSTGRES_URL` to the URL of a disposable
+PostgreSQL database when running `pnpm check`. The test creates and archives
+a uniquely named model and can leave a committed test instance.
+
+## Worklist
+
+After an instance activates a User Task with all required inputs, eligible
+users see an item in `GET /api/v1/worklist`. Role-pool tasks are offered to
+role members. Personal tasks are assigned immediately to the account resolved
+from the modeled process field; if a role is also modeled, the account needs
+that role. Personal tasks cannot be claimed or released, and deactivation or
+role removal leaves their personal assignment intact. Its detail at
+`GET /api/v1/tasks/{taskId}` includes the frozen inputs of the current attempt
+and its result schema. Claim and release take no request body. Complete sends
+the current `attemptId` and the typed `result`. Assignment and accepted
+results are committed together with their history and workflow state.
+
+To run the optional PostgreSQL personal-assignment tests, set
+`GETRIEBE_TEST_PERSONAL_ASSIGNMENT_POSTGRES_URL` and
+`GETRIEBE_TEST_PERSONAL_RACE_POSTGRES_URL` to separate disposable databases.
+The tests create and retain records in those databases.
+
+A task attempt that reads or writes process data captures the version of the
+instance's flat dataset. Completing another task that writes data advances
+that version. A stale completion returns `409 data-conflict` and keeps its
+assignment, inputs, and workflow position. The assignee can start a fresh
+attempt with a bodyless `POST /api/v1/tasks/{taskId}/attempts` and decide again
+from the new inputs. Attempt resources remain available by their IDs.
+
+## Service tasks
+
+Register synchronous or asynchronous handlers when composing the server.
+A handler receives typed inputs and an execution context containing its
+instance, version, execution and attempt IDs. Use the attempt ID to
+correlate calls to external systems.
+
+```ts
+import { createServer, defineServiceHandler } from "@getriebe/server";
+
+const makeReceipt = defineServiceHandler(
+  { inputs: { amount: "decimal" }, outputs: { receipt: "string" } },
+  ({ amount }) => ({ receipt: { kind: "string", value: amount.value } }),
+);
+
+const server = await createServer({
+  serviceHandlers: new Map([["receipt", makeReceipt]]),
+});
+```
+
+The BPMN service binding names the handler and supplies matching input and
+output ports. Deployment checks the names and declared types. An activity
+with unset required inputs waits before creating a runnable attempt. A
+pending attempt appears as a waiting service execution. Each actual
+activation has its own execution ID, including activations on separate
+loop iterations.
+
+The server freezes inputs and their data version, claims a pending attempt
+in storage and calls the handler outside that transaction. It accepts captured
+results, mapped data and workflow progression in one short transaction.
+The completed attempt records the successful result and its timestamps
+as part of that commit. A technical failure, invalid result or data
+conflict holds the activity and does not write a successful result.
+
+Authenticated users who can see the process instance can fetch
+`GET /api/v1/service-tasks/{executionId}` and
+`GET /api/v1/service-tasks/{executionId}/attempts/{attemptId}`. The latter
+contains the frozen inputs, diagnostics and, after acceptance, the original
+result. An administrator can explicitly start a new attempt with
+`POST /api/v1/service-tasks/{executionId}/attempts`. It returns 201 with a
+`Location` and a warning that a previous call may have had external effects.
+An active attempt or a completed execution cannot be retried.
+
+The local composition assumes one server owns dispatch for its datastore.
+It allows up to four concurrent handler calls. On orderly shutdown the
+server gives active calls up to 500 ms to finish. It records remaining
+running attempts as unknown and leaves pending, unclaimed attempts for
+startup dispatch. A server reopening the store never automatically invokes
+an interrupted running attempt again. A late response from an unknown
+attempt cannot advance the workflow. External effects can still occur after
+shutdown or a failed data commit. The server provides neither general
+cancellation nor exactly-once external execution. The API's technical
+failure states do not represent standardized BPMN Errors or Service Faults.
+
+## Task history
+
+`GET /api/v1/tasks/{taskId}/history` shows the events belonging to a visible
+Task in increasing `sequence` order. Each event records server time and its
+origin. User actions retain the person's ID and display name at that time.
+A release caused by an account or role change records the reason and the
+administrator who caused it. Successful completion records the accepted
+result and its attempt ID. Use the attempt ID to retrieve that attempt's
+frozen inputs and result.
+
+Model versions and Tasks retain the role key and the display name from
+deployment and activation respectively. Historical access follows visibility
+of the process instance. Individual accepted Service Task attempts preserve
+their frozen inputs, result and the identity of an administrator who
+requested a retry.
+
+Lists return a `nextCursor` when more visible items are available. Keep the
+same filters when resuming a list. Instances sort by creation time descending.
+Worklist items sort by creation time ascending. The resource ID breaks ties.
+
+## Demo models
+
+The standard CLI starts in local demo mode. It deploys these models on its
+first demo startup using the regular import, capability, behavior, and role
+checks. Subsequent starts keep the deployed versions and the state of waiting
+tasks. The saved original XML includes model diagrams.
+
+| Model                                            | Scenario                                                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Order approval](examples/order-approval.bpmn)   | A requester submits an amount, and a reviewer decides. After rejection, the requester may revise the amount and resubmit, or withdraw the order. |
+| [Parallel review](examples/parallel-review.bpmn) | A reviewer checks documents while the registered `check-amount` handler evaluates the amount. The process completes after both branches finish.  |
+
+1. Start the server with `node apps/server/dist/cli.js` after building
+   the workspace. Call `GET /api/v1/health/ready` to check startup.
+2. Use the [session and CSRF flow](#verify-over-http) to log in as
+   `requester` with password `requester`. List models at `GET /api/v1/models`
+   and choose the model with process ID `orderApproval`.
+3. Read the requester's account ID from `GET /api/v1/profile`. Start the displayed model version with
+   `POST /api/v1/models/{modelId}/instances`. Send `versionId` and
+   `data: { "amount": "125.50", "requesterId": "<account ID>" }`.
+4. As `reviewer` with password `reviewer`, open the review task in
+   `GET /api/v1/worklist` and claim it. Save the task ID and current attempt ID
+   from its detail. You can stop and restart the server at this point, sign
+   in again, and continue using the same attempt.
+5. Complete the review with the current attempt ID and
+   `result: { "approved": false }`. The requester now sees the revision task,
+   already personally assigned without an additional claim.
+   Complete it with a revised `amount` (a decimal string) and
+   `withdraw: false` to return it for review, or `withdraw: true` to finish
+   the order as withdrawn. The requester can inspect the outcome at
+   `GET /api/v1/instances/{instanceId}` and view the task's history.
+
+The parallel review handler returns `eligible: true` for amounts greater
+than zero and at most 10,000. Document review takes an empty result object.
+Use `GETRIEBE_EXAMPLES=false` to skip demo model provisioning on a new
+installation, or `GETRIEBE_DEMO=false` for a separate installation with
+operator-provided initial credentials. The programmatic server factory
+enables model provisioning explicitly through `createServer({ examples: true })`.
+
+## Service dispatch verification
+
+The [Quint model](verification/dispatch.qnt) describes one Service Task, up to
+two attempts, and one orderly restart. A result can complete the task only
+when it belongs to the current attempt. The model treats acceptance and
+workflow progress as a single transition and abstracts over storage and
+effects at the external service.
+
+Install [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0)
+from npm and make it available on `PATH`. From the repository root run:
+
+```sh
+pnpm --filter @getriebe/server verify:dispatch
+```
+
+Quint sets up its pinned Lean and Veil dependencies on first use. The
+[Lean proof](verification/DispatchProof.lean) imports the same Quint model and
+checks the invariant for all reachable states of that model.
+
+The [shared HTTP test](../server-test/support/service-dispatch.ts) exercises one
+trace against Fastify, NestJS and Effect on SQLite and PostgreSQL. It keeps the retry running while the original handler
+returns, checks that the original attempt remains unknown, and then checks
+that the retry's result advances the workflow.

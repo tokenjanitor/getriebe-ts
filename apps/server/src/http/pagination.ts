@@ -1,8 +1,9 @@
 import { HttpProblem } from "./problems.ts";
+import type { QueryValue } from "./transport.ts";
 
 export interface PageQuery {
-  readonly limit?: string;
-  readonly cursor?: string;
+  readonly limit?: QueryValue;
+  readonly cursor?: QueryValue;
 }
 
 function invalidCursor(): HttpProblem {

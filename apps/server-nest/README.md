@@ -1,5 +1,8 @@
 # NestJS server
 
+> Archived NestJS documentation. The commands below describe the original
+> comparison setup. See the [maintained Effect server guide](../server/README.md).
+
 This app implements the Getriebe MVP HTTP API at `/api/v1` with NestJS
 controllers, a browser session guard and application providers for accounts,
 model deployment, process execution, human work and service dispatch. It
