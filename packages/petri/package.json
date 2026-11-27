@@ -13,6 +13,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.json"
+    "build": "tsc --project tsconfig.json",
+    "verify:firing": "pnpm build && node verification/check-firing.ts"
   }
 }
