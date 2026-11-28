@@ -367,3 +367,21 @@ Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable database and run
 service dispatch, transaction rollback and unknown commit outcomes,
 and compatibility with the shared record format. The
 [HTTP contract suite](../server-test/README.md) exercises the built CLI.
+
+## Container image
+
+Build from the repository root:
+
+```sh
+docker build -f apps/server/Dockerfile -t getriebe-server .
+```
+
+For a container reachable by a proxy, set `GETRIEBE_HOST=0.0.0.0`,
+`GETRIEBE_DEMO=false`, and `GETRIEBE_SECURE_COOKIES=true`. Supply the initial
+administrator password as a runtime secret and terminate HTTPS at the proxy.
+Mount a writable volume at `/data` for SQLite persistence.
+
+The **Container image** GitHub Actions workflow builds for `linux/amd64` and
+`linux/arm64`. A manual run exports an OCI archive. To publish to GHCR, run
+the workflow on `main` with `publish` enabled. The run summary reports the
+image digest for deployment.
