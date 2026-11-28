@@ -11,6 +11,7 @@
     "check": "biome check --error-on-warnings . && pnpm typecheck && vitest run",
     "format": "biome format --write .",
     "lint": "biome lint --error-on-warnings .",
+    "pack:dev": "pnpm typecheck && node scripts/pack-dev.ts",
     "start": "node apps/server/dist/cli.js",
     "test": "pnpm build && vitest run",
     "test:contract": "pnpm -r --filter @getriebe/server... build && vitest run apps/server-test",

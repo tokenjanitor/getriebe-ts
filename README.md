@@ -90,3 +90,37 @@ Run the formalisations separately with
 `pnpm --filter @getriebe/petri verify:firing`, `verify:veil` or `verify:lemma`.
 The [server guide](apps/server/README.md#service-dispatch-verification) and the
 [Petri guide](packages/petri/README.md#local-evidence) describe their toolchains.
+
+## Development npm packages
+
+The **Development npm packages** workflow packs `@getriebe/workflow` and its
+runtime dependencies `@getriebe/petri`, `@getriebe/process-values`, and
+`@getriebe/expressions` at the same development version. It records the run ID
+and attempt in the version, such as `0.0.0-dev.42.1`.
+
+To try the pack locally after installing from the lockfile:
+
+```sh
+output=$(mktemp -d)
+pnpm pack:dev 0.0.0-dev.42.1 "$output/packages"
+```
+
+Run the workflow on `main` with `publish` enabled to publish the tarballs in
+dependency order under the `dev` dist-tag. A pack-only run makes them
+available as a workflow artifact. If publishing fails, re-run all jobs to
+use a fresh development version.
+
+For publishing, configure these GitHub Actions repository variables:
+
+| Variable                    | Value                                                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `GETRIEBE_NPM_DEV_REGISTRY` | URL of a standard npm repository, such as `https://LOCATION-npm.pkg.dev/PROJECT/REPOSITORY/`.                          |
+| `GETRIEBE_NPM_WIF_PROVIDER` | Full Google Cloud Workload Identity Provider resource name, starting with `projects/PROJECT_NUMBER/locations/global/`. |
+| `GETRIEBE_NPM_PUBLISHER`    | Email of the service account with Artifact Registry Writer on the npm repository.                                      |
+
+Configure the [GitHub workload identity](https://github.com/google-github-actions/auth#workload-identity-federation-through-a-service-account)
+to grant that account's Workload Identity User role to the intended GitHub
+repository on `main`. To install the packages, configure the consumer's
+`@getriebe:registry` for the same repository and authenticate with
+[Artifact Registry npm credentials](https://docs.cloud.google.com/artifact-registry/docs/nodejs/authentication).
+Install an exact version to reproduce an integration build.
