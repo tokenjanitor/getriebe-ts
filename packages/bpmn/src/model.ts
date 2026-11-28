@@ -31,6 +31,14 @@ export interface BpmnDataOutput {
   readonly target: string;
 }
 
+export interface BpmnParallelMultiInstance {
+  readonly inputCollection: BpmnDataInput;
+  readonly outputCollection: BpmnDataOutput;
+  readonly inputItem: string;
+  readonly outputItem: string;
+  readonly roleByItem: Readonly<Record<string, string>>;
+}
+
 interface BpmnTask {
   readonly id: string;
   readonly loop?: BpmnActivityLoop;
@@ -50,6 +58,7 @@ export type BpmnNode =
       readonly kind: "userTask";
       readonly resourceId?: string;
       readonly recipientField?: string;
+      readonly multiInstance?: BpmnParallelMultiInstance;
     })
   | (BpmnTask & { readonly kind: "serviceTask"; readonly handler: string });
 
@@ -68,6 +77,7 @@ export type BpmnCapability =
   | "activity-loop"
   | "user-task"
   | "boundary-timer"
+  | "parallel-multi-instance"
   | "personal-assignment"
   | "service-task"
   | "typed-data"

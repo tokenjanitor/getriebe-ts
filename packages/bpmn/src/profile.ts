@@ -1,5 +1,5 @@
 import { compileExpression, EXPRESSION_LANGUAGE } from "@getriebe/expressions";
-import type { ValueKind } from "@getriebe/process-values";
+import type { ScalarKind, ValueKind } from "@getriebe/process-values";
 import type {
   BpmnActivityLoop,
   BpmnDataInput,
@@ -30,9 +30,10 @@ export interface ReadContext {
   readonly itemTypes: ReadonlyMap<string, ValueKind>;
   readonly fields: Readonly<Record<string, ValueKind>>;
   readonly resourceIds: ReadonlySet<string>;
+  readonly resourceParameters: ReadonlyMap<string, string>;
 }
 
-function isValueKind(type: string): type is ValueKind {
+function isScalarKind(type: string): type is ScalarKind {
   return (
     type === "long" ||
     type === "decimal" ||
@@ -66,7 +67,7 @@ export function required(
   return;
 }
 
-function xmlBoolean(
+export function xmlBoolean(
   node: Element,
   name: string,
   issues: BpmnDiagnostic[],
@@ -102,26 +103,34 @@ export function readItemTypes(
         ? undefined
         : qname(ref, item, item.lookupNamespaceURI(null));
     const itemKind = attr(item, "itemKind");
+    const collection = xmlBoolean(item, "isCollection", issues);
     if (
       type?.namespace !== XSD_NAMESPACE ||
-      !isValueKind(type.local) ||
-      xmlBoolean(item, "isCollection", issues) ||
+      !isScalarKind(type.local) ||
+      (collection && type.local !== "string" && type.local !== "boolean") ||
       (itemKind !== undefined && itemKind !== "Information")
     ) {
       error(
         issues,
         "unsupported-data-type",
-        "Expected a scalar XML Schema string, boolean, long or decimal",
+        "Expected a supported XML Schema scalar or a string or boolean collection",
         item,
       );
       continue;
     }
-    if (id !== undefined) types.set(id, type.local);
+    if (id !== undefined) {
+      const kind = collection
+        ? type.local === "string"
+          ? "string-list"
+          : "boolean-list"
+        : type.local;
+      types.set(id, kind);
+    }
   }
   return types;
 }
 
-function fieldType(
+export function fieldType(
   element: Element,
   context: Pick<ReadContext, "namespace" | "itemTypes" | "issues">,
 ): ValueKind | undefined {
@@ -133,9 +142,21 @@ function fieldType(
     error(
       context.issues,
       "unsupported-data-type",
-      "Expected a local scalar ItemDefinition reference",
+      "Expected a local ItemDefinition reference",
       element,
     );
+  if (attr(element, "isCollection") !== undefined) {
+    const collection = xmlBoolean(element, "isCollection", context.issues);
+    if (collection !== (type === "string-list" || type === "boolean-list")) {
+      error(
+        context.issues,
+        "unsupported-data-type",
+        "Collection flag must agree with the ItemDefinition",
+        element,
+      );
+      return;
+    }
+  }
   return type;
 }
 
@@ -158,24 +179,14 @@ export function readFields(
     checkChildren(node, ["documentation"], context.issues);
     const id = required(node, "id", context.issues);
     const type = fieldType(node, context);
-    if (xmlBoolean(node, "isCollection", context.issues)) {
-      error(
-        context.issues,
-        "unsupported-data-type",
-        "Collections are outside the typed data profile",
-        node,
-      );
-    } else if (id !== undefined && type !== undefined) {
-      fields.set(id, type);
-    }
+    if (id !== undefined && type !== undefined) fields.set(id, type);
   }
   return Object.fromEntries(fields);
 }
 
-export function readExpression(
+export function readExpressionSource(
   element: Element,
   context: ReadContext,
-  expectedKind: ValueKind,
   diagnosticElement = element,
 ): BpmnExpression | undefined {
   checkAttributes(element, ["id", "language"], context.issues, [
@@ -209,14 +220,24 @@ export function readExpression(
     );
     return;
   }
+  return { source, language };
+}
+
+export function readExpression(
+  element: Element,
+  context: ReadContext,
+  expectedKind: ValueKind,
+  diagnosticElement = element,
+): BpmnExpression | undefined {
+  const expression = readExpressionSource(element, context, diagnosticElement);
+  if (expression === undefined) return;
   try {
     compileExpression({
-      source,
-      language,
+      ...expression,
       expectedKind,
       fields: context.fields,
     });
-    return { source, language };
+    return expression;
   } catch (problem) {
     error(
       context.issues,
@@ -290,6 +311,7 @@ export function readActivityLoop(
 export function readResource(
   element: Element,
   context: ReadContext,
+  parameterized = false,
 ): string | undefined {
   const owners = named(element, "potentialOwner");
   if (owners.length === 0) return;
@@ -304,7 +326,15 @@ export function readResource(
     return;
   }
   checkAttributes(owner, ["id", "name"], context.issues);
-  checkChildren(owner, ["resourceRef", "documentation"], context.issues);
+  checkChildren(
+    owner,
+    [
+      "resourceRef",
+      "documentation",
+      ...(parameterized ? ["resourceParameterBinding"] : []),
+    ],
+    context.issues,
+  );
   const references = named(owner, "resourceRef");
   const reference = references[0];
   if (references.length !== 1 || !reference) {
@@ -328,6 +358,15 @@ export function readResource(
       context.issues,
       "invalid-resource-reference",
       "Potential Owner must reference a Resource in this document",
+      reference,
+    );
+    return;
+  }
+  if (!parameterized && context.resourceParameters.has(id)) {
+    error(
+      context.issues,
+      "invalid-resource-reference",
+      "A parameterized Resource requires a parallel Multi-Instance binding",
       reference,
     );
     return;
@@ -445,15 +484,11 @@ function readPorts(
     const id = required(node, "id", context.issues);
     const kind = fieldType(node, context);
     const name = attr(node, "name") ?? id;
-    if (
-      xmlBoolean(node, "isCollection", context.issues) ||
-      !name ||
-      names.has(name)
-    ) {
+    if (!name || names.has(name)) {
       error(
         context.issues,
         "invalid-task-port",
-        "Expected a uniquely named scalar task port",
+        "Expected a uniquely named task port",
         node,
       );
     } else if (id && kind) {
@@ -558,10 +593,7 @@ function association(
   return { source, target };
 }
 
-export function readTaskData(
-  task: Element,
-  context: ReadContext,
-): { inputs: BpmnDataInput[]; outputs: BpmnDataOutput[] } {
+export function readTaskData(task: Element, context: ReadContext) {
   const specifications = named(task, "ioSpecification");
   const io = specifications[0];
   if (specifications.length > 1)
@@ -637,5 +669,5 @@ export function readTaskData(
       "Each task port needs a direct data association",
       task,
     );
-  return { inputs, outputs };
+  return { inputs, outputs, inputPorts, outputPorts };
 }

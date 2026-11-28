@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:tns="urn:getriebe:parallel-order-approval"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  targetNamespace="urn:getriebe:parallel-order-approval"
+  expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
+  <bpmn:itemDefinition id="ReviewKinds" structureRef="xsd:string" isCollection="true" />
+  <bpmn:itemDefinition id="ReviewVotes" structureRef="xsd:boolean" isCollection="true" />
+  <bpmn:itemDefinition id="ReviewKind" structureRef="xsd:string" />
+  <bpmn:itemDefinition id="ReviewVote" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="OrderAmount" structureRef="xsd:decimal" />
+  <bpmn:resource id="review-team" name="Review team">
+    <bpmn:resourceParameter id="review-role" name="Role" type="xsd:string" isRequired="true" />
+  </bpmn:resource>
+  <bpmn:resource id="budget-reviewer" name="Budget reviewer" />
+  <bpmn:resource id="purchasing-reviewer" name="Purchasing reviewer" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:process id="parallelOrderApproval" name="Order approval with parallel reviews" isExecutable="true">
+    <bpmn:dataObject id="reviewKinds" itemSubjectRef="tns:ReviewKinds" isCollection="true" />
+    <bpmn:dataObject id="reviewVotes" itemSubjectRef="tns:ReviewVotes" isCollection="true" />
+    <bpmn:dataObject id="amount" itemSubjectRef="tns:OrderAmount" />
+    <bpmn:startEvent id="submitted" name="Order submitted" />
+    <bpmn:userTask id="reviewOrder" name="Review order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="reviewKindsInput" name="reviewKinds" itemSubjectRef="tns:ReviewKinds" isCollection="true" />
+        <bpmn:dataInput id="reviewAmount" name="amount" itemSubjectRef="tns:OrderAmount" />
+        <bpmn:dataOutput id="reviewVotesOutput" name="reviewVotes" itemSubjectRef="tns:ReviewVotes" isCollection="true" />
+        <bpmn:inputSet>
+          <bpmn:dataInputRefs>reviewKindsInput</bpmn:dataInputRefs>
+          <bpmn:dataInputRefs>reviewAmount</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>reviewVotesOutput</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>reviewKinds</bpmn:sourceRef>
+        <bpmn:targetRef>reviewKindsInput</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>reviewAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>reviewVotesOutput</bpmn:sourceRef>
+        <bpmn:targetRef>reviewVotes</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:potentialOwner>
+        <bpmn:resourceRef>tns:review-team</bpmn:resourceRef>
+        <bpmn:resourceParameterBinding parameterRef="tns:review-role">
+          <bpmn:expression xsi:type="bpmn:tFormalExpression">lookup(reviewKind, "budget", "budget-reviewer", "einkauf", "purchasing-reviewer")</bpmn:expression>
+        </bpmn:resourceParameterBinding>
+      </bpmn:potentialOwner>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false" behavior="All">
+        <bpmn:loopDataInputRef>tns:reviewKindsInput</bpmn:loopDataInputRef>
+        <bpmn:loopDataOutputRef>tns:reviewVotesOutput</bpmn:loopDataOutputRef>
+        <bpmn:inputDataItem id="localReviewKind" name="reviewKind" itemSubjectRef="tns:ReviewKind" />
+        <bpmn:outputDataItem id="localReviewVote" name="reviewVote" itemSubjectRef="tns:ReviewVote" />
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="reviewDecision" name="All reviews approve?" gatewayDirection="Diverging" default="requiresRevision" />
+    <bpmn:userTask id="reviseOrder" name="Revise order">
+      <bpmn:potentialOwner><bpmn:resourceRef>tns:requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="orderApproved" name="Order approved" />
+    <bpmn:endEvent id="orderRevised" name="Order revised" />
+    <bpmn:sequenceFlow id="beginReview" sourceRef="submitted" targetRef="reviewOrder" />
+    <bpmn:sequenceFlow id="decideReview" sourceRef="reviewOrder" targetRef="reviewDecision" />
+    <bpmn:sequenceFlow id="allApproved" sourceRef="reviewDecision" targetRef="orderApproved">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">all(reviewVotes)</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="requiresRevision" sourceRef="reviewDecision" targetRef="reviseOrder" />
+    <bpmn:sequenceFlow id="finishRevision" sourceRef="reviseOrder" targetRef="orderRevised" />
+  </bpmn:process>
+</bpmn:definitions>

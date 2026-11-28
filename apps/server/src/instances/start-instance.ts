@@ -46,6 +46,18 @@ export const startProcessInstance = Effect.fn("Instances.start")(function* (
     ),
   );
   const progressed = yield* driveInstance(tx, started, version);
+  const invalidRound = progressed.issues.find(({ type }) =>
+    type.endsWith("/invalid-multi-instance-input"),
+  );
+  if (invalidRound !== undefined)
+    return yield* new InvalidStartData({
+      ...(invalidRound.detail === undefined
+        ? {}
+        : { reason: invalidRound.detail }),
+      ...(invalidRound.bpmnElementId === undefined
+        ? {}
+        : { elementId: invalidRound.bpmnElementId }),
+    });
   yield* saveProcessInstance(tx, progressed);
   yield* retainUserReference(tx, actor.id);
   return progressed;

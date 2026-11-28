@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   decodeProcessData,
+  type EncodedProcessValue,
   encodeProcessValue,
   type ProcessData,
   ValueError,
@@ -31,6 +32,15 @@ export function compileVersion(version: StoredModelVersion): Workflow {
         kind: node.kind,
         requiredInputs: node.inputs.map(({ source }) => source),
         ...(node.loop === undefined ? {} : { loop: node.loop }),
+        ...(node.kind === "userTask" && node.multiInstance !== undefined
+          ? {
+              multiInstance: {
+                inputField: node.multiInstance.inputCollection.source,
+                outputField: node.multiInstance.outputCollection.target,
+                roleByItem: node.multiInstance.roleByItem,
+              },
+            }
+          : {}),
       };
     }
     return node;
@@ -43,7 +53,10 @@ export function compileVersion(version: StoredModelVersion): Workflow {
   });
 }
 
-export class InvalidStartData extends Data.TaggedError("InvalidStartData") {}
+export class InvalidStartData extends Data.TaggedError("InvalidStartData")<{
+  readonly reason?: string;
+  readonly elementId?: string;
+}> {}
 
 export class DeadlineOutOfRange extends Data.TaggedError(
   "DeadlineOutOfRange",
@@ -53,13 +66,13 @@ function dataFor(version: StoredModelVersion, values: unknown): ProcessData {
   try {
     return decodeProcessData(version.definition.fields, values);
   } catch (error) {
-    if (error instanceof ValueError) throw new InvalidStartData();
+    if (error instanceof ValueError) throw new InvalidStartData({});
     throw error;
   }
 }
 
 function canonicalData(data: ProcessData): InstanceData {
-  const fields: [string, string | boolean][] = [];
+  const fields: [string, EncodedProcessValue][] = [];
   for (const [key, value] of Object.entries(data)) {
     if (value !== undefined) fields.push([key, encodeProcessValue(value)]);
   }
@@ -114,6 +127,14 @@ function executionIssue(
       return {
         type,
         title: "Condition evaluation failed",
+        lastOccurredAt,
+        bpmnElementId: failure.nodeId,
+      };
+    case "invalid-multi-instance-input":
+      return {
+        type,
+        title: "Invalid input for a parallel Multi-Instance User Task",
+        detail: failure.message,
         lastOccurredAt,
         bpmnElementId: failure.nodeId,
       };

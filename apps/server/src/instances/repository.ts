@@ -1,10 +1,11 @@
 import type { JsonValue } from "@getriebe/persistence";
+import type { EncodedProcessValue } from "@getriebe/process-values";
 import { Effect } from "effect";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 
 const namespace = "process-instances";
 export type InstanceStatus = "active" | "completed";
-export type InstanceData = Readonly<Record<string, string | boolean>>;
+export type InstanceData = Readonly<Record<string, EncodedProcessValue>>;
 
 export interface InstanceIssue {
   readonly type: string;
@@ -39,6 +40,16 @@ function isRecord(value: JsonValue | undefined): value is JsonRecord {
     value !== null &&
     typeof value === "object" &&
     !Array.isArray(value)
+  );
+}
+
+function isProcessValue(value: JsonValue): value is EncodedProcessValue {
+  if (typeof value === "string" || typeof value === "boolean") return true;
+  if (!Array.isArray(value)) return false;
+  const items: readonly unknown[] = value;
+  return (
+    items.every((item) => typeof item === "string") ||
+    items.every((item) => typeof item === "boolean")
   );
 }
 
@@ -101,9 +112,9 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     throw new TypeError("Invalid stored process instance");
   }
 
-  const fields: [string, string | boolean][] = [];
+  const fields: [string, EncodedProcessValue][] = [];
   for (const [key, field] of Object.entries(data)) {
-    if (typeof field !== "string" && typeof field !== "boolean") {
+    if (!isProcessValue(field)) {
       throw new TypeError("Invalid value in stored process instance");
     }
     fields.push([key, field]);

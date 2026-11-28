@@ -119,7 +119,9 @@ function startProblem(
       return new HttpProblem(
         422,
         "invalid-data",
-        "Start data does not match the selected model version",
+        error.reason !== undefined && error.elementId !== undefined
+          ? `${error.elementId}: ${error.reason}`
+          : "Start data does not match the selected model version",
       );
     case "DeadlineOutOfRange":
       return new HttpProblem(

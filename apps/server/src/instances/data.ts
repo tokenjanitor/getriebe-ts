@@ -1,6 +1,7 @@
 import type { BpmnDataInput, BpmnDataOutput } from "@getriebe/bpmn";
 import {
   decodeProcessData,
+  type EncodedProcessValue,
   encodeProcessValue,
   ValueError,
 } from "@getriebe/process-values";
@@ -20,7 +21,7 @@ export function frozenInputs(
   data: InstanceData,
   ports: readonly BpmnDataInput[],
 ): InstanceData | undefined {
-  const entries: [string, string | boolean][] = [];
+  const entries: [string, EncodedProcessValue][] = [];
   for (const { name, source } of ports) {
     const value = Object.hasOwn(data, source) ? data[source] : undefined;
     if (value === undefined) return undefined;
@@ -37,7 +38,7 @@ export function validateResult(
     ports.map(({ name, kind }) => [name, kind]),
   );
   const validated = decodeProcessData(fields, input);
-  const entries: [string, string | boolean][] = [];
+  const entries: [string, EncodedProcessValue][] = [];
   for (const { name } of ports) {
     const value = Object.hasOwn(validated, name) ? validated[name] : undefined;
     if (value === undefined)

@@ -22,11 +22,18 @@ export interface ActivityLoop {
 
 export type WorkflowActivityKind = "userTask" | "serviceTask";
 
+export interface ParallelMultiInstance {
+  readonly inputField: string;
+  readonly outputField: string;
+  readonly roleByItem: Readonly<Record<string, string>>;
+}
+
 interface FlowNode {
   readonly id: string;
   readonly requiredInputs?: readonly string[];
   readonly defaultFlowId?: string;
   readonly loop?: ActivityLoop;
+  readonly multiInstance?: ParallelMultiInstance;
 }
 
 export type WorkflowNode = FlowNode &
@@ -72,6 +79,7 @@ export type WorkflowDefinitionErrorCode =
   | "invalid-loop"
   | "invalid-activity"
   | "invalid-timer"
+  | "invalid-multi-instance"
   | "disconnected";
 
 export class WorkflowDefinitionError extends Error {
@@ -105,6 +113,7 @@ interface ActivityPlan {
   readonly place: string;
   readonly completeTransitionId: string;
   readonly requiredInputs: readonly string[];
+  readonly multiInstance?: ParallelMultiInstance;
   readonly timer?: {
     readonly nodeId: string;
     readonly durationMs: number;
@@ -178,7 +187,7 @@ export function compileDefinition(
   const endIds = new Set<string>();
   let startId: string | undefined;
   for (const node of definition.nodes) {
-    const { id, kind, loop } = node;
+    const { id, kind, loop, multiInstance } = node;
     validateId(id);
     if (nodes.has(id))
       throw new WorkflowDefinitionError(
@@ -236,6 +245,25 @@ export function compileDefinition(
         id,
       );
     }
+    if (
+      multiInstance !== undefined &&
+      (kind !== "userTask" ||
+        loop !== undefined ||
+        !definition.fields ||
+        !Object.hasOwn(definition.fields, multiInstance.inputField) ||
+        definition.fields[multiInstance.inputField] !== "string-list" ||
+        !Object.hasOwn(definition.fields, multiInstance.outputField) ||
+        definition.fields[multiInstance.outputField] !== "boolean-list" ||
+        Object.keys(multiInstance.roleByItem).length === 0 ||
+        Object.values(multiInstance.roleByItem).some(
+          (role) => typeof role !== "string" || role.length === 0,
+        ))
+    )
+      throw new WorkflowDefinitionError(
+        "invalid-multi-instance",
+        "A parallel Multi-Instance User Task requires a string list, a boolean result list and static role mappings",
+        id,
+      );
     if (kind === "start") {
       if (startId !== undefined)
         throw new WorkflowDefinitionError(
@@ -346,6 +374,7 @@ export function compileDefinition(
     if (
       attached?.node.kind !== "userTask" ||
       attached.node.loop !== undefined ||
+      attached.node.multiInstance !== undefined ||
       timers.has(node.attachedTo) ||
       flow === undefined ||
       !Number.isSafeInteger(node.durationMs) ||
@@ -354,7 +383,7 @@ export function compileDefinition(
     ) {
       throw new WorkflowDefinitionError(
         "invalid-timer",
-        "Expected one positive fixed-duration timer on a User Task without an activity loop",
+        "Expected one positive fixed-duration timer on a User Task without a loop or Multi-Instance",
         node.id,
       );
     }
@@ -420,6 +449,14 @@ export function compileDefinition(
       place,
       completeTransitionId: addTransition([place], continuation),
       requiredInputs: Array.from(new Set(node.requiredInputs)),
+      ...(node.multiInstance === undefined
+        ? {}
+        : {
+            multiInstance: {
+              ...node.multiInstance,
+              roleByItem: Object.freeze({ ...node.multiInstance.roleByItem }),
+            },
+          }),
       ...(timer === undefined
         ? {}
         : {

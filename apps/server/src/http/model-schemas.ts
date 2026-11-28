@@ -122,11 +122,14 @@ export const startSchemaBody = Schema.Struct({
       Schema.String,
       Schema.Struct({
         type: Schema.String,
+        items: Schema.optionalKey(Schema.Struct({ type: Schema.String })),
         "x-getriebe-type": Schema.Literals([
           "string",
           "boolean",
           "long",
           "decimal",
+          "string-list",
+          "boolean-list",
         ]),
       }),
     ),
@@ -145,6 +148,7 @@ export const capabilityIds = [
   "activity-loop",
   "user-task",
   "boundary-timer",
+  "parallel-multi-instance",
   "personal-assignment",
   "service-task",
 ] as const;

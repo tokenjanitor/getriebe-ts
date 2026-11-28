@@ -99,11 +99,33 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     );
     const workflow = compileVersion(version);
     const before = workflow.restore(instance.workflowSnapshot);
-    const completed = workflow.completeActivity(before, task.activityId);
-    if (completed.executedNodeId !== task.bpmnElementId)
-      return yield* new CompletionRejected();
-
-    const changed = applyResult(instance, task.outputs, result);
+    const node = version.definition.nodes.find(
+      ({ id }) => id === task.bpmnElementId,
+    );
+    const multiInstance =
+      node?.kind === "userTask" ? node.multiInstance : undefined;
+    let vote: boolean | undefined;
+    if (multiInstance !== undefined) {
+      const value = result[multiInstance.outputItem];
+      if (typeof value !== "boolean") return yield* new InvalidTaskResult();
+      vote = value;
+    }
+    const completed = workflow.completeActivity(before, task.activityId, vote);
+    let changed = instance;
+    if (multiInstance === undefined) {
+      if (completed.executedNodeId !== task.bpmnElementId)
+        return yield* new CompletionRejected();
+      changed = applyResult(instance, task.outputs, result);
+    } else {
+      if (completed.completedActivity?.id !== task.activityId)
+        return yield* new CompletionRejected();
+      const collection = multiInstance.outputCollection;
+      const votes = completed.dataUpdates?.[collection.target];
+      if (votes?.kind === "boolean-list")
+        changed = applyResult(instance, [collection], {
+          [collection.name]: votes.value,
+        });
+    }
     const progressed = yield* driveInstance(
       tx,
       {

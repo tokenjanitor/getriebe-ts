@@ -103,14 +103,8 @@ function comparison(op: string, order: number): boolean {
   }
 }
 
-export function compileExpression(request: {
-  readonly source: string;
-  readonly language: string | undefined;
-  readonly fields: Readonly<Record<string, ValueKind>>;
-  readonly expectedKind?: ValueKind;
-}): CompiledExpression {
-  const { source, fields } = request;
-  if (request.language !== EXPRESSION_LANGUAGE) {
+function parseExpression(source: string, language: string | undefined) {
+  if (language !== EXPRESSION_LANGUAGE) {
     throw new ExpressionError(
       "unsupported_language",
       "This expression must declare the Getriebe expression language",
@@ -140,7 +134,80 @@ export function compileExpression(request: {
       );
     }
   } while (cursor.next());
+  return tree.topNode;
+}
 
+function stringLiteral(token: string, node: SyntaxNode): string {
+  try {
+    const value: unknown = JSON.parse(token);
+    return decodeProcessValue("string", value).value;
+  } catch {
+    throw new ExpressionError(
+      "unsupported_syntax",
+      "String literals use JSON quoting and escapes",
+      node,
+    );
+  }
+}
+
+export function compileResourceLookup(request: {
+  readonly source: string;
+  readonly language: string | undefined;
+  readonly inputName: string;
+}): Readonly<Record<string, string>> {
+  const { source, language, inputName } = request;
+  const root = parseExpression(source, language);
+  const node = root.firstChild;
+  const text = (entry: SyntaxNode) => source.slice(entry.from, entry.to);
+  const [name, , parameters] = node ? childrenOf(node) : [];
+  const [input, ...pairs] = parameters ? childrenOf(parameters) : [];
+  if (
+    node?.name !== "FunctionInvocation" ||
+    name?.name !== "VariableName" ||
+    text(name) !== "lookup" ||
+    parameters?.name !== "PositionalParameters" ||
+    input?.name !== "VariableName" ||
+    text(input) !== inputName ||
+    pairs.length < 2 ||
+    pairs.length % 2 !== 0
+  ) {
+    throw new ExpressionError(
+      "unsupported_syntax",
+      `Expected lookup(${inputName}, "key", "resource", ...) with static string pairs`,
+      root,
+    );
+  }
+  const entries = new Map<string, string>();
+  for (let index = 0; index < pairs.length; index += 2) {
+    const key = pairs[index];
+    const resource = pairs[index + 1];
+    if (key?.name !== "StringLiteral" || resource?.name !== "StringLiteral") {
+      throw new ExpressionError(
+        "unsupported_syntax",
+        "Lookup pairs must contain only string literals",
+        key,
+      );
+    }
+    const value = stringLiteral(text(key), key);
+    if (entries.has(value))
+      throw new ExpressionError(
+        "unsupported_syntax",
+        `Duplicate lookup key: ${JSON.stringify(value)}`,
+        key,
+      );
+    entries.set(value, stringLiteral(text(resource), resource));
+  }
+  return Object.freeze(Object.fromEntries(entries));
+}
+
+export function compileExpression(request: {
+  readonly source: string;
+  readonly language: string | undefined;
+  readonly fields: Readonly<Record<string, ValueKind>>;
+  readonly expectedKind?: ValueKind;
+}): CompiledExpression {
+  const { source, fields } = request;
+  const root = parseExpression(source, request.language);
   const text = (node: SyntaxNode) => source.slice(node.from, node.to);
 
   function compile(node: SyntaxNode, depth: number): CompiledExpression {
@@ -169,19 +236,11 @@ export function compileExpression(request: {
       }
       case "BooleanLiteral":
         return constant(boolean(text(node) === "true"));
-      case "StringLiteral": {
-        let value: unknown;
-        try {
-          value = JSON.parse(text(node));
-        } catch {
-          throw new ExpressionError(
-            "unsupported_syntax",
-            "String literals use JSON quoting and escapes",
-            node,
-          );
-        }
-        return constant(decodeProcessValue("string", value));
-      }
+      case "StringLiteral":
+        return constant({
+          kind: "string",
+          value: stringLiteral(text(node), node),
+        });
       case "VariableName": {
         const name = text(node);
         const kind = Object.hasOwn(fields, name) ? fields[name] : undefined;
@@ -243,7 +302,11 @@ export function compileExpression(request: {
         const op = text(second);
         if (!["=", "!=", ">", ">=", "<", "<="].includes(op)) break;
         const numbers = isNumericKind(a.kind) && isNumericKind(b.kind);
-        if (!numbers && (a.kind !== b.kind || (op !== "=" && op !== "!="))) {
+        const scalarEquality =
+          (a.kind === "string" || a.kind === "boolean") &&
+          a.kind === b.kind &&
+          (op === "=" || op === "!=");
+        if (!numbers && !scalarEquality) {
           throw new ExpressionError(
             "wrong_type",
             "Incompatible comparison operands",
@@ -336,6 +399,27 @@ export function compileExpression(request: {
         const name = text(first);
         const args = childrenOf(third);
         const [firstArg, secondArg, thirdArg] = args;
+        if (name === "all" && args.length === 1 && firstArg) {
+          const operand = rec(firstArg);
+          if (operand.kind !== "boolean-list")
+            throw new ExpressionError(
+              "wrong_type",
+              "all requires a boolean list",
+              node,
+            );
+          return {
+            kind: "boolean",
+            evaluate(data) {
+              const value = operand.evaluate(data);
+              if (value.kind !== "boolean-list")
+                throw new ExpressionError(
+                  "wrong_type",
+                  "Expected a boolean list",
+                );
+              return boolean(value.value.every((item) => item));
+            },
+          };
+        }
         if (name === "not" && args.length === 1 && firstArg) {
           const operand = rec(firstArg);
           if (operand.kind !== "boolean")
@@ -401,7 +485,7 @@ export function compileExpression(request: {
     );
   }
 
-  const result = compile(tree.topNode, 0);
+  const result = compile(root, 0);
   if (
     request.expectedKind !== undefined &&
     result.kind !== request.expectedKind

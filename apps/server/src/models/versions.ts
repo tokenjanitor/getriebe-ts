@@ -401,8 +401,13 @@ export function startSchemaFor(version: StoredModelVersion) {
     Object.entries(version.definition.fields).map(([name, kind]) => [
       name,
       {
-        type: kind === "boolean" ? "boolean" : "string",
         "x-getriebe-type": kind,
+        ...(kind === "string-list" || kind === "boolean-list"
+          ? {
+              type: "array",
+              items: { type: kind === "string-list" ? "string" : "boolean" },
+            }
+          : { type: kind === "boolean" ? "boolean" : "string" }),
       },
     ]),
   );

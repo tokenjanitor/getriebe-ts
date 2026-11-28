@@ -8,9 +8,10 @@ import {
   retainRoleReference,
   retainUserReference,
 } from "../auth/references.ts";
+import type { InstanceData } from "../instances/repository.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 
-export type WireData = Readonly<Record<string, string | boolean>>;
+export type WireData = InstanceData;
 
 export interface RoleSnapshot {
   readonly key: string;
@@ -65,6 +66,11 @@ export interface UserTask extends TaskAssignment {
   readonly role?: RoleSnapshot;
   readonly createdAt: string;
   readonly dueAt?: string;
+  readonly multiInstance?: {
+    readonly roundId: string;
+    readonly index: number;
+    readonly item: string;
+  };
   readonly outputs: readonly BpmnDataOutput[];
   readonly attempts: readonly TaskAttempt[];
   readonly conflictedAttemptId?: string;

@@ -6,6 +6,8 @@ const workflowTitles: Readonly<Record<string, string>> = {
   [`${prefix}firing-rejected`]: "Workflow transition was not applied",
   [`${prefix}no-matching-route`]: "No exclusive branch matched",
   [`${prefix}condition-error`]: "Condition evaluation failed",
+  [`${prefix}invalid-multi-instance-input`]:
+    "Invalid input for a parallel Multi-Instance User Task",
 };
 
 export function publicIssue(issue: InstanceIssue): InstanceIssue {
@@ -26,6 +28,10 @@ export function publicIssue(issue: InstanceIssue): InstanceIssue {
         ? issue.type
         : `${prefix}service-needs-attention`,
     title,
+    ...(issue.type === `${prefix}invalid-multi-instance-input` &&
+    issue.detail !== undefined
+      ? { detail: issue.detail }
+      : {}),
     ...(issue.bpmnElementId === undefined
       ? {}
       : { bpmnElementId: issue.bpmnElementId }),

@@ -34,16 +34,26 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
     );
     if (node === undefined)
       throw new TypeError("User activity does not match its model version");
+    const multiInstance = node.multiInstance;
+    const member = activity.multiInstance;
+    if ((multiInstance === undefined) !== (member === undefined))
+      throw new TypeError(
+        "User activity does not match its model's Multi-Instance declaration",
+      );
+    const resourceId = member?.resourceId ?? node.resourceId;
     const binding = version.roleBindings.find(
-      (candidate) => candidate.bpmnResourceId === node.resourceId,
+      (candidate) => candidate.bpmnResourceId === resourceId,
     );
-    if (node.resourceId !== undefined && binding === undefined)
+    if (resourceId !== undefined && binding === undefined)
       throw new TypeError("User activity has no role binding");
     const role =
       binding === undefined ? undefined : yield* getRole(tx, binding.roleKey);
     if (binding !== undefined && role === undefined)
       throw new TypeError("Deployed role binding is unavailable");
-    const inputs = frozenInputs(process.data, node.inputs);
+    const sharedInputs = node.inputs.filter(
+      ({ name }) => name !== multiInstance?.inputCollection.name,
+    );
+    const inputs = frozenInputs(process.data, sharedInputs);
     if (inputs === undefined)
       throw new TypeError("Activated user task lacks a required input");
     const recipient =
@@ -66,9 +76,29 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
           ? {}
           : { dueAt: new Date(activity.dueAt).toISOString() }),
         ...(role === undefined ? {} : { role }),
-        outputs: node.outputs,
+        ...(member === undefined
+          ? {}
+          : {
+              multiInstance: {
+                roundId: member.roundId,
+                index: member.index,
+                item: member.item,
+              },
+            }),
+        outputs:
+          multiInstance === undefined
+            ? node.outputs
+            : [
+                {
+                  name: multiInstance.outputItem,
+                  kind: "boolean",
+                  target: multiInstance.outputCollection.target,
+                },
+              ],
       },
-      inputs,
+      multiInstance !== undefined && member !== undefined
+        ? { ...inputs, [multiInstance.inputItem]: member.item }
+        : inputs,
       captureDataVersion(process, node.inputs, node.outputs),
       recipient,
     ).pipe(

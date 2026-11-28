@@ -1,5 +1,9 @@
 import { Schema } from "effect";
-import { ServiceExecutionBody, TaskSummaryBody } from "./task-schemas.ts";
+import {
+  ServiceExecutionBody,
+  TaskSummaryBody,
+  wireData,
+} from "./task-schemas.ts";
 
 export const publicIssueFields = {
   type: Schema.String,
@@ -26,10 +30,7 @@ const instanceFields = {
 
 export const instanceSummaryBody = Schema.Struct(instanceFields);
 
-export const processData = Schema.Record(
-  Schema.String,
-  Schema.Union([Schema.String, Schema.Boolean]),
-);
+export const processData = wireData;
 
 export const instanceDetailBody = Schema.Struct({
   ...instanceFields,

@@ -5,7 +5,8 @@ export const MAX_UTC_TIMESTAMP_MS = 253_402_300_799_999;
 export const MAX_TIMER_DURATION_MS =
   MAX_UTC_TIMESTAMP_MS - MIN_UTC_TIMESTAMP_MS;
 
-export type ValueKind = "string" | "boolean" | "long" | "decimal";
+export type ScalarKind = "string" | "boolean" | "long" | "decimal";
+export type ValueKind = ScalarKind | "string-list" | "boolean-list";
 declare const validNumber: unique symbol;
 export type LongValue = Readonly<{
   kind: "long";
@@ -21,7 +22,14 @@ export type NumericValue = LongValue | DecimalValue;
 export type ProcessValue =
   | NumericValue
   | Readonly<{ kind: "string"; value: string }>
-  | Readonly<{ kind: "boolean"; value: boolean }>;
+  | Readonly<{ kind: "boolean"; value: boolean }>
+  | Readonly<{ kind: "string-list"; value: readonly string[] }>
+  | Readonly<{ kind: "boolean-list"; value: readonly boolean[] }>;
+export type EncodedProcessValue =
+  | string
+  | boolean
+  | readonly string[]
+  | readonly boolean[];
 export type ProcessData = Readonly<Partial<Record<string, ProcessValue>>>;
 
 export type ValueErrorCode =
@@ -124,10 +132,30 @@ export function decodeProcessValue(
     case "boolean":
       if (typeof input === "boolean") return { kind, value: input };
       throw new ValueError("invalid_value", "Expected a boolean");
+    case "string-list":
+      return { kind, value: decodeList(input, "string") };
+    case "boolean-list":
+      return { kind, value: decodeList(input, "boolean") };
   }
 }
 
-export function encodeProcessValue(value: ProcessValue): string | boolean {
+function decodeList<K extends "string" | "boolean">(
+  input: unknown,
+  itemKind: K,
+): readonly (K extends "string" ? string : boolean)[];
+function decodeList(
+  input: unknown,
+  itemKind: "string" | "boolean",
+): readonly (string | boolean)[] {
+  if (!Array.isArray(input))
+    throw new ValueError("invalid_value", `Expected a ${itemKind} list`);
+  const values: readonly unknown[] = input;
+  return Object.freeze(
+    Array.from(values, (value) => decodeProcessValue(itemKind, value).value),
+  );
+}
+
+export function encodeProcessValue(value: ProcessValue): EncodedProcessValue {
   return value.kind === "long" ? value.value.toString() : value.value;
 }
 

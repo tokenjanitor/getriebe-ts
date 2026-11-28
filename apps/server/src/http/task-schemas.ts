@@ -5,9 +5,14 @@ const person = Schema.Struct({
   displayName: Schema.String,
 });
 
-const wireData = Schema.Record(
+export const wireData = Schema.Record(
   Schema.String,
-  Schema.Union([Schema.String, Schema.Boolean]),
+  Schema.Union([
+    Schema.String,
+    Schema.Boolean,
+    Schema.Array(Schema.String),
+    Schema.Array(Schema.Boolean),
+  ]),
 );
 
 const resultSchema = Schema.Struct({
@@ -17,6 +22,7 @@ const resultSchema = Schema.Struct({
     Schema.String,
     Schema.Struct({
       type: Schema.String,
+      items: Schema.optionalKey(Schema.Struct({ type: Schema.String })),
       "x-getriebe-type": Schema.optionalKey(Schema.String),
     }),
   ),
@@ -43,6 +49,13 @@ const taskSummaryFields = {
   state: Schema.Literals(["open", "completed", "withdrawn"]),
   createdAt: Schema.String,
   dueAt: Schema.optionalKey(Schema.String),
+  multiInstance: Schema.optionalKey(
+    Schema.Struct({
+      roundId: Schema.String,
+      index: Schema.Number,
+      item: Schema.String,
+    }),
+  ),
   role: Schema.optionalKey(
     Schema.Struct({
       key: Schema.String,

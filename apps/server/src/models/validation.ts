@@ -112,26 +112,30 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
   const diagnostics = [...inspection.report.diagnostics];
   const resolved = new Map<string, ModelRoleBinding>();
   for (const node of inspection.model.nodes) {
-    if (
-      node.kind === "userTask" &&
-      node.resourceId !== undefined &&
-      !resolved.has(node.resourceId)
-    ) {
-      const resourceId = node.resourceId;
-      const role = yield* getRole(tx, resourceId);
-      if (role === undefined) {
-        diagnostics.push({
-          severity: "error",
-          code: "unknown-model-role",
-          message: `No server role for BPMN Resource ${node.resourceId}`,
-          elementId: node.id,
-        });
-      } else {
-        resolved.set(node.resourceId, {
-          bpmnResourceId: node.resourceId,
-          roleKey: role.key,
-          roleName: role.name,
-        });
+    if (node.kind === "userTask") {
+      const resourceIds =
+        node.multiInstance === undefined
+          ? node.resourceId === undefined
+            ? []
+            : [node.resourceId]
+          : Object.values(node.multiInstance.roleByItem);
+      for (const resourceId of new Set(resourceIds)) {
+        if (resolved.has(resourceId)) continue;
+        const role = yield* getRole(tx, resourceId);
+        if (role === undefined) {
+          diagnostics.push({
+            severity: "error",
+            code: "unknown-model-role",
+            message: `No server role for BPMN Resource ${resourceId}`,
+            elementId: node.id,
+          });
+        } else {
+          resolved.set(resourceId, {
+            bpmnResourceId: resourceId,
+            roleKey: role.key,
+            roleName: role.name,
+          });
+        }
       }
     }
     if (node.kind === "serviceTask") {

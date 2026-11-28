@@ -6,6 +6,11 @@ import { type TaskAttempt, taskActor, type UserTask } from "./repository.ts";
 function propertySchema(kind: BpmnDataOutput["kind"]) {
   if (kind === "long" || kind === "decimal")
     return { type: "string", "x-getriebe-type": kind };
+  if (kind === "string-list" || kind === "boolean-list")
+    return {
+      type: "array",
+      items: { type: kind === "string-list" ? "string" : "boolean" },
+    };
   return { type: kind };
 }
 
@@ -32,6 +37,7 @@ export function taskSummary(task: UserTask, actor: Account) {
     assignee,
     createdAt,
     dueAt,
+    multiInstance,
     role,
   } = task;
   const actions = availableActions(task, taskActor(actor)).map((action) =>
@@ -48,6 +54,7 @@ export function taskSummary(task: UserTask, actor: Account) {
     state,
     createdAt,
     ...(dueAt === undefined ? {} : { dueAt }),
+    ...(multiInstance === undefined ? {} : { multiInstance }),
     ...(role === undefined ? {} : { role }),
     ...(assignee === undefined ? {} : { assignee }),
     actions,

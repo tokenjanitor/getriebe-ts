@@ -16,9 +16,15 @@ import {
   type WorkflowActivityKind,
   type WorkflowDefinition,
 } from "./definition.js";
+import {
+  type MultiInstanceRound,
+  restoreRound,
+  validateRoundItems,
+} from "./multi-instance.js";
 
 export type {
   ActivityLoop,
+  ParallelMultiInstance,
   SequenceFlow,
   WorkflowActivityKind,
   WorkflowDefinition,
@@ -35,7 +41,7 @@ export type WorkflowFailure =
       readonly nodeId: string;
     }
   | {
-      readonly code: "condition-error";
+      readonly code: "condition-error" | "invalid-multi-instance-input";
       readonly nodeId: string;
       readonly message: string;
     };
@@ -48,6 +54,12 @@ export interface WorkflowActivity {
   readonly kind: WorkflowActivityKind;
   readonly iteration: number;
   readonly dueAt?: number;
+  readonly multiInstance?: {
+    readonly roundId: string;
+    readonly index: number;
+    readonly item: string;
+    readonly resourceId: string;
+  };
 }
 
 export interface WorkflowTimer {
@@ -88,6 +100,13 @@ export class WorkflowActivityError extends Error {
   }
 }
 
+export class WorkflowActivityResultError extends TypeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowActivityResultError";
+  }
+}
+
 type Progress =
   | { readonly status: "running" | "completed" }
   | { readonly status: "failed"; readonly failure: WorkflowFailure };
@@ -98,6 +117,7 @@ interface State {
   readonly marking: Marking;
   readonly loopIterations: ReadonlyMap<string, number>;
   readonly deadlines: ReadonlyMap<string, number>;
+  readonly rounds: ReadonlyMap<string, MultiInstanceRound>;
 }
 
 class WorkflowInstance {
@@ -153,6 +173,9 @@ class WorkflowInstance {
       ...(this.#state.deadlines.size === 0
         ? {}
         : { deadlines: Object.fromEntries(this.#state.deadlines) }),
+      ...(this.#state.rounds.size === 0
+        ? {}
+        : { rounds: Object.fromEntries(this.#state.rounds) }),
     });
   }
 }
@@ -163,6 +186,9 @@ export interface WorkflowAdvance {
   readonly instance: WorkflowInstance;
   readonly executedNodeId?: string;
   readonly activatedActivity?: WorkflowActivity;
+  readonly activatedActivities?: readonly WorkflowActivity[];
+  readonly completedActivity?: WorkflowActivity;
+  readonly dataUpdates?: ProcessData;
 }
 
 export type WorkflowTimerResult =
@@ -199,14 +225,15 @@ function restoreProgress(value: unknown): Progress {
         };
       }
       if (
-        value.failure.code === "condition-error" &&
+        (value.failure.code === "condition-error" ||
+          value.failure.code === "invalid-multi-instance-input") &&
         typeof value.failure.nodeId === "string" &&
         typeof value.failure.message === "string"
       ) {
         return {
           status: "failed",
           failure: {
-            code: "condition-error",
+            code: value.failure.code,
             nodeId: value.failure.nodeId,
             message: value.failure.message,
           },
@@ -268,6 +295,7 @@ export class Workflow {
       marking: this.#net.initialMarking([{ place: initialPlace, count: 1 }]),
       loopIterations: new Map(),
       deadlines: new Map(),
+      rounds: new Map(),
     });
   }
 
@@ -288,6 +316,24 @@ export class Workflow {
         if (!enabled.has(step.transitionId)) continue;
         if (step.activity === undefined)
           return this.#fire(state, step.nodeId, step.transitionId);
+        const plan = step.activity.multiInstance;
+        let round: MultiInstanceRound | undefined;
+        if (plan !== undefined) {
+          const input = Object.hasOwn(data, plan.inputField)
+            ? data[plan.inputField]
+            : undefined;
+          const error = validateRoundItems(plan, input);
+          if (error !== undefined || input?.kind !== "string-list")
+            return this.#fail(state, {
+              code: "invalid-multi-instance-input",
+              nodeId: step.nodeId,
+              message: error ?? "Expected a string list",
+            });
+          round = {
+            items: [...input.value],
+            votes: input.value.map(() => null),
+          };
+        }
         if (!hasInputs(step.activity.requiredInputs, data)) {
           waitingForInput = true;
           continue;
@@ -298,6 +344,7 @@ export class Workflow {
           step.transitionId,
           state.loopIterations,
           options.now,
+          round,
         );
       }
       if (step.kind === "xor") {
@@ -372,10 +419,62 @@ export class Workflow {
     return this.#fail(state, { code: "deadlock" });
   }
 
-  completeActivity(instance: WorkflowInstance, id: string): WorkflowAdvance {
+  completeActivity(
+    instance: WorkflowInstance,
+    id: string,
+    result?: boolean,
+  ): WorkflowAdvance {
     const waiting = this.#waitingActivity(instance, id);
     if (waiting === undefined) throw new WorkflowActivityError(id);
-    const { state, plan, token } = waiting;
+    const { state, activity, plan, token } = waiting;
+    if (
+      activity.multiInstance !== undefined &&
+      plan.multiInstance !== undefined
+    ) {
+      if (typeof result !== "boolean")
+        throw new WorkflowActivityResultError(
+          "A Multi-Instance activity requires one boolean result",
+        );
+      const { roundId, index } = activity.multiInstance;
+      const round = state.rounds.get(roundId);
+      if (round === undefined) throw new WorkflowActivityError(id);
+      const votes = [...round.votes];
+      votes[index] = result;
+      const rounds = new Map(state.rounds);
+      if (!votes.every((vote) => typeof vote === "boolean")) {
+        rounds.set(roundId, { ...round, votes });
+        return {
+          instance: this.#newInstance({ ...state, rounds }),
+          completedActivity: activity,
+        };
+      }
+      rounds.delete(roundId);
+      const fired = this.#fire(
+        state,
+        plan.nodeId,
+        plan.completeTransitionId,
+        state.loopIterations,
+        true,
+        [{ place: plan.place, tokens: [token] }],
+        undefined,
+        rounds,
+      );
+      if (fired.instance.status === "failed") return fired;
+      return {
+        ...fired,
+        completedActivity: activity,
+        dataUpdates: {
+          [plan.multiInstance.outputField]: {
+            kind: "boolean-list",
+            value: Object.freeze(votes),
+          },
+        },
+      };
+    }
+    if (result !== undefined)
+      throw new WorkflowActivityResultError(
+        "A single activity does not accept a workflow result",
+      );
     return this.#fire(
       state,
       plan.nodeId,
@@ -434,7 +533,10 @@ export class Workflow {
     if (plan === undefined) return;
     const token = state.marking
       .tokens(plan.place)
-      .find((token) => activityId(token) === id);
+      .find(
+        (token) =>
+          activityId(token) === (activity.multiInstance?.roundId ?? id),
+      );
     return token === undefined ? undefined : { state, activity, plan, token };
   }
 
@@ -444,6 +546,7 @@ export class Workflow {
     transitionId: string,
     iterations = state.loopIterations,
     now?: number,
+    round?: MultiInstanceRound,
   ): WorkflowAdvance {
     const id = activityId(state.marking.nextTokenId);
     const timer = this.#activities.get(nodeId)?.timer;
@@ -453,6 +556,8 @@ export class Workflow {
       throw new WorkflowTimeError(
         "Timer due time is outside the supported UTC range",
       );
+    const rounds =
+      round === undefined ? state.rounds : new Map(state.rounds).set(id, round);
     const result = this.#fire(
       state,
       nodeId,
@@ -461,8 +566,18 @@ export class Workflow {
       false,
       undefined,
       dueAt === undefined ? undefined : { activityId: id, dueAt },
+      rounds,
     );
     if (result.instance.status === "failed") return result;
+    if (round !== undefined)
+      return {
+        ...result,
+        activatedActivities: Object.freeze(
+          result.instance.activities.filter(
+            ({ multiInstance }) => multiInstance?.roundId === id,
+          ),
+        ),
+      };
     const activity = result.instance.activities.find(
       (entry) => entry.id === id,
     );
@@ -503,6 +618,7 @@ export class Workflow {
     countsAsExecution = true,
     binding?: readonly PlaceTokens[],
     deadlineChange?: { readonly activityId: string; readonly dueAt?: number },
+    rounds = state.rounds,
   ): WorkflowAdvance {
     const result = this.#net.fire(state.marking, transitionId, binding);
     if (result.status === "rejected")
@@ -527,6 +643,7 @@ export class Workflow {
         marking: result.marking,
         loopIterations,
         deadlines,
+        rounds,
       }),
     };
   }
@@ -614,12 +731,28 @@ export class Workflow {
     }
     if (Object.keys(rawDeadlines).length !== deadlines.size)
       throw new TypeError("Workflow timer state does not match its marking");
+    const rawRounds = Object.hasOwn(value, "rounds") ? value.rounds : {};
+    if (!isRecord(rawRounds))
+      throw new TypeError("Invalid workflow Multi-Instance snapshot");
+    const rounds = new Map<string, MultiInstanceRound>();
+    for (const activity of this.#activities.values()) {
+      if (activity.multiInstance === undefined) continue;
+      for (const token of marking.tokens(activity.place)) {
+        const id = activityId(token);
+        rounds.set(id, restoreRound(activity.multiInstance, rawRounds[id]));
+      }
+    }
+    if (Object.keys(rawRounds).length !== rounds.size)
+      throw new TypeError(
+        "Multi-Instance round state does not match its marking",
+      );
     return this.#newInstance({
       progress,
       marking,
       reachedEnds,
       loopIterations,
       deadlines,
+      rounds,
     });
   }
 
@@ -633,6 +766,33 @@ export class Workflow {
       const iteration = state.loopIterations.get(plan.nodeId) ?? 1;
       for (const token of state.marking.tokens(plan.place)) {
         const id = activityId(token);
+        if (plan.multiInstance !== undefined) {
+          const { roleByItem } = plan.multiInstance;
+          const round = state.rounds.get(id);
+          if (round === undefined)
+            throw new TypeError("Missing waiting Multi-Instance round");
+          for (const [index, item] of round.items.entries()) {
+            if (round.votes[index] !== null) continue;
+            const resourceId = roleByItem[item];
+            if (resourceId === undefined)
+              throw new TypeError("Missing resource for a Multi-Instance item");
+            activities.push(
+              Object.freeze({
+                id: `${id}:${index}`,
+                nodeId: plan.nodeId,
+                kind: plan.kind,
+                iteration,
+                multiInstance: Object.freeze({
+                  roundId: id,
+                  index,
+                  item,
+                  resourceId,
+                }),
+              }),
+            );
+          }
+          continue;
+        }
         const dueAt = state.deadlines.get(id);
         activities.push(
           Object.freeze({

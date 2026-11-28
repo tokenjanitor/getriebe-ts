@@ -8,6 +8,7 @@ import type {
   BpmnModel,
   BpmnNode,
 } from "./model.js";
+import { readMultiInstance } from "./multi-instance.js";
 import {
   localRef,
   type ReadContext,
@@ -19,6 +20,7 @@ import {
   readResource,
   readTaskData,
   required,
+  xmlBoolean,
 } from "./profile.js";
 import { readBoundaryTimer } from "./timer.js";
 import {
@@ -35,6 +37,7 @@ import {
   error,
   named,
   parseDocument,
+  qname,
   XSD_NAMESPACE,
 } from "./xml.js";
 
@@ -136,7 +139,13 @@ function readNode(
     [
       ...flowNodeChildren,
       ...taskElements,
-      ...(user ? ["potentialOwner", "humanPerformer"] : []),
+      ...(user
+        ? [
+            "potentialOwner",
+            "humanPerformer",
+            "multiInstanceLoopCharacteristics",
+          ]
+        : []),
     ],
     issues,
   );
@@ -151,8 +160,19 @@ function readNode(
   }
   const loop = readActivityLoop(element, context);
   const data = readTaskData(element, context);
-  const base = { id, ...data, ...(loop === undefined ? {} : { loop }) };
+  const base = {
+    id,
+    inputs: data.inputs,
+    outputs: data.outputs,
+    ...(loop === undefined ? {} : { loop }),
+  };
   if (user) {
+    if (named(element, "multiInstanceLoopCharacteristics").length > 0) {
+      const multiInstance = readMultiInstance(element, data, context);
+      return multiInstance === undefined
+        ? undefined
+        : { element, node: { ...base, kind: "userTask", multiInstance } };
+    }
     const resourceId = readResource(element, context);
     const recipientField = readRecipientField(element, context);
     if (resourceId === undefined && recipientField === undefined) {
@@ -459,6 +479,13 @@ function inspectGraph(
           "A Boundary Timer and Standard Loop Characteristics cannot share a task",
           entry.element,
         );
+      else if (task.multiInstance !== undefined)
+        error(
+          issues,
+          "unsupported-timer-multi-instance",
+          "A Boundary Timer cannot attach to a parallel Multi-Instance User Task",
+          entry.element,
+        );
       else if (timedTasks.has(task.id))
         error(
           issues,
@@ -504,6 +531,10 @@ function requiredCapabilities(
     if (node.kind === "xor" || node.kind === "and") required.add(node.kind);
     if (node.kind === "userTask") {
       required.add("user-task");
+      if (node.multiInstance !== undefined) {
+        required.add("parallel-multi-instance");
+        required.add("expressions");
+      }
       if (node.recipientField !== undefined)
         required.add("personal-assignment");
     }
@@ -631,16 +662,48 @@ function readDefinition(
 function readResources(
   root: Element,
   issues: BpmnDiagnostic[],
-): BpmnModel["resources"] {
-  return named(root, "resource").flatMap((element) => {
+): {
+  resources: BpmnModel["resources"];
+  resourceParameters: ReadonlyMap<string, string>;
+} {
+  const resourceParameters = new Map<string, string>();
+  const resources = named(root, "resource").flatMap((element) => {
     checkAttributes(element, ["id", "name"], issues);
-    checkChildren(element, ["documentation"], issues);
+    checkChildren(element, ["documentation", "resourceParameter"], issues);
     const id = required(element, "id", issues);
     const name = attr(element, "name");
+    const parameters = named(element, "resourceParameter");
+    const parameter = parameters[0];
+    if (parameters.length > 0 && parameter !== undefined) {
+      checkAttributes(parameter, ["id", "name", "type", "isRequired"], issues);
+      checkChildren(parameter, ["documentation"], issues);
+      xmlBoolean(parameter, "isRequired", issues);
+      const parameterId = required(parameter, "id", issues);
+      const type = qname(
+        attr(parameter, "type") ?? "",
+        parameter,
+        parameter.lookupNamespaceURI(null),
+      );
+      if (
+        parameters.length !== 1 ||
+        type?.namespace !== XSD_NAMESPACE ||
+        type.local !== "string"
+      ) {
+        error(
+          issues,
+          "invalid-resource-parameter",
+          "A parameterized Resource requires one string parameter",
+          element,
+        );
+      } else if (id !== undefined && parameterId !== undefined) {
+        resourceParameters.set(id, parameterId);
+      }
+    }
     return id === undefined
       ? []
       : [{ id, ...(name === undefined ? {} : { name }) }];
   });
+  return { resources, resourceParameters };
 }
 
 export function importBpmn(
@@ -656,7 +719,7 @@ export function importBpmn(
     return { status: "invalid", diagnostics: issues };
 
   const { targetNamespace, processId, process } = definition;
-  const resources = readResources(root, issues);
+  const { resources, resourceParameters } = readResources(root, issues);
   const itemTypes = readItemTypes(root, issues);
   const contextBase = { issues, namespace: targetNamespace, itemTypes };
   const fields = readFields(process, contextBase);
@@ -664,6 +727,7 @@ export function importBpmn(
     ...contextBase,
     fields,
     resourceIds: new Set(resources.map(({ id }) => id)),
+    resourceParameters,
     language: attr(root, "expressionLanguage"),
   };
   const nodes = children(process).flatMap((element) => {
