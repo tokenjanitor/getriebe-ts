@@ -381,7 +381,8 @@ For a container reachable by a proxy, set `GETRIEBE_HOST=0.0.0.0`,
 administrator password as a runtime secret and terminate HTTPS at the proxy.
 Mount a writable volume at `/data` for SQLite persistence.
 
-The **Container image** GitHub Actions workflow builds for `linux/amd64` and
-`linux/arm64`. A manual run exports an OCI archive. To publish to GHCR, run
-the workflow on `main` with `publish` enabled. The run summary reports the
-image digest for deployment.
+The **Container image** GitHub Actions workflow checks the `linux/amd64`
+Docker build on each push to `main`. A manual run builds both `linux/amd64`
+and `linux/arm64` and exports an OCI archive. To publish to GHCR, run the
+workflow on `main` with `publish` enabled. The run summary reports the image
+digest for deployment.
