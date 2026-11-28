@@ -32,10 +32,22 @@ test("different reviewers complete the same order round through the HTTP worklis
   const roles = [
     { key: "budget-reviewer", name: "Budget reviewer" },
     { key: "purchasing-reviewer", name: "Purchasing reviewer" },
+    { key: "compliance-reviewer", name: "Compliance reviewer" },
   ];
   for (const [{ key, name }, username] of roles.map(
     (role, index) => [role, `reviewer-${index}`] as const,
   )) {
+    if (key === "compliance-reviewer") {
+      const { validation } = await json<{
+        validation: { diagnostics: { code: string; message: string }[] };
+      }>(await admin("POST", "/deployments", parallelReviewXml), 422);
+      assert.ok(
+        validation.diagnostics.some(
+          ({ code, message }) =>
+            code === "unknown-model-role" && message.includes(key),
+        ),
+      );
+    }
     await json(await admin("POST", "/roles", { key, name }), 201);
     await json(
       await admin("POST", "/users", {
@@ -48,6 +60,7 @@ test("different reviewers complete the same order round through the HTTP worklis
   }
   const budget = await signIn(origin, "reviewer-0");
   const purchasing = await signIn(origin, "reviewer-1");
+  const compliance = await signIn(origin, "reviewer-2");
   const { modelId, versionId } = await json<{
     modelId: string;
     versionId: string;
@@ -61,11 +74,35 @@ test("different reviewers complete the same order round through the HTTP worklis
     "x-getriebe-type": "string-list",
   });
 
-  for (const purchasingVote of [true, false]) {
+  const startPath = `/models/${modelId}/instances`;
+  for (const [data, message] of [
+    [{ amount: "125.50" }, /nonempty string list/],
+    [{ reviewKinds: [], amount: "125.50" }, /nonempty string list/],
+    [{ reviewKinds: ["budget", "unknown"], amount: "125.50" }, /unknown/],
+    [{ reviewKinds: ["budget", "budget"], amount: "125.50" }, /Duplicate/],
+    [{ reviewKinds: ["budget", false], amount: "125.50" }, /Start data/],
+  ] as const) {
+    const invalid = await json<{ title: string }>(
+      await requester("POST", startPath, { versionId, data }),
+      422,
+    );
+    assert.match(invalid.title, message);
+  }
+  assert.deepEqual(
+    (await json<{ items: unknown[] }>(await budget("GET", "/worklist"))).items,
+    [],
+  );
+  const kinds = ["budget", "einkauf", "compliance"];
+  for (const [size, purchasingVote] of [
+    [2, true],
+    [2, false],
+    [3, true],
+    [3, false],
+  ] as const) {
     const { id } = await json<{ id: string }>(
-      await requester("POST", `/models/${modelId}/instances`, {
+      await requester("POST", startPath, {
         versionId,
-        data: { reviewKinds: ["budget", "einkauf"], amount: "125.50" },
+        data: { reviewKinds: kinds.slice(0, size), amount: "125.50" },
       }),
       201,
     );
@@ -123,13 +160,19 @@ test("different reviewers complete the same order round through the HTTP worklis
     assert.equal(partial.status, "active");
     assert.equal(partial.data.reviewVotes, undefined);
     assert.deepEqual(
-      partial.userTasks.map(({ multiInstance }) => multiInstance?.item),
-      ["budget"],
+      partial.userTasks.map(({ multiInstance }) => multiInstance?.item).sort(),
+      size === 2 ? ["budget"] : ["budget", "compliance"],
     );
+    if (size === 3)
+      assert.equal(await vote(compliance, "compliance", 2, true), first);
     assert.equal(await vote(budget, "budget", 0, true), first);
 
     const final = await details();
-    assert.deepEqual(final.data.reviewVotes, [true, purchasingVote]);
+    assert.deepEqual(final.data.reviewVotes, [
+      true,
+      purchasingVote,
+      ...(size === 3 ? [true] : []),
+    ]);
     assert.equal(final.status, purchasingVote ? "completed" : "active");
     assert.equal(
       final.userTasks.some(

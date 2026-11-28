@@ -661,11 +661,12 @@ function readDefinition(
 
 function readResources(
   root: Element,
-  issues: BpmnDiagnostic[],
+  context: Pick<ReadContext, "namespace" | "itemTypes" | "issues">,
 ): {
   resources: BpmnModel["resources"];
   resourceParameters: ReadonlyMap<string, string>;
 } {
+  const { namespace, itemTypes, issues } = context;
   const resourceParameters = new Map<string, string>();
   const resources = named(root, "resource").flatMap((element) => {
     checkAttributes(element, ["id", "name"], issues);
@@ -679,15 +680,17 @@ function readResources(
       checkChildren(parameter, ["documentation"], issues);
       xmlBoolean(parameter, "isRequired", issues);
       const parameterId = required(parameter, "id", issues);
+      const reference = attr(parameter, "type") ?? "";
       const type = qname(
-        attr(parameter, "type") ?? "",
+        reference,
         parameter,
         parameter.lookupNamespaceURI(null),
       );
+      const localType = localRef(reference, parameter, namespace);
       if (
         parameters.length !== 1 ||
-        type?.namespace !== XSD_NAMESPACE ||
-        type.local !== "string"
+        ((type?.namespace !== XSD_NAMESPACE || type.local !== "string") &&
+          (localType === undefined || itemTypes.get(localType) !== "string"))
       ) {
         error(
           issues,
@@ -719,9 +722,9 @@ export function importBpmn(
     return { status: "invalid", diagnostics: issues };
 
   const { targetNamespace, processId, process } = definition;
-  const { resources, resourceParameters } = readResources(root, issues);
   const itemTypes = readItemTypes(root, issues);
   const contextBase = { issues, namespace: targetNamespace, itemTypes };
+  const { resources, resourceParameters } = readResources(root, contextBase);
   const fields = readFields(process, contextBase);
   const context: ReadContext = {
     ...contextBase,

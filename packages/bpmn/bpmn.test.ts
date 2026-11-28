@@ -115,6 +115,60 @@ const timerFixture = readFileSync(
 );
 const timerLiteral = '"P1DT12H0.001S"';
 
+test("validates parallel review bindings and rejects unsupported variants", () => {
+  const xml = readFileSync(
+    new URL(
+      "../../apps/server/examples/order-approval-with-parallel-reviews.bpmn",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const imported = importBpmn(xml);
+  assert.equal(imported.status, "valid", JSON.stringify(imported.diagnostics));
+  assert.ok(
+    imported.model.requiredCapabilities.includes("parallel-multi-instance"),
+  );
+  const review = imported.model.nodes.find(({ id }) => id === "reviewOrder");
+  assert.equal(review?.kind, "userTask");
+  assert.deepEqual(review.multiInstance?.roleByItem, {
+    budget: "budget-reviewer",
+    einkauf: "purchasing-reviewer",
+    compliance: "compliance-reviewer",
+  });
+  assertInvalid(
+    xml.replace('isSequential="false"', 'isSequential="true"'),
+    "unsupported-multi-instance",
+  );
+  assertInvalid(
+    xml.replace(
+      '"compliance", "compliance-reviewer"',
+      '"budget", "compliance-reviewer"',
+    ),
+    "invalid-multi-instance-role",
+  );
+  assertInvalid(
+    xml.replace(
+      '"compliance", "compliance-reviewer"',
+      '"compliance", "unknown-reviewer"',
+    ),
+    "invalid-multi-instance-role",
+  );
+  assertInvalid(
+    xml.replace(
+      '    <bpmn:exclusiveGateway id="reviewDecision"',
+      `
+    <bpmn:boundaryEvent id="deadline" attachedToRef="reviewOrder">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">"PT1H"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="reviewDecision"`,
+    ),
+    "unsupported-timer-multi-instance",
+    "deadline",
+  );
+});
+
 test("imports an interrupting duration timer with its real attachment and outgoing flow", () => {
   for (const [literal, durationMs] of [
     [timerLiteral, 129_600_001],
