@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   openSqlite as openLegacySqlite,
   PersistenceError,
@@ -619,6 +620,101 @@ test("OpenAPI includes due time and withdrawal in the worklist contract", () => 
     assert.match(contract, /withdrawn/u, route);
     if (!route.includes("attemptId")) assert.match(contract, /dueAt/u, route);
   }
+});
+
+test("both packaged order examples deploy and route to the correct reviewer", async (t) => {
+  const options = await sqliteStorage(t);
+  const { transactions, close } = await openStorage(options);
+  t.onTestFinished(close);
+  const models = await Promise.all([
+    readFile(
+      new URL("../examples/order-approval-with-deadline.bpmn", import.meta.url),
+      "utf8",
+    ),
+    readFile(
+      new URL("../examples/order-approval-deadline-demo.bpmn", import.meta.url),
+      "utf8",
+    ),
+  ]);
+  const [business, demo] = models;
+  assert.ok(business && demo);
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(startTime);
+      const running = yield* app(transactions);
+      const clients = yield* Effect.promise(() => users(running.origin));
+      const senior = yield* Effect.promise(async () => {
+        await json(
+          await clients.admin("POST", "/roles", {
+            key: "senior-reviewer",
+            name: "Senior reviewer",
+          }),
+          201,
+        );
+        await json(
+          await clients.admin("POST", "/users", {
+            username: "senior-reviewer",
+            password: "senior-reviewer",
+            roles: ["senior-reviewer"],
+          }),
+          201,
+        );
+        return await signIn(running.origin, "senior-reviewer");
+      });
+      const regular = yield* Effect.promise(async () =>
+        start(clients, await deploy(clients.admin, business)),
+      );
+      const short = yield* Effect.promise(async () =>
+        start(clients, await deploy(clients.admin, demo)),
+      );
+      assert.equal(regular.task.dueAt, date(startTime + 48 * 60 * 60 * 1_000));
+      assert.equal(short.task.dueAt, date(startTime + 60_000));
+      yield* Effect.promise(async () => {
+        await json(await clients.reviewer("POST", `${regular.path}/claim`));
+        const completed = await json<TaskView>(
+          await clients.reviewer(
+            "POST",
+            `${regular.path}/complete`,
+            completion(regular.attemptId),
+          ),
+        );
+        assert.equal(completed.state, "completed");
+        assert.deepEqual(await worklist(senior, regular.id), []);
+        await json(await clients.reviewer("POST", `${short.path}/claim`));
+      });
+      yield* TestClock.adjust(59_999);
+      assert.deepEqual(
+        yield* Effect.promise(() => worklist(senior, short.id)),
+        [],
+      );
+      yield* TestClock.adjust(1);
+      yield* waitForTask(transactions, short.task.id, "withdrawn");
+      yield* Effect.promise(async () => {
+        assert.deepEqual(await worklist(clients.reviewer, short.id), []);
+        const [seniorTask] = await worklist(senior, short.id);
+        assert.equal(seniorTask?.bpmnElementId, "seniorReview");
+        const taskPath = `/tasks/${seniorTask.id}`;
+        const claimed = await json<TaskView>(
+          await senior("POST", `${taskPath}/claim`),
+        );
+        assert.ok(claimed.currentAttempt);
+        const completed = await json<TaskView>(
+          await senior(
+            "POST",
+            `${taskPath}/complete`,
+            completion(claimed.currentAttempt.id),
+          ),
+        );
+        assert.equal(completed.state, "completed");
+        const process = await json<{
+          status: string;
+          data: Record<string, unknown>;
+        }>(await clients.requester("GET", `/instances/${short.id}`));
+        assert.equal(process.status, "completed");
+        assert.equal(process.data.approved, true);
+      });
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  );
 });
 
 test("an existing record-store database keeps its original capabilities", async (t) => {

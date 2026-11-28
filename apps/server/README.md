@@ -110,6 +110,12 @@ regular path. The timeout path makes the previous task and attempt
 `409 task-withdrawn`. The previous task remains accessible according to the
 existing visibility rules.
 
+The two extended order examples in `examples/` use `PT48H` and `PT1M`.
+Create a role with key `senior-reviewer`, assign it to the senior reviewer,
+and deploy either BPMN file. On timeout, the assigned role receives the
+Senior review task. The standard bootstrapped order example remains the
+starting point for the shorter workflow walkthrough.
+
 Use `pnpm --filter @getriebe/server verify:deadline` with Quint 0.35.0 to
 typecheck, run four model scenarios and sample 1,000 traces with 24 steps.
 The model covers two activations of one task, a before-due/due clock and
@@ -117,6 +123,12 @@ observable transaction outcomes, including recovery on a lost acknowledgement.
 It does not model a physical database, millisecond times, queue capacity or
 liveness. The HTTP tests named `Interrupting User Task deadlines` exercise
 the corresponding persistence and workflow behavior against actual adapters.
+For the cross-application browser test, build the workspace and run
+`pnpm --filter @getriebe/server test:deadline-browser` with
+`GETRIEBE_TEST_CLOCK_FILE` pointing to a disposable file containing UTC
+epoch milliseconds. The test server listens on loopback at port 5190 by
+default and uses an in-memory database. For a restart test, set
+`GETRIEBE_TEST_SQLITE_PATH` to an isolated SQLite file.
 
 ## User and role administration
 
