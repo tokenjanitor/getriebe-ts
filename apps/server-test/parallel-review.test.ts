@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import { startCli } from "./support/cli-fixture.ts";
 import { json, signIn } from "./support/http-client.ts";
+import { parallelReviewXml } from "./support/parallel-order.ts";
 import { sqliteStorage } from "./support/storage-fixture.ts";
-
-const parallelReviewXml = readFileSync(
-  new URL(
-    "../server/examples/order-approval-with-parallel-reviews.bpmn",
-    import.meta.url,
-  ),
-  "utf8",
-);
 
 interface WorkItem {
   readonly id: string;
@@ -73,6 +65,7 @@ test("different reviewers complete the same order round through the HTTP worklis
     items: { type: "string" },
     "x-getriebe-type": "string-list",
   });
+  assert.equal(schema.properties.reviewVotes, undefined);
 
   const startPath = `/models/${modelId}/instances`;
   for (const [data, message] of [
@@ -81,6 +74,14 @@ test("different reviewers complete the same order round through the HTTP worklis
     [{ reviewKinds: ["budget", "unknown"], amount: "125.50" }, /unknown/],
     [{ reviewKinds: ["budget", "budget"], amount: "125.50" }, /Duplicate/],
     [{ reviewKinds: ["budget", false], amount: "125.50" }, /Start data/],
+    [
+      {
+        reviewKinds: ["budget", "einkauf"],
+        reviewVotes: [true, true],
+        amount: "125.50",
+      },
+      /Start data/,
+    ],
   ] as const) {
     const invalid = await json<{ title: string }>(
       await requester("POST", startPath, { versionId, data }),

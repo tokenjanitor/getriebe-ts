@@ -17,8 +17,16 @@ const counterexample = Schema.Struct({
       elementId: Schema.String,
       flowId: Schema.optionalKey(Schema.String),
       outcome: Schema.optionalKey(
-        Schema.Literals(["repeat", "skip", "no-route"]),
+        Schema.Literals([
+          "repeat",
+          "skip",
+          "no-route",
+          "round-opened",
+          "round-published",
+        ]),
       ),
+      reviewCount: Schema.optionalKey(Schema.Int),
+      approvals: Schema.optionalKey(Schema.Int),
     }),
   ),
   elementId: Schema.optionalKey(Schema.String),

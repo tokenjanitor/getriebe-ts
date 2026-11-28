@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { BPMN_NAMESPACE, type BpmnModel, importBpmn } from "@getriebe/bpmn";
 import {
   type BehaviorProperty,
@@ -7,6 +8,8 @@ import {
   deploymentDecision,
 } from "@getriebe/model-check";
 import { test } from "vitest";
+import { compile } from "../src/compile.js";
+import { explore } from "../src/explore.js";
 
 const language =
   "https://tokenjanitor.github.io/getriebe/languages/expression/v1";
@@ -62,6 +65,61 @@ function exclusive(first: string, next: string, typed = false): BpmnModel {
     typed ? '<bpmn:itemDefinition id="Flag" structureRef="xs:boolean"/>' : "",
   );
 }
+
+test("explores full vote counts for every round size and correlates the immediate all guard", () => {
+  const xml = readFileSync(
+    new URL(
+      "../../../apps/server/examples/order-approval-with-parallel-reviews.bpmn",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const result = importBpmn(xml);
+  assert.equal(result.status, "valid", JSON.stringify(result.diagnostics));
+  const graph = explore(compile(result.model, 64), {
+    maxStates: 100,
+    maxTransitions: 1_000,
+    maxLiveTokens: 64,
+  });
+  assert.equal(graph.closed, true);
+  const explored = graph.states.flatMap(({ edges }) => edges);
+  const opened = explored.filter(
+    ({ action }) => action.step.outcome === "round-opened",
+  );
+  assert.deepEqual(
+    opened.map(({ action }) => action.step.reviewCount),
+    [1, 2, 3],
+  );
+  const publications = new Set<string>();
+  for (const { action, target } of explored) {
+    if (action.step.outcome !== "round-published") continue;
+    const { reviewCount, approvals } = action.step;
+    publications.add(`${reviewCount}/${approvals}`);
+    assert.ok(target);
+    assert.deepEqual(
+      target.edges.map(({ action }) => action.step.flowId),
+      [reviewCount === approvals ? "allApproved" : "requiresRevision"],
+    );
+  }
+  assert.deepEqual([...publications].sort(), [
+    "1/0",
+    "1/1",
+    "2/0",
+    "2/1",
+    "2/2",
+    "3/0",
+    "3/1",
+    "3/2",
+    "3/3",
+  ]);
+  for (const limits of [{ maxStates: 3 }, { maxLiveTokens: 2 }]) {
+    const report = checkModelBehavior(result.model, limits);
+    assert.equal(report.closed, false);
+    assert.ok(
+      report.behavioralChecks.some(({ result }) => result === "unknown"),
+    );
+  }
+});
 
 test("closed finite sequence and independent parallel ends establish their control-flow properties", () => {
   const fork = model(

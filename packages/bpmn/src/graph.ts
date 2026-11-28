@@ -1,8 +1,10 @@
-import type { BpmnFlow, BpmnNode } from "./model.js";
+import { compileExpression } from "@getriebe/expressions";
+import type { BpmnExpression, BpmnFlow, BpmnModel, BpmnNode } from "./model.js";
 
 type Issue = (code: string, message: string, elementId?: string) => void;
 type Edge = Pick<BpmnFlow, "id" | "source" | "target">;
 type VertexKind = BpmnNode["kind"] | "loop" | "boundary";
+type CheckParallelBranches = (regions: readonly ReadonlySet<string>[]) => void;
 
 interface Graph {
   readonly incoming: ReadonlyMap<string, readonly Edge[]>;
@@ -182,6 +184,7 @@ function checkRegions(
   vertices: ReadonlyMap<string, VertexKind>,
   edges: readonly Edge[],
   issue: Issue,
+  checkParallel?: CheckParallelBranches,
 ): void {
   const graph = connect(edges);
   const order = topologicalOrder(vertices.keys(), graph);
@@ -231,6 +234,7 @@ function checkRegions(
     if (join !== undefined) pairedJoins.add(join);
 
     const regions = branches.map((branch) => walk(branch, next, join));
+    if (vertices.get(split) === "and") checkParallel?.(regions);
     const afterJoin = join === undefined ? new Set<string>() : walk(join, next);
     const joinInputs =
       join === undefined ? [] : (graph.incoming.get(join) ?? []);
@@ -296,6 +300,7 @@ function checkScope(
   loops: readonly Loop[],
   scope: Loop | undefined,
   issue: Issue,
+  checkParallel?: CheckParallelBranches,
 ): void {
   const inside = loops.filter(
     (loop) => !scope || (loop !== scope && subset(loop.body, scope.body)),
@@ -311,10 +316,17 @@ function checkScope(
     for (const id of loop.body) collapsed.set(id, loop.header);
   }
   const reduced = new Map<string, VertexKind>();
+  const represented = new Map<string, string[]>();
   for (const [id, kind] of vertices) {
     if (scope && !scope.body.has(id)) continue;
     const owner = collapsed.get(id);
-    reduced.set(owner ?? id, owner === undefined ? kind : "loop");
+    const representative = owner ?? id;
+    reduced.set(representative, owner === undefined ? kind : "loop");
+    if (checkParallel !== undefined) {
+      const real = represented.get(representative) ?? [];
+      real.push(id);
+      represented.set(representative, real);
+    }
   }
   const back = new Set(scope?.backEdges.map(({ id }) => id));
   const reducedEdges: Edge[] = [];
@@ -332,12 +344,117 @@ function checkScope(
     if (source === target && collapsed.has(edge.source)) continue;
     reducedEdges.push({ ...edge, source, target });
   }
-  checkRegions(reduced, reducedEdges, issue);
+  checkRegions(
+    reduced,
+    reducedEdges,
+    issue,
+    checkParallel === undefined
+      ? undefined
+      : (regions) =>
+          checkParallel(
+            regions.map(
+              (region) =>
+                new Set([...region].flatMap((id) => represented.get(id) ?? [])),
+            ),
+          ),
+  );
+}
+
+function parallelDataChecks(
+  nodes: readonly BpmnNode[],
+  flows: readonly BpmnFlow[],
+  fields: BpmnModel["fields"],
+  start: string,
+  graph: Graph,
+  issue: Issue,
+): CheckParallelBranches | undefined {
+  const tasks = nodes.filter(
+    (node) => node.kind === "userTask" || node.kind === "serviceTask",
+  );
+  const reviews = tasks.filter(
+    (node) => node.kind === "userTask" && node.multiInstance !== undefined,
+  );
+  if (reviews.length === 0) return;
+  const reads = new Map<string, Set<string>>();
+  function addExpressionReads(
+    id: string,
+    expression: BpmnExpression | undefined,
+  ) {
+    if (expression === undefined) return;
+    const identifiers = compileExpression({
+      ...expression,
+      fields,
+    }).referencedFields;
+    const referenced = reads.get(id) ?? new Set<string>();
+    for (const identifier of identifiers) referenced.add(identifier);
+    reads.set(id, referenced);
+  }
+  for (const task of tasks) {
+    reads.set(task.id, new Set(task.inputs.map(({ source }) => source)));
+    addExpressionReads(task.id, task.loop?.condition);
+  }
+  for (const flow of flows) addExpressionReads(flow.source, flow.condition);
+  for (const review of reviews) {
+    if (review.kind !== "userTask" || review.multiInstance === undefined)
+      continue;
+    const field = review.multiInstance.outputCollection.target;
+    for (const task of tasks) {
+      if (
+        task.id !== review.id &&
+        task.outputs.some(({ target }) => target === field)
+      )
+        issue(
+          "shared-multi-instance-output",
+          `Only ${review.id} may publish ${field}`,
+          task.id,
+        );
+    }
+    const beforePublication = walk(
+      start,
+      (id) => (graph.outgoing.get(id) ?? []).map(({ target }) => target),
+      review.id,
+    );
+    for (const [id, references] of reads) {
+      if (
+        references.has(field) &&
+        (id === review.id || beforePublication.has(id))
+      )
+        issue(
+          "premature-multi-instance-output-read",
+          `Read ${field} behind the completed ${review.id} activity`,
+          id,
+        );
+    }
+  }
+  const alreadyReported = new Set<string>();
+  return (regions) => {
+    for (const review of reviews) {
+      const region = regions.find((branch) => branch.has(review.id));
+      if (region === undefined) continue;
+      const fieldsInUse = new Set(review.inputs.map(({ source }) => source));
+      for (const task of tasks) {
+        if (
+          regions.some((branch) => branch !== region && branch.has(task.id)) &&
+          task.outputs.some(({ target }) => fieldsInUse.has(target))
+        ) {
+          const key = `${review.id}/${task.id}`;
+          if (alreadyReported.has(key)) continue;
+          alreadyReported.add(key);
+          issue(
+            "concurrent-multi-instance-input-write",
+            `A parallel activity can change inputs while ${review.id} is open`,
+            task.id,
+          );
+        }
+      }
+    }
+  };
 }
 
 export function validateGraph(
   nodes: readonly BpmnNode[],
   flows: readonly BpmnFlow[],
+  fields: BpmnModel["fields"],
   start: string,
   issue: Issue,
 ): boolean {
@@ -382,6 +499,14 @@ export function validateGraph(
         node.id,
       );
   if (reachable.size !== vertices.size) return false;
+  const checkParallel = parallelDataChecks(
+    nodes,
+    flows,
+    fields,
+    start,
+    graph,
+    issue,
+  );
 
   const noTasks = new Set(
     nodes
@@ -415,8 +540,8 @@ export function validateGraph(
           timer.id,
         );
     }
-    checkScope(vertices, edges, loops, loop, graphIssue);
+    checkScope(vertices, edges, loops, loop, graphIssue, checkParallel);
   }
-  checkScope(vertices, edges, loops, undefined, graphIssue);
+  checkScope(vertices, edges, loops, undefined, graphIssue, checkParallel);
   return loops.length > 0;
 }

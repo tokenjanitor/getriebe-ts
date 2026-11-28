@@ -24,6 +24,7 @@
     <bpmn:dataObject id="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
     <bpmn:dataObject id="amount" itemSubjectRef="OrderAmount" />
     <bpmn:startEvent id="submitted" name="Order submitted" />
+    <bpmn:exclusiveGateway id="reviewEntry" gatewayDirection="Converging" />
     <bpmn:userTask id="reviewOrder" name="Review order">
       <bpmn:ioSpecification>
         <bpmn:dataInput id="reviewKindsInput" name="reviewKinds" itemSubjectRef="ReviewKinds" isCollection="true" />
@@ -64,31 +65,44 @@
     </bpmn:userTask>
     <bpmn:exclusiveGateway id="reviewDecision" name="All reviews approve?" gatewayDirection="Diverging" default="requiresRevision" />
     <bpmn:userTask id="reviseOrder" name="Revise order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="previousAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataOutput id="revisedAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:inputSet><bpmn:dataInputRefs>previousAmount</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>revisedAmount</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>previousAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>revisedAmount</bpmn:sourceRef><bpmn:targetRef>amount</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
       <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
     </bpmn:userTask>
     <bpmn:endEvent id="orderApproved" name="Order approved" />
-    <bpmn:endEvent id="orderRevised" name="Order revised" />
-    <bpmn:sequenceFlow id="beginReview" sourceRef="submitted" targetRef="reviewOrder" />
+    <bpmn:sequenceFlow id="initialSubmission" sourceRef="submitted" targetRef="reviewEntry" />
+    <bpmn:sequenceFlow id="beginReview" sourceRef="reviewEntry" targetRef="reviewOrder" />
     <bpmn:sequenceFlow id="decideReview" sourceRef="reviewOrder" targetRef="reviewDecision" />
     <bpmn:sequenceFlow id="allApproved" sourceRef="reviewDecision" targetRef="orderApproved">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">all(reviewVotes)</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="requiresRevision" sourceRef="reviewDecision" targetRef="reviseOrder" />
-    <bpmn:sequenceFlow id="finishRevision" sourceRef="reviseOrder" targetRef="orderRevised" />
+    <bpmn:sequenceFlow id="resubmit" name="Resubmit" sourceRef="reviseOrder" targetRef="reviewEntry" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="parallelOrderApprovalDiagram">
     <bpmndi:BPMNPlane id="parallelOrderApprovalPlane" bpmnElement="parallelOrderApproval">
       <bpmndi:BPMNShape id="submittedShape" bpmnElement="submitted"><dc:Bounds x="80" y="142" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviewOrderShape" bpmnElement="reviewOrder"><dc:Bounds x="165" y="120" width="144" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviewDecisionShape" bpmnElement="reviewDecision" isMarkerVisible="true"><dc:Bounds x="355" y="135" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="orderApprovedShape" bpmnElement="orderApproved"><dc:Bounds x="520" y="142" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviseOrderShape" bpmnElement="reviseOrder"><dc:Bounds x="460" y="245" width="140" height="80" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="orderRevisedShape" bpmnElement="orderRevised"><dc:Bounds x="655" y="267" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNEdge id="beginReviewEdge" bpmnElement="beginReview"><di:waypoint x="116" y="160" /><di:waypoint x="165" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="decideReviewEdge" bpmnElement="decideReview"><di:waypoint x="309" y="160" /><di:waypoint x="355" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="allApprovedEdge" bpmnElement="allApproved"><di:waypoint x="405" y="160" /><di:waypoint x="520" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="requiresRevisionEdge" bpmnElement="requiresRevision"><di:waypoint x="380" y="185" /><di:waypoint x="380" y="285" /><di:waypoint x="460" y="285" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="finishRevisionEdge" bpmnElement="finishRevision"><di:waypoint x="600" y="285" /><di:waypoint x="655" y="285" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="reviewEntryShape" bpmnElement="reviewEntry" isMarkerVisible="true"><dc:Bounds x="165" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewOrderShape" bpmnElement="reviewOrder"><dc:Bounds x="265" y="120" width="144" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewDecisionShape" bpmnElement="reviewDecision" isMarkerVisible="true"><dc:Bounds x="455" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="orderApprovedShape" bpmnElement="orderApproved"><dc:Bounds x="585" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviseOrderShape" bpmnElement="reviseOrder"><dc:Bounds x="267" y="245" width="140" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="initialSubmissionEdge" bpmnElement="initialSubmission"><di:waypoint x="116" y="160" /><di:waypoint x="165" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="beginReviewEdge" bpmnElement="beginReview"><di:waypoint x="215" y="160" /><di:waypoint x="265" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="decideReviewEdge" bpmnElement="decideReview"><di:waypoint x="409" y="160" /><di:waypoint x="455" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="allApprovedEdge" bpmnElement="allApproved"><di:waypoint x="505" y="160" /><di:waypoint x="585" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="requiresRevisionEdge" bpmnElement="requiresRevision"><di:waypoint x="480" y="185" /><di:waypoint x="480" y="285" /><di:waypoint x="407" y="285" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="resubmitEdge" bpmnElement="resubmit"><di:waypoint x="267" y="285" /><di:waypoint x="190" y="285" /><di:waypoint x="190" y="185" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

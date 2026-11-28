@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { type HttpClient, json, signIn } from "./http-client.ts";
+
+export const parallelReviewXml = readFileSync(
+  new URL(
+    "../../server/examples/order-approval-with-parallel-reviews.bpmn",
+    import.meta.url,
+  ),
+  "utf8",
+);
+
+const reviewRoles = {
+  budget: "budget-reviewer",
+  einkauf: "purchasing-reviewer",
+  compliance: "compliance-reviewer",
+} as const;
+
+export type ReviewKind = keyof typeof reviewRoles;
+
+interface WorkItem {
+  readonly id: string;
+  readonly bpmnElementId: string;
+  readonly state: string;
+  readonly role: { readonly key: string };
+  readonly multiInstance?: {
+    readonly item: string;
+    readonly index: number;
+    readonly roundId: string;
+  };
+}
+
+export interface Attempt {
+  readonly id: string;
+  readonly state: string;
+  readonly inputs: Record<string, unknown>;
+  readonly result?: Record<string, unknown>;
+}
+
+export async function newParallelOrder(
+  origin: string,
+  reviewKinds: readonly ReviewKind[] = ["budget", "einkauf"],
+  xml = parallelReviewXml,
+) {
+  const admin = await signIn(origin, "admin");
+  for (const [item, role] of Object.entries(reviewRoles)) {
+    await json(await admin("POST", "/roles", { key: role, name: role }), 201);
+    await json(
+      await admin("POST", "/users", {
+        username: item,
+        password: item,
+        roles: [role],
+      }),
+      201,
+    );
+  }
+  const { modelId } = await json<{ modelId: string }>(
+    await admin("POST", "/deployments", xml),
+    201,
+  );
+  const requester = await signIn(origin, "requester");
+  const { id } = await json<{ id: string }>(
+    await requester("POST", `/models/${modelId}/instances`, {
+      data: { reviewKinds, amount: "125.5" },
+    }),
+    201,
+  );
+  return openParallelOrder(origin, id);
+}
+
+export async function openParallelOrder(origin: string, id: string) {
+  const admin = await signIn(origin, "admin");
+  const requester = await signIn(origin, "requester");
+  const reviewer = (kind: ReviewKind) => signIn(origin, kind);
+  const details = async () =>
+    json<{
+      data: Record<string, unknown>;
+      userTasks: WorkItem[];
+      status: string;
+    }>(await admin("GET", `/instances/${id}`));
+  const member = async (kind: ReviewKind) => {
+    const detail = await details();
+    const found = detail.userTasks.find(
+      ({ multiInstance }) => multiInstance?.item === kind,
+    );
+    assert.ok(found?.multiInstance);
+    assert.equal(found.role.key, reviewRoles[kind]);
+    return { ...found, multiInstance: found.multiInstance };
+  };
+  const claim = async (actor: HttpClient, taskId: string) => {
+    const { currentAttempt } = await json<{ currentAttempt: Attempt }>(
+      await actor("POST", `/tasks/${taskId}/claim`),
+    );
+    return currentAttempt;
+  };
+  const complete = (
+    actor: HttpClient,
+    taskId: string,
+    attemptId: string,
+    result: object,
+  ) => actor("POST", `/tasks/${taskId}/complete`, { attemptId, result });
+  const history = async (taskId: string) =>
+    (
+      await json<{
+        items: {
+          event: string;
+          reason?: string;
+          result?: object;
+          attemptId?: string;
+        }[];
+      }>(await admin("GET", `/tasks/${taskId}/history`))
+    ).items;
+  const attempt = async (taskId: string, attemptId: string) =>
+    json<Attempt>(await admin("GET", `/tasks/${taskId}/attempts/${attemptId}`));
+  return {
+    id,
+    admin,
+    requester,
+    reviewer,
+    details,
+    member,
+    claim,
+    complete,
+    history,
+    attempt,
+  };
+}

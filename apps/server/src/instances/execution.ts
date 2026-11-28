@@ -13,7 +13,7 @@ import {
   WorkflowTimeError,
 } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
-import type { StoredModelVersion } from "../models/versions.ts";
+import { type StoredModelVersion, startFields } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import { openServiceTask } from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
@@ -64,7 +64,7 @@ export class DeadlineOutOfRange extends Data.TaggedError(
 
 function dataFor(version: StoredModelVersion, values: unknown): ProcessData {
   try {
-    return decodeProcessData(version.definition.fields, values);
+    return decodeProcessData(startFields(version), values);
   } catch (error) {
     if (error instanceof ValueError) throw new InvalidStartData({});
     throw error;

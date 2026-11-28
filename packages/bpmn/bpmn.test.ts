@@ -167,6 +167,52 @@ test("validates parallel review bindings and rejects unsupported variants", () =
     "unsupported-timer-multi-instance",
     "deadline",
   );
+  assertInvalid(
+    xml
+      .replace(
+        'id="revisedAmount" name="amount" itemSubjectRef="OrderAmount"',
+        'id="revisedAmount" name="votes" itemSubjectRef="ReviewVotes"',
+      )
+      .replace(
+        "<bpmn:sourceRef>revisedAmount</bpmn:sourceRef><bpmn:targetRef>amount</bpmn:targetRef>",
+        "<bpmn:sourceRef>revisedAmount</bpmn:sourceRef><bpmn:targetRef>reviewVotes</bpmn:targetRef>",
+      ),
+    "shared-multi-instance-output",
+    "reviseOrder",
+  );
+  assertInvalid(
+    xml.replace(
+      '<bpmn:sequenceFlow id="initialSubmission" sourceRef="submitted" targetRef="reviewEntry" />',
+      `<bpmn:exclusiveGateway id="precheck" default="startReview" />
+      <bpmn:endEvent id="prematureEnd" />
+      ${flow("initialSubmission", "submitted", "precheck")}
+      ${flow("startReview", "precheck", "reviewEntry")}
+      ${flow("quitBeforeReview", "precheck", "prematureEnd", "all(reviewVotes)")}`,
+    ),
+    "premature-multi-instance-output-read",
+    "precheck",
+  );
+  const reviser =
+    /<bpmn:userTask id="reviseOrder"[\s\S]*?<\/bpmn:userTask>/u.exec(xml)?.[0];
+  assert.ok(reviser);
+  const writer = reviser
+    .replaceAll("reviseOrder", "otherWriter")
+    .replaceAll("previousAmount", "otherInput")
+    .replaceAll("revisedAmount", "otherOutput");
+  assertInvalid(
+    xml.replace(
+      '<bpmn:sequenceFlow id="initialSubmission" sourceRef="submitted" targetRef="reviewEntry" />',
+      `${gateway("splitBeforeReview", "parallel")}
+      ${writer}
+      <bpmn:endEvent id="otherEnd" />
+      ${flow("initialSubmission", "submitted", "splitBeforeReview")}
+      ${flow("startReview", "splitBeforeReview", "reviewEntry")}
+      ${flow("startOther", "splitBeforeReview", "otherWriter")}
+      ${flow("endOther", "otherWriter", "otherEnd")}`,
+    ),
+    "concurrent-multi-instance-input-write",
+    "otherWriter",
+  );
 });
 
 test("imports an interrupting duration timer with its real attachment and outgoing flow", () => {

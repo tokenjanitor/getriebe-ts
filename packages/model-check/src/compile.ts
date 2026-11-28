@@ -4,12 +4,19 @@ import type {
   BpmnModel,
   BpmnNode,
 } from "@getriebe/bpmn";
-import { PetriNet, type TransitionDefinition } from "@getriebe/petri";
+import { type Arc, PetriNet, type TransitionDefinition } from "@getriebe/petri";
 
 export interface CheckStep {
   readonly elementId: string;
   readonly flowId?: string;
-  readonly outcome?: "repeat" | "skip" | "no-route";
+  readonly outcome?:
+    | "repeat"
+    | "skip"
+    | "no-route"
+    | "round-opened"
+    | "round-published";
+  readonly reviewCount?: number;
+  readonly approvals?: number;
 }
 
 export interface Action {
@@ -22,10 +29,12 @@ export interface Program {
   readonly net: PetriNet;
   readonly places: readonly string[];
   readonly actions: ReadonlyMap<string, Action>;
+  readonly domainComplete: boolean;
 }
 
 export const initialPlace = "initial";
 const flowPlace = (flow: BpmnFlow): string => `flow:${flow.id}`;
+export const maxReviewItems = 32;
 
 function literal(expression: BpmnExpression | undefined): boolean | undefined {
   const source = expression?.source.trim();
@@ -47,7 +56,15 @@ function groupFlows(
   return byNode;
 }
 
-export function compile(model: BpmnModel): Program {
+function readsAllOf(
+  expression: BpmnExpression | undefined,
+  field: string,
+): boolean {
+  const match = /^\s*all\s*\(\s*(.*?)\s*\)\s*$/u.exec(expression?.source ?? "");
+  return match?.[1] === field;
+}
+
+export function compile(model: BpmnModel, liveTokenLimit: number): Program {
   const incoming = groupFlows(model.flows, "target");
   const outgoing = groupFlows(model.flows, "source");
   const places = [initialPlace, ...model.flows.map(flowPlace)];
@@ -58,6 +75,30 @@ export function compile(model: BpmnModel): Program {
   );
   const actions = new Map<string, Action>();
   const transitions: TransitionDefinition[] = [];
+  const directDecisions = new Map<
+    string,
+    { field: string; accepted: string; denied: string }
+  >();
+  let domainComplete = true;
+  for (const node of model.nodes) {
+    if (node.kind !== "userTask" || node.multiInstance === undefined) continue;
+    const continuation = outgoing.get(node.id)?.[0];
+    if (continuation === undefined) continue;
+    const gateway = model.nodes.find(({ id }) => id === continuation.target);
+    const field = node.multiInstance.outputCollection.target;
+    if (
+      gateway?.kind !== "xor" ||
+      incoming.get(gateway.id)?.length !== 1 ||
+      !outgoing
+        .get(gateway.id)
+        ?.some(({ condition }) => readsAllOf(condition, field))
+    )
+      continue;
+    const accepted = `accepted:${node.id}`;
+    const denied = `denied:${node.id}`;
+    places.push(accepted, denied);
+    directDecisions.set(gateway.id, { field, accepted, denied });
+  }
 
   function compileNode(node: BpmnNode): void {
     const elementId = node.id;
@@ -69,8 +110,8 @@ export function compile(model: BpmnModel): Program {
     const outputs = flows.map(flowPlace);
     const endsPath = node.kind === "end";
     function add(
-      before: readonly string[],
-      after: readonly string[],
+      before: readonly (string | Arc)[],
+      after: readonly (string | Arc)[],
       detail: Omit<CheckStep, "elementId"> = {},
       abstract = false,
       sourceElement = elementId,
@@ -78,8 +119,12 @@ export function compile(model: BpmnModel): Program {
       const id = `transition:${transitions.length}`;
       transitions.push({
         id,
-        inputs: before.map((place) => ({ place })),
-        outputs: after.map((place) => ({ place })),
+        inputs: before.map((arc) =>
+          typeof arc === "string" ? { place: arc } : arc,
+        ),
+        outputs: after.map((arc) =>
+          typeof arc === "string" ? { place: arc } : arc,
+        ),
       });
       actions.set(id, {
         step: { elementId: sourceElement, ...detail },
@@ -89,6 +134,44 @@ export function compile(model: BpmnModel): Program {
     }
 
     if (node.kind === "boundaryTimer") return;
+    if (node.kind === "userTask" && node.multiInstance !== undefined) {
+      const keys = Object.keys(node.multiInstance.roleByItem).length;
+      const largest = Math.min(keys, liveTokenLimit, maxReviewItems);
+      domainComplete &&= largest === keys;
+      const continuation = flows[0];
+      const decision =
+        continuation === undefined
+          ? undefined
+          : directDecisions.get(continuation.target);
+      for (let count = 1; count <= largest; count++) {
+        const waiting = `review:${node.id}:${count}:waiting`;
+        const approve = `review:${node.id}:${count}:approve`;
+        const reject = `review:${node.id}:${count}:reject`;
+        places.push(waiting, approve, reject);
+        add(
+          inputs,
+          [{ place: waiting, weight: count }],
+          { outcome: "round-opened", reviewCount: count },
+          true,
+        );
+        add([waiting], [approve], {}, true);
+        add([waiting], [reject], {}, true);
+        for (let approvals = 0; approvals <= count; approvals++) {
+          const votes: Arc[] = [];
+          if (approvals > 0) votes.push({ place: approve, weight: approvals });
+          if (approvals < count)
+            votes.push({ place: reject, weight: count - approvals });
+          add(
+            votes,
+            decision === undefined
+              ? outputs
+              : [approvals === count ? decision.accepted : decision.denied],
+            { outcome: "round-published", reviewCount: count, approvals },
+          );
+        }
+      }
+      return;
+    }
     const timer = timers.get(elementId);
     if (timer !== undefined) {
       const waiting = `waiting:${elementId}`;
@@ -108,14 +191,21 @@ export function compile(model: BpmnModel): Program {
       return;
     }
 
-    if (node.kind === "xor" && outputs.length > 1) {
+    function compileChoice(
+      before: readonly string[],
+      aggregate?: { field: string; passed: boolean },
+    ) {
+      if (node.kind !== "xor") throw new TypeError("Expected an XOR choice");
       let earlierCouldMatch = false;
       for (const flow of flows) {
         if (flow.id === node.defaultFlowId) continue;
-        const guard = literal(flow.condition);
+        const guard =
+          aggregate && readsAllOf(flow.condition, aggregate.field)
+            ? aggregate.passed
+            : literal(flow.condition);
         if (guard === false) continue;
         add(
-          inputs,
+          before,
           [flowPlace(flow)],
           { flowId: flow.id },
           earlierCouldMatch || guard === undefined,
@@ -125,14 +215,28 @@ export function compile(model: BpmnModel): Program {
       }
       const fallback = flows.find(({ id }) => id === node.defaultFlowId);
       if (fallback === undefined)
-        add(inputs, [], { outcome: "no-route" }, earlierCouldMatch);
+        add(before, [], { outcome: "no-route" }, earlierCouldMatch);
       else
         add(
-          inputs,
+          before,
           [flowPlace(fallback)],
           { flowId: fallback.id },
           earlierCouldMatch,
         );
+    }
+    if (node.kind === "xor" && outputs.length > 1) {
+      const decision = directDecisions.get(elementId);
+      if (decision === undefined) compileChoice(inputs);
+      else {
+        compileChoice([decision.accepted], {
+          field: decision.field,
+          passed: true,
+        });
+        compileChoice([decision.denied], {
+          field: decision.field,
+          passed: false,
+        });
+      }
       return;
     }
     if (node.kind === "xor" && inputs.length > 1) {
@@ -166,5 +270,10 @@ export function compile(model: BpmnModel): Program {
   }
 
   for (const node of model.nodes) compileNode(node);
-  return { net: new PetriNet({ places, transitions }), places, actions };
+  return {
+    net: new PetriNet({ places, transitions }),
+    places,
+    actions,
+    domainComplete,
+  };
 }

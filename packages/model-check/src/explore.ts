@@ -43,7 +43,7 @@ export function explore(program: Program, limits: BehaviorLimits): Search {
     `${ended ? 1 : 0}:${places.map((place) => marking.count(place)).join(",")}`;
   const byKey = new Map([[key(initial.marking, initial.ended), initial]]);
   let transitions = 0;
-  let closed = true;
+  let closed = program.domainComplete;
 
   function targetOf(marking: Marking, ended: boolean): State | undefined {
     const hash = key(marking, ended);

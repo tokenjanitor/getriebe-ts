@@ -506,6 +506,7 @@ function inspectGraph(
   return validateGraph(
     nodes.map(({ node }) => node),
     flows.map(({ flow }) => flow),
+    context.fields,
     start.node.id,
     (code, message, id) =>
       error(

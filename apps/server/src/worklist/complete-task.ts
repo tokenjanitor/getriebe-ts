@@ -16,6 +16,7 @@ import {
 } from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "./recipient.ts";
 import { actorSnapshot, recordEvent, type UserTask } from "./repository.ts";
+import { matchesRoundInputs } from "./round-inputs.ts";
 import {
   AttemptNotCurrent,
   assertAssignment,
@@ -68,11 +69,18 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       return yield* new AttemptNotCurrent({ reason: "superseded" });
 
     const { instance, version } = yield* executionContext(tx, task);
+    const node = version.definition.nodes.find(
+      ({ id }) => id === task.bpmnElementId,
+    );
+    if (node?.kind !== "userTask") return yield* new CompletionRejected();
+    const multiInstance = node.multiInstance;
     if (task.conflictedAttemptId === attempt.id)
       return { status: "data-conflict" } satisfies Completion;
     if (
-      attempt.datasetVersion !== undefined &&
-      attempt.datasetVersion !== instance.dataVersion
+      multiInstance === undefined
+        ? attempt.datasetVersion !== undefined &&
+          attempt.datasetVersion !== instance.dataVersion
+        : !matchesRoundInputs(node, task, attempt, instance.data)
     ) {
       yield* recordEvent(
         tx,
@@ -99,11 +107,6 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     );
     const workflow = compileVersion(version);
     const before = workflow.restore(instance.workflowSnapshot);
-    const node = version.definition.nodes.find(
-      ({ id }) => id === task.bpmnElementId,
-    );
-    const multiInstance =
-      node?.kind === "userTask" ? node.multiInstance : undefined;
     let vote: boolean | undefined;
     if (multiInstance !== undefined) {
       const value = result[multiInstance.outputItem];

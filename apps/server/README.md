@@ -130,6 +130,28 @@ epoch milliseconds. The test server listens on loopback at port 5190 by
 default and uses an in-memory database. For a restart test, set
 `GETRIEBE_TEST_SQLITE_PATH` to an isolated SQLite file.
 
+## Parallel review rounds
+
+`examples/order-approval-with-parallel-reviews.bpmn` accepts an order amount
+and a list of review kinds. Create the `budget-reviewer`,
+`purchasing-reviewer` and `compliance-reviewer` roles before deployment.
+The model binds the role keys at deployment and checks current membership
+when a reviewer claims or completes a task. Complete each claimed item
+with `result: { reviewVote: true }` or `false`. The last completion
+publishes the ordered collection and routes the order. Completing the
+requester's revision task with a new amount resubmits the order.
+
+Run `pnpm --filter @getriebe/server verify:parallel-review` with Quint 0.35.0
+on `PATH`. The command typechecks the model, runs three scenarios and checks
+four invariants in 2,000 seeded simulations of up to 30 steps. The bounded
+scenario uses two rounds with two or three items and models atomic votes,
+restart, stale work and commit readback. Database isolation, authorization
+and network transport are exercised in the HTTP tests instead. The
+`parallel reviews` suite covers a restart before and after publication,
+resubmission, overlapping completions, rollback, and attempt readback.
+Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable instance and run
+`pnpm test:postgres` to include PostgreSQL.
+
 ## User and role administration
 
 The administrator can create, read, change, disable, and delete users under

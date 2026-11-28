@@ -15,4 +15,16 @@ it is insufficient to show a concrete runtime violation, and a completion
 path that requires it does not establish concrete completion. The marking
 search has no clock, deadlines, or recovery behavior.
 
+For a parallel Multi-Instance User Task, the checker explores every admitted
+list size up to 32 items and the live-token limit. Every waiting member
+contributes one approval or rejection token. The publication transition needs
+the complete count. The local items only select roles, so under the assumption
+that eligible people can act, permuting the same number of distinct mapped
+keys leaves the control-flow choices unchanged. An immediately following XOR's
+`all(outputCollection)` condition uses the actual unanimous or non-unanimous
+outcome of the abstract round. Other data-dependent expressions remain
+overapproximated. The checker omits positional output order, specific
+memberships, task identities and database behavior. If the round-size limit
+excludes a possible size, the search remains open.
+
 The default budget is 1,000 discovered states, 10,000 examined firing attempts and 64 live tokens per marking. If the reachable graph closes within the budget, the checker can prove a property at the stated abstraction; reaching a limit alone does not prove it. A concrete violation found inside the budget is retained. The limits can be overridden for local analysis, and `maxStates: 0` explicitly disables behavior checking. Run `pnpm check` from the repository to reproduce examples that establish properties, demonstrate concrete and abstract XOR findings, and exercise budget handling and deployment decisions.

@@ -43,11 +43,14 @@ export class ExpressionError extends Error {
   }
 }
 
-export interface CompiledExpression {
+interface Evaluator {
   readonly kind: ValueKind;
   evaluate(data: ProcessData): ProcessValue;
 }
 
+export interface CompiledExpression extends Evaluator {
+  readonly referencedFields: readonly string[];
+}
 const MAX_SOURCE_LENGTH = 4096;
 const MAX_TREE_NODES = 1024;
 const MAX_DEPTH = 64;
@@ -70,7 +73,7 @@ function boolean(value: boolean): ProcessValue {
   return { kind: "boolean", value };
 }
 
-function constant(value: ProcessValue): CompiledExpression {
+function constant(value: ProcessValue): Evaluator {
   return { kind: value.kind, evaluate: () => value };
 }
 
@@ -209,8 +212,9 @@ export function compileExpression(request: {
   const { source, fields } = request;
   const root = parseExpression(source, request.language);
   const text = (node: SyntaxNode) => source.slice(node.from, node.to);
+  const referencedFields = new Set<string>();
 
-  function compile(node: SyntaxNode, depth: number): CompiledExpression {
+  function compile(node: SyntaxNode, depth: number): Evaluator {
     if (depth > MAX_DEPTH) {
       throw new ExpressionError(
         "expression_limit",
@@ -250,6 +254,7 @@ export function compileExpression(request: {
             `Undeclared field: ${name}`,
             node,
           );
+        referencedFields.add(name);
         return {
           kind,
           evaluate(data) {
@@ -495,5 +500,5 @@ export function compileExpression(request: {
       `Expected expression of type ${request.expectedKind}, got ${result.kind}`,
     );
   }
-  return result;
+  return { ...result, referencedFields: Object.freeze([...referencedFields]) };
 }

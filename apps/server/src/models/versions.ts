@@ -396,9 +396,24 @@ export const setArchived = Effect.fn("Models.setArchived")(function* (
   );
 });
 
+export function startFields(version: StoredModelVersion): BpmnModel["fields"] {
+  const exclusiveOutputs = new Set(
+    version.definition.nodes.flatMap((node) =>
+      node.kind === "userTask" && node.multiInstance !== undefined
+        ? [node.multiInstance.outputCollection.target]
+        : [],
+    ),
+  );
+  return Object.fromEntries(
+    Object.entries(version.definition.fields).filter(
+      ([name]) => !exclusiveOutputs.has(name),
+    ),
+  );
+}
+
 export function startSchemaFor(version: StoredModelVersion) {
   const properties = Object.fromEntries(
-    Object.entries(version.definition.fields).map(([name, kind]) => [
+    Object.entries(startFields(version)).map(([name, kind]) => [
       name,
       {
         "x-getriebe-type": kind,

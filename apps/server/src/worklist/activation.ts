@@ -1,4 +1,5 @@
 import type { BpmnNode } from "@getriebe/bpmn";
+import { decodeProcessValue } from "@getriebe/process-values";
 import type { WorkflowActivity } from "@getriebe/workflow";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
@@ -84,6 +85,14 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
                 index: member.index,
                 item: member.item,
               },
+            }),
+        ...(multiInstance === undefined
+          ? {}
+          : {
+              roundInput: decodeProcessValue(
+                "string-list",
+                process.data[multiInstance.inputCollection.source],
+              ).value,
             }),
         outputs:
           multiInstance === undefined

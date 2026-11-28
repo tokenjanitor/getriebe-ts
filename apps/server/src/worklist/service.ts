@@ -20,6 +20,7 @@ import {
   taskActor,
   type UserTask,
 } from "./repository.ts";
+import { matchesRoundInputs } from "./round-inputs.ts";
 
 export class TaskNotFound extends Data.TaggedError("TaskNotFound") {}
 
@@ -32,6 +33,7 @@ export class TaskAttemptUnneeded extends Data.TaggedError(
 ) {}
 
 export class TaskInputsMissing extends Data.TaggedError("TaskInputsMissing") {}
+export class TaskInputsChanged extends Data.TaggedError("TaskInputsChanged") {}
 
 export const visibleTask = Effect.fn("Worklist.visibleTask")(function* (
   tx: StorageTransaction,
@@ -125,7 +127,15 @@ export const startTaskAttempt = Effect.fn("Worklist.startAttempt")(function* (
     return yield* Effect.die(
       new TypeError("Task does not refer to a User Task"),
     );
-  const inputs = frozenInputs(instance.data, node.inputs);
+  if (
+    node.multiInstance !== undefined &&
+    !matchesRoundInputs(node, task, previous, instance.data)
+  )
+    return yield* new TaskInputsChanged();
+  const inputs =
+    node.multiInstance === undefined
+      ? frozenInputs(instance.data, node.inputs)
+      : previous.inputs;
   if (inputs === undefined) return yield* new TaskInputsMissing();
   const datasetVersion = captureDataVersion(
     instance,

@@ -15,7 +15,8 @@
     "test": "pnpm -r --filter @getriebe/server... build && pnpm -w exec vitest run apps/server/test",
     "test:deadline-browser": "node test-support/deadline-browser-server.ts",
     "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean",
-    "verify:deadline": "node verification/check-deadline.ts"
+    "verify:deadline": "node verification/check-deadline.ts",
+    "verify:parallel-review": "node verification/check-parallel-review.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.6",

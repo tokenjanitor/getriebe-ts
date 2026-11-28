@@ -71,6 +71,7 @@ export interface UserTask extends TaskAssignment {
     readonly index: number;
     readonly item: string;
   };
+  readonly roundInput?: readonly string[];
   readonly outputs: readonly BpmnDataOutput[];
   readonly attempts: readonly TaskAttempt[];
   readonly conflictedAttemptId?: string;

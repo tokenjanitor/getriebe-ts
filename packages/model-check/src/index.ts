@@ -1,5 +1,5 @@
 import type { BpmnModel } from "@getriebe/bpmn";
-import { type CheckStep, compile } from "./compile.js";
+import { type CheckStep, compile, maxReviewItems } from "./compile.js";
 import {
   type BehaviorLimits,
   explore,
@@ -10,7 +10,7 @@ import {
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v2";
+export const checkerVersion = "marking-search/v3";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -147,6 +147,17 @@ export function checkModelBehavior(
   options: Partial<BehaviorLimits> = {},
 ): BehaviorReport {
   const limits = validateLimits(options);
+  const usesParallelReview = model.nodes.some(
+    (node) => node.kind === "userTask" && node.multiInstance !== undefined,
+  );
+  const modelAssumptions = usesParallelReview
+    ? [
+        ...assumptions,
+        "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",
+        "The checker preserves all(booleanList) outcomes at a directly following XOR. Other data-dependent conditions remain overapproximated. Vote order, task identity and recovery are outside this abstraction.",
+        `Round sizes above ${maxReviewItems} items or the live-token limit leave the search open.`,
+      ]
+    : assumptions;
   function check(
     property: BehaviorProperty,
     result: BehaviorResult,
@@ -157,7 +168,7 @@ export function checkModelBehavior(
       property,
       result,
       message,
-      assumptions,
+      assumptions: modelAssumptions,
       limits,
       ...(counterexample === undefined ? {} : { counterexample }),
     };
@@ -173,7 +184,7 @@ export function checkModelBehavior(
       closed: false,
     };
   }
-  const search = explore(compile(model), limits);
+  const search = explore(compile(model, limits.maxLiveTokens), limits);
   const all = pathsFrom(search.initial, false);
   const exact = pathsFrom(search.initial, true);
   const blocked = search.states.filter(

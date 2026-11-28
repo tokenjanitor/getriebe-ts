@@ -26,6 +26,7 @@ import {
   changeTaskAssignment,
   startTaskAttempt,
   TaskAttemptUnneeded,
+  TaskInputsChanged,
   TaskInputsMissing,
   TaskNotFound,
   visibleTask,
@@ -147,7 +148,8 @@ type WorklistFailure =
   | AssignmentError
   | AttemptNotCurrent
   | TaskAttemptUnneeded
-  | TaskInputsMissing;
+  | TaskInputsMissing
+  | TaskInputsChanged;
 
 function worklistProblem(error: WorklistFailure): HttpProblem {
   if (error instanceof TaskNotFound)
@@ -177,6 +179,12 @@ function worklistProblem(error: WorklistFailure): HttpProblem {
       409,
       "task-inputs-missing",
       "Current task inputs cannot be read",
+    );
+  if (error instanceof TaskInputsChanged)
+    return new HttpProblem(
+      409,
+      "data-conflict",
+      "The original review inputs have changed",
     );
   return httpFailure(error);
 }
