@@ -51,6 +51,11 @@ export function compile(model: BpmnModel): Program {
   const incoming = groupFlows(model.flows, "target");
   const outgoing = groupFlows(model.flows, "source");
   const places = [initialPlace, ...model.flows.map(flowPlace)];
+  const timers = new Map(
+    model.nodes.flatMap((node) =>
+      node.kind === "boundaryTimer" ? [[node.attachedTo, node] as const] : [],
+    ),
+  );
   const actions = new Map<string, Action>();
   const transitions: TransitionDefinition[] = [];
 
@@ -68,6 +73,7 @@ export function compile(model: BpmnModel): Program {
       after: readonly string[],
       detail: Omit<CheckStep, "elementId"> = {},
       abstract = false,
+      sourceElement = elementId,
     ): void {
       const id = `transition:${transitions.length}`;
       transitions.push({
@@ -75,7 +81,31 @@ export function compile(model: BpmnModel): Program {
         inputs: before.map((place) => ({ place })),
         outputs: after.map((place) => ({ place })),
       });
-      actions.set(id, { step: { elementId, ...detail }, abstract, endsPath });
+      actions.set(id, {
+        step: { elementId: sourceElement, ...detail },
+        abstract,
+        endsPath,
+      });
+    }
+
+    if (node.kind === "boundaryTimer") return;
+    const timer = timers.get(elementId);
+    if (timer !== undefined) {
+      const waiting = `waiting:${elementId}`;
+      places.push(waiting);
+      add(inputs, [waiting]);
+      add([waiting], outputs);
+      const timeout = outgoing.get(timer.id)?.[0];
+      if (timeout === undefined)
+        throw new TypeError("Boundary Timer requires a timeout flow");
+      add(
+        [waiting],
+        [flowPlace(timeout)],
+        { flowId: timeout.id },
+        true,
+        timer.id,
+      );
+      return;
     }
 
     if (node.kind === "xor" && outputs.length > 1) {

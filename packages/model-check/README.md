@@ -8,4 +8,11 @@ Literal Boolean guards use first-match order and the declared default. Other gua
 
 The model assumes activities can complete successfully and guards can be evaluated. It omits concrete data, token identity, timing and persistent state. Activity loops with finite or data-dependent outcomes are collapsed to control-flow choices. A literal true unbounded loop can repeat without moving on. The report distinguishes an ability to complete from a guarantee that every schedule will terminate. Run-time data errors and task failures require separate evidence.
 
+For a timed User Task, the checker models activation and one waiting token.
+Task completion and the interrupting timer each consume that token and produce
+their own output. The timer transition is abstract. A trace that depends on
+it is insufficient to show a concrete runtime violation, and a completion
+path that requires it does not establish concrete completion. The marking
+search has no clock, deadlines, or recovery behavior.
+
 The default budget is 1,000 discovered states, 10,000 examined firing attempts and 64 live tokens per marking. If the reachable graph closes within the budget, the checker can prove a property at the stated abstraction; reaching a limit alone does not prove it. A concrete violation found inside the budget is retained. The limits can be overridden for local analysis, and `maxStates: 0` explicitly disables behavior checking. Run `pnpm check` from the repository to reproduce examples that establish properties, demonstrate concrete and abstract XOR findings, and exercise budget handling and deployment decisions.

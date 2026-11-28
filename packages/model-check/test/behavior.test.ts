@@ -126,6 +126,51 @@ test("dynamic branches retain a potential no-route trace without claiming a conc
   );
 });
 
+test("completion and an abstract timer compete for one waiting token", () => {
+  const timedTask = `<bpmn:userTask id="review"><bpmn:potentialOwner><bpmn:resourceRef>reviewers</bpmn:resourceRef></bpmn:potentialOwner></bpmn:userTask>
+    <bpmn:boundaryEvent id="deadline" attachedToRef="review"><bpmn:timerEventDefinition><bpmn:timeDuration>"PT0.5S"</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>`;
+  const common =
+    start +
+    timedTask +
+    end +
+    secondEnd +
+    flow("begin", "start", "review") +
+    flow("normal", "review", "end");
+  const root = '<bpmn:resource id="reviewers"/>';
+  const accepted = model(common + flow("timeout", "deadline", "second"), root);
+  const result = checkModelBehavior(accepted, { maxLiveTokens: 1 });
+  assert.equal(result.closed, true);
+  assert.equal(finding(result, "deadlock-freedom").result, "proven");
+  assert.equal(finding(result, "clean-completion").result, "proven");
+  assert.equal(finding(result, "element-executability").result, "unknown");
+
+  const uncertain = model(
+    '<bpmn:property id="approved" itemSubjectRef="Flag"/>' +
+      common +
+      '<bpmn:exclusiveGateway id="choose"/>' +
+      '<bpmn:endEvent id="third"/>' +
+      flow("timeout", "deadline", "choose") +
+      flow("first", "choose", "second", "approved") +
+      flow("secondChoice", "choose", "third", "approved = false"),
+    `${root}<bpmn:itemDefinition id="Flag" structureRef="xs:boolean"/>`,
+  );
+  const report = checkModelBehavior(uncertain);
+  const routing = finding(report, "xor-route-coverage");
+  assert.equal(routing.result, "unknown");
+  assert.equal(routing.counterexample?.kind, "abstract");
+  assert.ok(
+    routing.counterexample?.steps.some(
+      ({ elementId, flowId }) =>
+        elementId === "deadline" && flowId === "timeout",
+    ),
+  );
+  const decision = deploymentDecision("valid", report);
+  assert.equal(decision.deployable, true);
+  assert.ok(
+    decision.diagnostics.every(({ severity }) => severity === "warning"),
+  );
+});
+
 test("an always-true unbounded task loop is not structurally deadlocked but cannot complete", () => {
   const input = model(
     start +

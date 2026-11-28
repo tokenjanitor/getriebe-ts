@@ -10,7 +10,7 @@ import {
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v1";
+export const checkerVersion = "marking-search/v2";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -59,9 +59,10 @@ export interface BehaviorDiagnostic {
 
 const assumptions = Object.freeze([
   "The input is a structurally accepted Getriebe BPMN model.",
-  "The model counts control-flow tokens. It omits token IDs, concrete data, task waiting, storage and execution capacity.",
+  "The model counts control-flow tokens including waiting tokens for timed tasks. It omits token IDs, concrete data, storage and execution capacity.",
   "Tasks can complete successfully and conditions can be evaluated. Technical errors, timing and fair scheduling are outside this check.",
   "Non-literal expressions and data-dependent loop exits are overapproximated. Each enabled control-flow action can be scheduled.",
+  "An interrupting timer and task completion compete for one waiting token. Timer outcomes are abstract choices and the model has no clock.",
 ]);
 
 interface Previous {

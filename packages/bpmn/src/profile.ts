@@ -176,6 +176,7 @@ export function readExpression(
   element: Element,
   context: ReadContext,
   expectedKind: ValueKind,
+  diagnosticElement = element,
 ): BpmnExpression | undefined {
   checkAttributes(element, ["id", "language"], context.issues, [
     { namespace: XSI_NAMESPACE, local: "type" },
@@ -192,7 +193,7 @@ export function readExpression(
         context.issues,
         "unsupported-expression-type",
         "Expected a BPMN FormalExpression",
-        element,
+        diagnosticElement,
       );
       return;
     }
@@ -204,7 +205,7 @@ export function readExpression(
       context.issues,
       "unsupported-expression-language",
       `Unsupported expression language: ${language}`,
-      element,
+      diagnosticElement,
     );
     return;
   }
@@ -223,7 +224,7 @@ export function readExpression(
       problem instanceof Error
         ? problem.message
         : "Expression could not be compiled",
-      element,
+      diagnosticElement,
     );
     return;
   }

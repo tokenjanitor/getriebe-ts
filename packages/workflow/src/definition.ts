@@ -3,7 +3,10 @@ import {
   compileExpression,
 } from "@getriebe/expressions";
 import type { NetDefinition, TransitionDefinition } from "@getriebe/petri";
-import type { ValueKind } from "@getriebe/process-values";
+import {
+  MAX_TIMER_DURATION_MS,
+  type ValueKind,
+} from "@getriebe/process-values";
 import { validateGraphLoops } from "./graph-loops.js";
 
 export interface WorkflowExpression {
@@ -19,19 +22,30 @@ export interface ActivityLoop {
 
 export type WorkflowActivityKind = "userTask" | "serviceTask";
 
-export interface WorkflowNode {
+interface FlowNode {
   readonly id: string;
-  readonly kind:
-    | "start"
-    | "step"
-    | "end"
-    | "xor"
-    | "and"
-    | WorkflowActivityKind;
   readonly requiredInputs?: readonly string[];
   readonly defaultFlowId?: string;
   readonly loop?: ActivityLoop;
 }
+
+export type WorkflowNode = FlowNode &
+  (
+    | {
+        readonly kind:
+          | "start"
+          | "step"
+          | "end"
+          | "xor"
+          | "and"
+          | WorkflowActivityKind;
+      }
+    | {
+        readonly kind: "boundaryTimer";
+        readonly attachedTo: string;
+        readonly durationMs: number;
+      }
+  );
 
 export interface SequenceFlow {
   readonly id: string;
@@ -57,6 +71,7 @@ export type WorkflowDefinitionErrorCode =
   | "invalid-condition"
   | "invalid-loop"
   | "invalid-activity"
+  | "invalid-timer"
   | "disconnected";
 
 export class WorkflowDefinitionError extends Error {
@@ -90,6 +105,11 @@ interface ActivityPlan {
   readonly place: string;
   readonly completeTransitionId: string;
   readonly requiredInputs: readonly string[];
+  readonly timer?: {
+    readonly nodeId: string;
+    readonly durationMs: number;
+    readonly transitionId: string;
+  };
 }
 
 export function isActivityKind(
@@ -172,6 +192,7 @@ export function compileDefinition(
       kind !== "end" &&
       kind !== "xor" &&
       kind !== "and" &&
+      kind !== "boundaryTimer" &&
       !isActivityKind(kind)
     ) {
       throw new WorkflowDefinitionError(
@@ -267,7 +288,8 @@ export function compileDefinition(
   }
 
   for (const { node, incoming, outgoing } of nodes.values()) {
-    const expectedIn = node.kind === "start" ? 0 : 1;
+    const expectedIn =
+      node.kind === "start" || node.kind === "boundaryTimer" ? 0 : 1;
     const expectedOut = node.kind === "end" ? 0 : 1;
     const gateway = node.kind === "xor" || node.kind === "and";
     if (
@@ -308,12 +330,56 @@ export function compileDefinition(
     }
   }
 
+  const graph = new Map(nodes);
+  const timers = new Map<
+    string,
+    {
+      readonly id: string;
+      readonly durationMs: number;
+      readonly flow: SequenceFlow;
+    }
+  >();
+  for (const { node, outgoing } of nodes.values()) {
+    if (node.kind !== "boundaryTimer") continue;
+    const attached = graph.get(node.attachedTo);
+    const flow = outgoing[0];
+    if (
+      attached?.node.kind !== "userTask" ||
+      attached.node.loop !== undefined ||
+      timers.has(node.attachedTo) ||
+      flow === undefined ||
+      !Number.isSafeInteger(node.durationMs) ||
+      node.durationMs <= 0 ||
+      node.durationMs > MAX_TIMER_DURATION_MS
+    ) {
+      throw new WorkflowDefinitionError(
+        "invalid-timer",
+        "Expected one positive fixed-duration timer on a User Task without an activity loop",
+        node.id,
+      );
+    }
+    timers.set(node.attachedTo, {
+      id: node.id,
+      durationMs: node.durationMs,
+      flow,
+    });
+    const attachment = {
+      id: node.id,
+      source: node.attachedTo,
+      target: node.id,
+    };
+    graph.set(node.attachedTo, {
+      ...attached,
+      outgoing: [...attached.outgoing, attachment],
+    });
+    graph.set(node.id, { node, outgoing, incoming: [attachment] });
+  }
   const visited = new Set<string>();
   const next = [startId];
   for (let id = next.pop(); id !== undefined; id = next.pop()) {
     if (visited.has(id)) continue;
     visited.add(id);
-    for (const flow of nodes.get(id)?.outgoing ?? []) next.push(flow.target);
+    for (const flow of graph.get(id)?.outgoing ?? []) next.push(flow.target);
   }
   if (visited.size !== nodes.size) {
     throw new WorkflowDefinitionError(
@@ -323,7 +389,7 @@ export function compileDefinition(
     );
   }
 
-  validateGraphLoops(nodes, startId);
+  validateGraphLoops(graph, startId);
 
   const transitions: TransitionDefinition[] = [];
   const steps: Step[] = [];
@@ -347,12 +413,22 @@ export function compileDefinition(
   ): ActivityPlan | undefined {
     if (!isActivityKind(node.kind)) return undefined;
     const place = `activity:${node.id}`;
-    const plan = {
+    const timer = timers.get(node.id);
+    const plan: ActivityPlan = {
       kind: node.kind,
       nodeId: node.id,
       place,
       completeTransitionId: addTransition([place], continuation),
       requiredInputs: Array.from(new Set(node.requiredInputs)),
+      ...(timer === undefined
+        ? {}
+        : {
+            timer: {
+              nodeId: timer.id,
+              durationMs: timer.durationMs,
+              transitionId: addTransition([place], [flowPlace(timer.flow)]),
+            },
+          }),
     };
     activities.set(node.id, plan);
     return plan;
@@ -378,6 +454,7 @@ export function compileDefinition(
   }
 
   for (const { node, incoming, outgoing } of nodes.values()) {
+    if (node.kind === "boundaryTimer") continue;
     const nodeId = node.id;
     const inputs =
       node.kind === "start" ? [initialPlace] : incoming.map(flowPlace);

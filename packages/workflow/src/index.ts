@@ -5,7 +5,11 @@ import {
   type PlaceTokens,
   type TokenId,
 } from "@getriebe/petri";
-import type { ProcessData } from "@getriebe/process-values";
+import {
+  MAX_UTC_TIMESTAMP_MS,
+  MIN_UTC_TIMESTAMP_MS,
+  type ProcessData,
+} from "@getriebe/process-values";
 import {
   compileDefinition,
   initialPlace,
@@ -43,6 +47,36 @@ export interface WorkflowActivity {
   readonly nodeId: string;
   readonly kind: WorkflowActivityKind;
   readonly iteration: number;
+  readonly dueAt?: number;
+}
+
+export interface WorkflowTimer {
+  readonly activityId: string;
+  readonly dueAt: number;
+}
+
+export class WorkflowTimeError extends RangeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkflowTimeError";
+  }
+}
+
+function isUtcTimestamp(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= MIN_UTC_TIMESTAMP_MS &&
+    value <= MAX_UTC_TIMESTAMP_MS
+  );
+}
+
+function requireTime(now: number | undefined): number {
+  if (!isUtcTimestamp(now))
+    throw new WorkflowTimeError(
+      "Expected explicit UTC epoch milliseconds in years 0001–9999",
+    );
+  return now;
 }
 
 export class WorkflowActivityError extends Error {
@@ -63,6 +97,7 @@ interface State {
   readonly reachedEnds: readonly string[];
   readonly marking: Marking;
   readonly loopIterations: ReadonlyMap<string, number>;
+  readonly deadlines: ReadonlyMap<string, number>;
 }
 
 class WorkflowInstance {
@@ -90,6 +125,16 @@ class WorkflowInstance {
     return this.#state.reachedEnds;
   }
 
+  get nextTimer(): WorkflowTimer | undefined {
+    if (this.status !== "running") return undefined;
+    let next: WorkflowTimer | undefined;
+    for (const { id, dueAt } of this.activities) {
+      if (dueAt !== undefined && (next === undefined || dueAt < next.dueAt))
+        next = { activityId: id, dueAt };
+    }
+    return next;
+  }
+
   get failure(): WorkflowFailure | undefined {
     const progress = this.#state.progress;
     return progress.status === "failed"
@@ -105,6 +150,9 @@ class WorkflowInstance {
       reachedEnds: this.#state.reachedEnds,
       marking: this.#state.marking.snapshot(),
       loopIterations: Object.fromEntries(this.#state.loopIterations),
+      ...(this.#state.deadlines.size === 0
+        ? {}
+        : { deadlines: Object.fromEntries(this.#state.deadlines) }),
     });
   }
 }
@@ -116,6 +164,18 @@ export interface WorkflowAdvance {
   readonly executedNodeId?: string;
   readonly activatedActivity?: WorkflowActivity;
 }
+
+export type WorkflowTimerResult =
+  | {
+      readonly status: "ignored" | "failed";
+      readonly instance: WorkflowInstance;
+    }
+  | {
+      readonly status: "fired";
+      readonly instance: WorkflowInstance;
+      readonly timer: WorkflowTimer;
+      readonly executedNodeId: string;
+    };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -207,10 +267,15 @@ export class Workflow {
       reachedEnds: [],
       marking: this.#net.initialMarking([{ place: initialPlace, count: 1 }]),
       loopIterations: new Map(),
+      deadlines: new Map(),
     });
   }
 
-  advance(instance: WorkflowInstance, data: ProcessData = {}): WorkflowAdvance {
+  advance(
+    instance: WorkflowInstance,
+    data: ProcessData = {},
+    options: { readonly now?: number } = {},
+  ): WorkflowAdvance {
     const state = this.#states.get(instance);
     if (state === undefined)
       throw new TypeError("Instance belongs to a different workflow");
@@ -227,7 +292,13 @@ export class Workflow {
           waitingForInput = true;
           continue;
         }
-        return this.#activate(state, step.nodeId, step.transitionId);
+        return this.#activate(
+          state,
+          step.nodeId,
+          step.transitionId,
+          state.loopIterations,
+          options.now,
+        );
       }
       if (step.kind === "xor") {
         if (!enabled.has(step.guardTransitionId)) continue;
@@ -302,21 +373,9 @@ export class Workflow {
   }
 
   completeActivity(instance: WorkflowInstance, id: string): WorkflowAdvance {
-    const state = this.#states.get(instance);
-    if (state === undefined)
-      throw new TypeError("Instance belongs to a different workflow");
-    if (state.progress.status !== "running")
-      throw new WorkflowActivityError(id);
-    const activity = instance.activities.find((entry) => entry.id === id);
-    const plan =
-      activity === undefined
-        ? undefined
-        : this.#activities.get(activity.nodeId);
-    if (plan === undefined) throw new WorkflowActivityError(id);
-    const token = state.marking
-      .tokens(plan.place)
-      .find((token) => activityId(token) === id);
-    if (token === undefined) throw new WorkflowActivityError(id);
+    const waiting = this.#waitingActivity(instance, id);
+    if (waiting === undefined) throw new WorkflowActivityError(id);
+    const { state, plan, token } = waiting;
     return this.#fire(
       state,
       plan.nodeId,
@@ -324,7 +383,59 @@ export class Workflow {
       state.loopIterations,
       true,
       [{ place: plan.place, tokens: [token] }],
+      { activityId: id },
     );
+  }
+
+  fireDueTimer(
+    instance: WorkflowInstance,
+    now: number,
+    activityId = instance.nextTimer?.activityId,
+  ): WorkflowTimerResult {
+    const time = requireTime(now);
+    const waiting = this.#waitingActivity(instance, activityId);
+    const dueAt = waiting?.activity.dueAt;
+    const timer = waiting?.plan.timer;
+    if (
+      waiting === undefined ||
+      dueAt === undefined ||
+      timer === undefined ||
+      time < dueAt
+    )
+      return { status: "ignored", instance };
+    const { state, activity, plan, token } = waiting;
+    const fired = this.#fire(
+      state,
+      timer.nodeId,
+      timer.transitionId,
+      state.loopIterations,
+      true,
+      [{ place: plan.place, tokens: [token] }],
+      { activityId: activity.id },
+    ).instance;
+    return fired.status === "failed"
+      ? { status: "failed", instance: fired }
+      : {
+          status: "fired",
+          instance: fired,
+          timer: { activityId: activity.id, dueAt },
+          executedNodeId: timer.nodeId,
+        };
+  }
+
+  #waitingActivity(instance: WorkflowInstance, id: string | undefined) {
+    const state = this.#states.get(instance);
+    if (state === undefined)
+      throw new TypeError("Instance belongs to a different workflow");
+    if (state.progress.status !== "running" || id === undefined) return;
+    const activity = instance.activities.find((entry) => entry.id === id);
+    if (activity === undefined) return;
+    const plan = this.#activities.get(activity.nodeId);
+    if (plan === undefined) return;
+    const token = state.marking
+      .tokens(plan.place)
+      .find((token) => activityId(token) === id);
+    return token === undefined ? undefined : { state, activity, plan, token };
   }
 
   #activate(
@@ -332,10 +443,26 @@ export class Workflow {
     nodeId: string,
     transitionId: string,
     iterations = state.loopIterations,
+    now?: number,
   ): WorkflowAdvance {
-    const result = this.#fire(state, nodeId, transitionId, iterations, false);
-    if (result.instance.status === "failed") return result;
     const id = activityId(state.marking.nextTokenId);
+    const timer = this.#activities.get(nodeId)?.timer;
+    const dueAt =
+      timer === undefined ? undefined : requireTime(now) + timer.durationMs;
+    if (dueAt !== undefined && !isUtcTimestamp(dueAt))
+      throw new WorkflowTimeError(
+        "Timer due time is outside the supported UTC range",
+      );
+    const result = this.#fire(
+      state,
+      nodeId,
+      transitionId,
+      iterations,
+      false,
+      undefined,
+      dueAt === undefined ? undefined : { activityId: id, dueAt },
+    );
+    if (result.instance.status === "failed") return result;
     const activity = result.instance.activities.find(
       (entry) => entry.id === id,
     );
@@ -375,6 +502,7 @@ export class Workflow {
     loopIterations = state.loopIterations,
     countsAsExecution = true,
     binding?: readonly PlaceTokens[],
+    deadlineChange?: { readonly activityId: string; readonly dueAt?: number },
   ): WorkflowAdvance {
     const result = this.#net.fire(state.marking, transitionId, binding);
     if (result.status === "rejected")
@@ -383,6 +511,14 @@ export class Workflow {
       ? [...state.reachedEnds, nodeId]
       : state.reachedEnds;
     const completed = reachedEnds.length > 0 && result.marking.size === 0;
+    let deadlines = state.deadlines;
+    if (deadlineChange !== undefined) {
+      const updated = new Map(deadlines);
+      if (deadlineChange.dueAt === undefined)
+        updated.delete(deadlineChange.activityId);
+      else updated.set(deadlineChange.activityId, deadlineChange.dueAt);
+      deadlines = updated;
+    }
     return {
       ...(countsAsExecution ? { executedNodeId: nodeId } : {}),
       instance: this.#newInstance({
@@ -390,6 +526,7 @@ export class Workflow {
         reachedEnds,
         marking: result.marking,
         loopIterations,
+        deadlines,
       }),
     };
   }
@@ -453,11 +590,36 @@ export class Workflow {
         throw new TypeError("Activity loop iteration count is missing");
       }
     }
+    const rawDeadlines = Object.hasOwn(value, "deadlines")
+      ? value.deadlines
+      : {};
+    if (!isRecord(rawDeadlines))
+      throw new TypeError("Invalid workflow timer snapshot");
+    const deadlines = new Map<string, number>();
+    for (const plan of this.#activities.values()) {
+      if (plan.timer === undefined) continue;
+      for (const token of marking.tokens(plan.place)) {
+        const id = activityId(token);
+        const dueAt = rawDeadlines[id];
+        if (
+          !Object.hasOwn(rawDeadlines, id) ||
+          !isUtcTimestamp(dueAt) ||
+          dueAt - plan.timer.durationMs < MIN_UTC_TIMESTAMP_MS
+        )
+          throw new TypeError(
+            "Missing or invalid due time for a waiting activity",
+          );
+        deadlines.set(id, dueAt);
+      }
+    }
+    if (Object.keys(rawDeadlines).length !== deadlines.size)
+      throw new TypeError("Workflow timer state does not match its marking");
     return this.#newInstance({
       progress,
       marking,
       reachedEnds,
       loopIterations,
+      deadlines,
     });
   }
 
@@ -470,12 +632,15 @@ export class Workflow {
     for (const plan of this.#activities.values()) {
       const iteration = state.loopIterations.get(plan.nodeId) ?? 1;
       for (const token of state.marking.tokens(plan.place)) {
+        const id = activityId(token);
+        const dueAt = state.deadlines.get(id);
         activities.push(
           Object.freeze({
-            id: activityId(token),
+            id,
             nodeId: plan.nodeId,
             kind: plan.kind,
             iteration,
+            ...(dueAt === undefined ? {} : { dueAt }),
           }),
         );
       }

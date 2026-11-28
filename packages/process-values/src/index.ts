@@ -1,5 +1,10 @@
 import Big from "big.js";
 
+export const MIN_UTC_TIMESTAMP_MS = -62_135_596_800_000;
+export const MAX_UTC_TIMESTAMP_MS = 253_402_300_799_999;
+export const MAX_TIMER_DURATION_MS =
+  MAX_UTC_TIMESTAMP_MS - MIN_UTC_TIMESTAMP_MS;
+
 export type ValueKind = "string" | "boolean" | "long" | "decimal";
 declare const validNumber: unique symbol;
 export type LongValue = Readonly<{

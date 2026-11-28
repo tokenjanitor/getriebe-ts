@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" targetNamespace="urn:timer-example">
+  <bpmn:resource id="reviewers" name="Reviewers" />
+  <bpmn:process id="reviewWithDeadline" isExecutable="true">
+    <bpmn:startEvent id="start" />
+    <bpmn:userTask id="review">
+      <bpmn:potentialOwner><bpmn:resourceRef>reviewers</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:boundaryEvent id="deadline" attachedToRef="review">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression"
+          language="https://tokenjanitor.github.io/getriebe/languages/expression/v1">"P1DT12H0.001S"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="done" />
+    <bpmn:endEvent id="expired" />
+    <bpmn:sequenceFlow id="begin" sourceRef="start" targetRef="review" />
+    <bpmn:sequenceFlow id="normal" sourceRef="review" targetRef="done" />
+    <bpmn:sequenceFlow id="timeout" sourceRef="deadline" targetRef="expired" />
+  </bpmn:process>
+</bpmn:definitions>

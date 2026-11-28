@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   BPMN_NAMESPACE,
   EXTENSION_NAMESPACE,
@@ -107,6 +108,225 @@ function assertInvalid(xml: string, code: string, id?: string): void {
     JSON.stringify(result.diagnostics),
   );
 }
+
+const timerFixture = readFileSync(
+  new URL("./fixtures/interrupting-timer.bpmn", import.meta.url),
+  "utf8",
+);
+const timerLiteral = '"P1DT12H0.001S"';
+
+test("imports an interrupting duration timer with its real attachment and outgoing flow", () => {
+  for (const [literal, durationMs] of [
+    [timerLiteral, 129_600_001],
+    ['"PT48H"', 172_800_000],
+    ['"PT0.5S"', 500],
+    ['"PT0.001S"', 1],
+    ['"P3652058DT23H59M59.999S"', 315_537_897_599_999],
+  ] as const) {
+    const xml = timerFixture.replace(timerLiteral, literal);
+    const imported = importBpmn(xml);
+    assert.equal(
+      imported.status,
+      "valid",
+      JSON.stringify(imported.diagnostics),
+    );
+    assert.deepEqual(
+      imported.model.nodes.find(({ id }) => id === "deadline"),
+      {
+        id: "deadline",
+        kind: "boundaryTimer",
+        attachedTo: "review",
+        durationMs,
+        duration: { source: literal, language: EXPRESSION_LANGUAGE },
+      },
+    );
+    assert.deepEqual(imported.model.requiredCapabilities, [
+      "boundary-timer",
+      "expressions",
+      "sequence",
+      "user-task",
+    ]);
+    assert.equal(imported.model.originalXml, xml);
+    assert.equal(
+      imported.model.flows.filter(({ target }) => target === "deadline").length,
+      0,
+    );
+  }
+  assertInvalid(
+    timerFixture.replace(`language="${EXPRESSION_LANGUAGE}"`, ""),
+    "unsupported-expression-language",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replace(EXPRESSION_LANGUAGE, "urn:unknown"),
+    "unsupported-expression-language",
+    "deadline",
+  );
+  const inheritedLanguage = timerFixture
+    .replace(
+      "<bpmn:definitions ",
+      `<bpmn:definitions expressionLanguage="${EXPRESSION_LANGUAGE}" `,
+    )
+    .replace(`language="${EXPRESSION_LANGUAGE}"`, "");
+  assert.equal(importBpmn(inheritedLanguage).status, "valid");
+  const missingCapability = importBpmn(timerFixture, {
+    availableCapabilities: new Set(["expressions", "sequence", "user-task"]),
+  });
+  assert.equal(missingCapability.status, "invalid");
+  assert.match(
+    missingCapability.diagnostics[0]?.message ?? "",
+    /boundary-timer/,
+  );
+});
+
+test("diagnoses unsupported boundary events and durations at the event", () => {
+  for (const duration of [
+    "PT0S",
+    "P",
+    "PT",
+    "P1DT",
+    "-PT2H",
+    "P1Y",
+    "P1M",
+    "P1W",
+    "PT0.0001S",
+    "PT.5S",
+    "P3652059D",
+    "PT999999999999999H",
+  ]) {
+    assertInvalid(
+      timerFixture.replace(timerLiteral, `"${duration}"`),
+      "invalid-timer-duration",
+      "deadline",
+    );
+  }
+  assertInvalid(
+    timerFixture.replace(timerLiteral, `(${timerLiteral})`),
+    "invalid-timer-duration",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replaceAll("timeDuration", "timeCycle"),
+    "invalid-timer-duration",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replaceAll("timeDuration", "timeDate"),
+    "invalid-timer-duration",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replace(
+      'attachedToRef="review"',
+      'attachedToRef="review" cancelActivity="false"',
+    ),
+    "unsupported-boundary-timer",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replace('attachedToRef="review"', 'attachedToRef="start"'),
+    "invalid-timer-attachment",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replace('targetRef="done"', 'targetRef="deadline"'),
+    "invalid-timer-degree",
+    "deadline",
+  );
+  assertInvalid(
+    timerFixture.replace('sourceRef="deadline"', 'sourceRef="review"'),
+    "invalid-timer-degree",
+    "deadline",
+  );
+  const extraTimer = timerFixture.match(
+    /<bpmn:boundaryEvent[\s\S]+?<\/bpmn:boundaryEvent>/u,
+  )?.[0];
+  assert.ok(extraTimer);
+  assertInvalid(
+    timerFixture.replace(
+      extraTimer,
+      `${extraTimer}${extraTimer.replace('id="deadline"', 'id="otherDeadline"')}`,
+    ),
+    "duplicate-boundary-timer",
+    "otherDeadline",
+  );
+  const loop = `<bpmn:standardLoopCharacteristics><bpmn:loopCondition language="${EXPRESSION_LANGUAGE}">false</bpmn:loopCondition></bpmn:standardLoopCharacteristics>`;
+  assertInvalid(
+    timerFixture.replace("</bpmn:userTask>", `${loop}</bpmn:userTask>`),
+    "unsupported-timer-activity-loop",
+    "deadline",
+  );
+});
+
+test("requires a timed AND branch to synchronize through the same enclosing join", () => {
+  const split = gateway("fork", "parallel");
+  const merge = gateway("merge", "exclusive");
+  const join = gateway("join", "parallel");
+  const body = timerFixture
+    .replace('<bpmn:endEvent id="expired" />', split + merge + join)
+    .replace(
+      'sourceRef="start" targetRef="review"',
+      'sourceRef="start" targetRef="fork"',
+    )
+    .replace('targetRef="done"', 'targetRef="merge"')
+    .replace('targetRef="expired"', 'targetRef="merge"')
+    .replace(
+      "</bpmn:process>",
+      flow("toReview", "fork", "review") +
+        flow("other", "fork", "join") +
+        flow("mergeToJoin", "merge", "join") +
+        flow("finish", "join", "done") +
+        "</bpmn:process>",
+    );
+  assert.equal(
+    importBpmn(body).status,
+    "valid",
+    JSON.stringify(importBpmn(body).diagnostics),
+  );
+  const crossing = body
+    .replace(merge, '<bpmn:endEvent id="expired" />')
+    .replace(
+      'id="normal" sourceRef="review" targetRef="merge"',
+      'id="normal" sourceRef="review" targetRef="join"',
+    )
+    .replace(
+      'id="timeout" sourceRef="deadline" targetRef="merge"',
+      'id="timeout" sourceRef="deadline" targetRef="expired"',
+    )
+    .replace(flow("mergeToJoin", "merge", "join"), "");
+  assertInvalid(crossing, "incomplete-parallel-join", "fork");
+});
+
+test("permits a timer and its merge inside a graph loop", () => {
+  const loop = timerFixture
+    .replace(
+      "<bpmn:definitions ",
+      `<bpmn:definitions expressionLanguage="${EXPRESSION_LANGUAGE}" `,
+    )
+    .replace(
+      '<bpmn:endEvent id="expired" />',
+      gateway("header", "exclusive") +
+        gateway("merge", "exclusive") +
+        '<bpmn:exclusiveGateway id="again" default="finish"/>',
+    )
+    .replace(
+      'sourceRef="start" targetRef="review"',
+      'sourceRef="start" targetRef="header"',
+    )
+    .replace('targetRef="done"', 'targetRef="merge"')
+    .replace('targetRef="expired"', 'targetRef="merge"')
+    .replace(
+      "</bpmn:process>",
+      flow("toReview", "header", "review") +
+        flow("decide", "merge", "again") +
+        flow("repeat", "again", "header", "true") +
+        flow("finish", "again", "done") +
+        "</bpmn:process>",
+    );
+  const result = importBpmn(loop);
+  assert.equal(result.status, "valid", JSON.stringify(result.diagnostics));
+  assert.ok(result.model.requiredCapabilities.includes("graph-loop"));
+});
 
 function xor(outgoing: readonly string[], condition = "true"): string {
   const refs = outgoing

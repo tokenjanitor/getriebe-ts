@@ -218,7 +218,8 @@ function checkRegions(
     }
     if (
       join !== undefined &&
-      (vertices.get(join) !== vertices.get(split) || pairedJoins.has(join))
+      (vertices.get(join) !== (vertices.get(split) === "and" ? "and" : "xor") ||
+        pairedJoins.has(join))
     ) {
       issue(
         "unmatched-gateway",
@@ -350,7 +351,26 @@ export function validateGraph(
   const vertices = new Map<string, VertexKind>(
     nodes.map(({ id, kind }) => [id, kind]),
   );
-  const graph = connect(flows);
+  const timers = nodes.filter((node) => node.kind === "boundaryTimer");
+  const timerByTask = new Map(
+    timers.map(({ attachedTo, id }) => [attachedTo, id]),
+  );
+  const graphIssue: Issue = (code, message, id) =>
+    issue(
+      code,
+      message,
+      id === undefined ? undefined : (timerByTask.get(id) ?? id),
+    );
+  // Attachment is a control-flow choice for structure analysis, with no XML Sequence Flow.
+  const edges: Edge[] = [
+    ...flows,
+    ...timers.map(({ id, attachedTo }) => ({
+      id: `:${id}`,
+      source: attachedTo,
+      target: id,
+    })),
+  ];
+  const graph = connect(edges);
   const reachable = walk(start, (id) =>
     (graph.outgoing.get(id) ?? []).map(({ target }) => target),
   );
@@ -372,7 +392,7 @@ export function validateGraph(
     !topologicalOrder(
       noTasks,
       connect(
-        flows.filter(
+        edges.filter(
           ({ source, target }) => noTasks.has(source) && noTasks.has(target),
         ),
       ),
@@ -385,8 +405,18 @@ export function validateGraph(
     return false;
   }
 
-  const loops = findLoops(start, reachable, flows, graph, vertices, issue);
-  checkScope(vertices, flows, loops, undefined, issue);
-  for (const loop of loops) checkScope(vertices, flows, loops, loop, issue);
+  const loops = findLoops(start, reachable, edges, graph, vertices, graphIssue);
+  for (const loop of loops) {
+    for (const timer of timers) {
+      if (loop.body.has(timer.id) !== loop.body.has(timer.attachedTo))
+        issue(
+          "crossing-timer-loop",
+          "A Boundary Timer must be in the same graph loop as its User Task",
+          timer.id,
+        );
+    }
+    checkScope(vertices, edges, loops, loop, graphIssue);
+  }
+  checkScope(vertices, edges, loops, undefined, graphIssue);
   return loops.length > 0;
 }

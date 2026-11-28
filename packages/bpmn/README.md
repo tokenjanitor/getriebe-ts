@@ -15,7 +15,7 @@ are absent. Without that option, a valid result establishes conformance to
 the import profile. Deployment still resolves Resources to registered roles,
 checks registered handlers and verifies runtime semantics.
 
-The supported profile follows Getriebe contracts WF-002 through WF-008,
+The supported profile follows Getriebe contracts WF-002 through WF-009,
 DATA-001 through DATA-003, and CHECK-001. See
 [OMG BPMN 2.0.2](https://www.omg.org/spec/BPMN/2.0.2/PDF), §§8.2, 8.4, 10 and 13
 for the XML exchange, task and routing constructs. Profile restrictions
@@ -46,6 +46,15 @@ include the following:
   `https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1` names its
   registered handler. Standard Operation invocation, transformations and
   optional or alternate task I/O sets are outside the import profile.
+- An interrupting Boundary Timer attaches to one User Task and has exactly
+  one outgoing flow. Its fixed `timeDuration` is a Getriebe string literal
+  containing a positive ISO 8601 duration in days, hours, minutes and
+  seconds, with up to three fractional second digits. The model retains
+  the Boundary Event ID, attachment, effective language, source expression
+  and exact duration in milliseconds. The timer requires `boundary-timer`
+  and `expressions`. The structured region rules treat its path as an
+  exclusive alternative to completion. A timed task cannot also define
+  Standard Loop Characteristics.
 - A scalar BPMN ItemDefinition identifies one of the four supported XSD
   types. Process-level Data Object and Property IDs are field names.
   Task ports refer to their scalar ItemDefinitions, belong to a single

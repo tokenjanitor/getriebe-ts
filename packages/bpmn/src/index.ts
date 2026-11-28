@@ -20,6 +20,7 @@ import {
   readTaskData,
   required,
 } from "./profile.js";
+import { readBoundaryTimer } from "./timer.js";
 import {
   attr,
   BPMN_DI_NAMESPACE,
@@ -54,6 +55,7 @@ const vertexElements = [
   "parallelGateway",
   "userTask",
   "serviceTask",
+  "boundaryEvent",
 ];
 const taskElements = [
   "standardLoopCharacteristics",
@@ -76,6 +78,10 @@ function readNode(
   element: Element,
   context: ReadContext,
 ): LocatedNode | undefined {
+  if (bpmn(element, "boundaryEvent")) {
+    const node = readBoundaryTimer(element, context);
+    return node === undefined ? undefined : { node, element };
+  }
   const { issues, namespace } = context;
   const id = required(element, "id", issues);
   if (id === undefined) return;
@@ -316,6 +322,14 @@ function checkNodeFlows(
         "Gateway direction disagrees with the supported split or join structure",
         element,
       );
+  } else if (node.kind === "boundaryTimer") {
+    if (inputs !== 0 || outputs !== 1)
+      error(
+        issues,
+        "invalid-timer-degree",
+        "A Boundary Timer requires no incoming flow and one outgoing flow",
+        element,
+      );
   } else if (inputs !== 1 || outputs !== 1) {
     error(
       issues,
@@ -426,8 +440,34 @@ function inspectGraph(
     outputs.push(entry);
     outgoing.set(source, outputs);
   }
+  const timedTasks = new Set<string>();
   for (const entry of nodes) {
     const { id } = entry.node;
+    if (entry.node.kind === "boundaryTimer") {
+      const task = ids.get(entry.node.attachedTo)?.node;
+      if (task?.kind !== "userTask")
+        error(
+          issues,
+          "invalid-timer-attachment",
+          "A Boundary Timer must attach to a User Task in this process",
+          entry.element,
+        );
+      else if (task.loop !== undefined)
+        error(
+          issues,
+          "unsupported-timer-activity-loop",
+          "A Boundary Timer and Standard Loop Characteristics cannot share a task",
+          entry.element,
+        );
+      else if (timedTasks.has(task.id))
+        error(
+          issues,
+          "duplicate-boundary-timer",
+          "A User Task supports only one Boundary Timer",
+          entry.element,
+        );
+      else timedTasks.add(task.id);
+    }
     checkNodeFlows(
       entry,
       incoming.get(id) ?? [],
@@ -468,6 +508,10 @@ function requiredCapabilities(
         required.add("personal-assignment");
     }
     if (node.kind === "serviceTask") required.add("service-task");
+    if (node.kind === "boundaryTimer") {
+      required.add("boundary-timer");
+      required.add("expressions");
+    }
     if (
       (node.kind === "userTask" || node.kind === "serviceTask") &&
       node.loop

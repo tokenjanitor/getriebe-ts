@@ -11,6 +11,14 @@ export interface BpmnActivityLoop {
   readonly condition: BpmnExpression;
 }
 
+export interface BpmnBoundaryTimer {
+  readonly id: string;
+  readonly kind: "boundaryTimer";
+  readonly attachedTo: string;
+  readonly duration: BpmnExpression;
+  readonly durationMs: number;
+}
+
 export interface BpmnDataInput {
   readonly name: string;
   readonly kind: ValueKind;
@@ -31,6 +39,7 @@ interface BpmnTask {
 }
 
 export type BpmnNode =
+  | BpmnBoundaryTimer
   | { readonly id: string; readonly kind: "start" | "end" | "and" }
   | {
       readonly id: string;
@@ -58,6 +67,7 @@ export type BpmnCapability =
   | "graph-loop"
   | "activity-loop"
   | "user-task"
+  | "boundary-timer"
   | "personal-assignment"
   | "service-task"
   | "typed-data"
