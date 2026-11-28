@@ -2,7 +2,7 @@ import { createServer as createNodeServer } from "node:http";
 import { dirname } from "node:path";
 import { NodeFileSystem, NodeHttpServer } from "@effect/platform-node";
 import { PersistenceError } from "@getriebe/persistence";
-import { Context, Effect, FileSystem, Layer, Scope } from "effect";
+import { Clock, Context, Effect, FileSystem, Layer, Scope } from "effect";
 import { HttpRouter, HttpServerError } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import {
@@ -28,6 +28,7 @@ import { serviceTaskHandlers } from "./http/service-tasks.ts";
 import { makeBrowserTransport, problemResponse } from "./http/transport.ts";
 import { worklistHandlers } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
+import { makeTimerWorker } from "./instances/timer-worker.ts";
 import { openPostgres } from "./persistence/postgres.ts";
 import { openSqlite } from "./persistence/sqlite.ts";
 import {
@@ -101,6 +102,7 @@ export const makeServer = Effect.fn("Server.make")(function* (
   }
 
   const scope = yield* Effect.scope;
+  const clock = yield* Clock.Clock;
   const provided = options.transactions;
   const resources = Layer.effect(
     Transactions,
@@ -120,13 +122,20 @@ export const makeServer = Effect.fn("Server.make")(function* (
 
   yield* bootstrapAccounts(transactions, options.bootstrap ?? {});
   const runner = yield* makeServiceRunner({ transactions, handlers });
+  const supportsTimers = yield* transactions.run((tx) =>
+    Effect.succeed(tx.timers !== undefined),
+  );
+  const timers = supportsTimers
+    ? yield* makeTimerWorker(transactions, runner.wake)
+    : undefined;
   const browser = yield* makeBrowserTransport(
     options.secureCookies ?? false,
-    runner.wake,
+    runner.wake.pipe(Effect.andThen(timers?.wake ?? Effect.void)),
   );
   const modelRegistry = configureModelRegistry(
     { ...options.modelRegistry, serviceHandlerContracts: handlers },
     authorizedProcessVersionIds,
+    supportsTimers,
   );
   if (options.examples === true)
     yield* bootstrapDemoModels(transactions, modelRegistry).pipe(
@@ -193,6 +202,8 @@ export const makeServer = Effect.fn("Server.make")(function* (
   });
   return {
     listen: (address: Parameters<typeof listen>[0]) =>
-      Scope.provide(listen(address), scope),
+      Scope.provide(listen(address), scope).pipe(
+        Effect.provideService(Clock.Clock, clock),
+      ),
   };
 });

@@ -195,6 +195,12 @@ function completionProblem(
         "invalid-data",
         "Task result does not match its schema",
       );
+    case "DeadlineOutOfRange":
+      return new HttpProblem(
+        422,
+        "task-deadline-out-of-range",
+        "The task deadline is outside the supported UTC range",
+      );
     case "CompletionRejected":
       return new HttpProblem(
         409,

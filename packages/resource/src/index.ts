@@ -11,7 +11,7 @@ export interface TaskActor extends Person {
 export interface TaskAssignment {
   readonly roleKey?: string;
   readonly recipientId?: string;
-  readonly state: "open" | "completed";
+  readonly state: "open" | "completed" | "withdrawn";
   readonly assignee?: Person;
 }
 
@@ -19,6 +19,7 @@ export type TaskAction = "claim" | "release" | "complete";
 export type AssignmentErrorCode =
   | "forbidden"
   | "task-not-open"
+  | "task-withdrawn"
   | "task-already-claimed"
   | "task-not-assigned";
 
@@ -66,6 +67,11 @@ export function assertCanAct(
   actor: TaskActor,
   action: TaskAction,
 ): void {
+  if (task.state === "withdrawn")
+    throw new AssignmentError(
+      "task-withdrawn",
+      "Task was withdrawn at its deadline",
+    );
   if (task.state !== "open")
     throw new AssignmentError("task-not-open", "Task is no longer open");
   const eligible = isEligible(task, actor);

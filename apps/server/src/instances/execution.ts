@@ -9,6 +9,7 @@ import {
   Workflow,
   type WorkflowFailure,
   type WorkflowNode,
+  WorkflowTimeError,
 } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
 import type { StoredModelVersion } from "../models/versions.ts";
@@ -43,6 +44,10 @@ export function compileVersion(version: StoredModelVersion): Workflow {
 }
 
 export class InvalidStartData extends Data.TaggedError("InvalidStartData") {}
+
+export class DeadlineOutOfRange extends Data.TaggedError(
+  "DeadlineOutOfRange",
+) {}
 
 function dataFor(version: StoredModelVersion, values: unknown): ProcessData {
   try {
@@ -128,9 +133,16 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
 
   const workflow = compileVersion(version);
   const data = decodeProcessData(version.definition.fields, record.data);
+  const now = yield* Clock.currentTimeMillis;
   let instance = workflow.restore(record.workflowSnapshot);
   while (instance.status === "running") {
-    const next = workflow.advance(instance, data).instance;
+    const next = yield* Effect.try({
+      try: () => workflow.advance(instance, data, { now }).instance,
+      catch: (cause) => {
+        if (cause instanceof WorkflowTimeError) return new DeadlineOutOfRange();
+        throw cause;
+      },
+    });
     if (next === instance) break;
     instance = next;
   }

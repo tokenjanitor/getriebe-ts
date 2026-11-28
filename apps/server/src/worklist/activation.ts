@@ -62,12 +62,29 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
         versionId: version.id,
         activityId: activity.id,
         bpmnElementId: node.id,
+        ...(activity.dueAt === undefined
+          ? {}
+          : { dueAt: new Date(activity.dueAt).toISOString() }),
         ...(role === undefined ? {} : { role }),
         outputs: node.outputs,
       },
       inputs,
       captureDataVersion(process, node.inputs, node.outputs),
       recipient,
-    ).pipe(Effect.asVoid);
+    ).pipe(
+      Effect.flatMap((task) => {
+        if (activity.dueAt === undefined) return Effect.void;
+        if (tx.timers === undefined)
+          return Effect.die(
+            new TypeError("Timed User Task requires a timer table"),
+          );
+        return tx.timers.insert({
+          taskId: task.id,
+          instanceId: process.id,
+          activityId: activity.id,
+          dueAt: activity.dueAt,
+        });
+      }),
+    );
   },
 );

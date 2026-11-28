@@ -41,11 +41,15 @@ const defaultCapabilities: readonly BpmnCapability[] = [
 export function configureModelRegistry(
   options: ModelRegistryOptions,
   builtInVisibility: VersionVisibility,
+  supportsTimers = false,
 ): ModelRegistryConfiguration {
   const availableCapabilities = new Set(
     options.availableCapabilities ?? defaultCapabilities,
   );
   const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
+  if (!supportsTimers) availableCapabilities.delete("boundary-timer");
+  else if (options.availableCapabilities === undefined)
+    availableCapabilities.add("boundary-timer");
   if (serviceHandlerContracts.size === 0) {
     availableCapabilities.delete("service-task");
   } else if (options.availableCapabilities === undefined) {

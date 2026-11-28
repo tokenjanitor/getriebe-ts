@@ -144,6 +144,7 @@ export const capabilityIds = [
   "graph-loop",
   "activity-loop",
   "user-task",
+  "boundary-timer",
   "personal-assignment",
   "service-task",
 ] as const;

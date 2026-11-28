@@ -146,6 +146,8 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       },
     );
     yield* saveProcessInstance(tx, progressed);
+    if (task.dueAt !== undefined && tx.timers !== undefined)
+      yield* tx.timers.remove(instance.id, task.activityId);
     yield* clearAssignmentIssue(tx, instance.id, {
       kind: "user-task",
       id: task.id,

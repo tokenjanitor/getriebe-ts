@@ -22,7 +22,7 @@ export interface TaskAttempt {
   readonly taskId: string;
   readonly versionId: string;
   readonly inputs: WireData;
-  readonly state: "current" | "completed" | "superseded";
+  readonly state: "current" | "completed" | "superseded" | "withdrawn";
   readonly datasetVersion?: number;
   readonly result?: WireData;
 }
@@ -36,12 +36,17 @@ type EventContent = EventOrigin & {
     | "claimed"
     | "released"
     | "completed"
+    | "withdrawn"
     | "data_conflict"
     | "attempt_started";
   readonly reason?: "manual" | "role_revoked" | "user_deactivated";
   readonly recipient?: Person;
   readonly attemptId?: string;
   readonly result?: WireData;
+  readonly dueAt?: string;
+  readonly activityId?: string;
+  readonly taskId?: string;
+  readonly boundaryEventId?: string;
 };
 
 export type TaskEvent = EventContent & {
@@ -59,6 +64,7 @@ export interface UserTask extends TaskAssignment {
   readonly bpmnElementId: string;
   readonly role?: RoleSnapshot;
   readonly createdAt: string;
+  readonly dueAt?: string;
   readonly outputs: readonly BpmnDataOutput[];
   readonly attempts: readonly TaskAttempt[];
   readonly conflictedAttemptId?: string;
@@ -181,8 +187,10 @@ export const recordEvent = Effect.fn("Worklist.recordEvent")(function* (
   tx: StorageTransaction,
   task: UserTask,
   event: EventContent,
+  observedAt?: string,
 ) {
-  const at = new Date(yield* Clock.currentTimeMillis).toISOString();
+  const at =
+    observedAt ?? new Date(yield* Clock.currentTimeMillis).toISOString();
   const persisted: UserTask = {
     ...task,
     history: [

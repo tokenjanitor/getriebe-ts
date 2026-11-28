@@ -121,6 +121,12 @@ function startProblem(
         "invalid-data",
         "Start data does not match the selected model version",
       );
+    case "DeadlineOutOfRange":
+      return new HttpProblem(
+        422,
+        "task-deadline-out-of-range",
+        "The task deadline is outside the supported UTC range",
+      );
     default:
       return modelHttpFailure(error);
   }

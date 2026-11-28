@@ -10,6 +10,7 @@ import {
   type StoredRecord,
 } from "@getriebe/persistence";
 import { Context, Data, Deferred, Effect, Exit, Semaphore } from "effect";
+import { type TimerTable, timerTable } from "./timers.ts";
 
 export class StorageConflict extends Data.TaggedError("StorageConflict")<{
   readonly cause: PersistenceError;
@@ -47,6 +48,7 @@ export function storageFailure(cause: PersistenceError): StorageFailure {
 }
 
 export interface StorageTransaction {
+  readonly timers?: TimerTable;
   get(
     namespace: string,
     id: string,
@@ -103,7 +105,7 @@ function invalidUse(message: string): StorageFault {
 }
 
 export const makeTransactionService = Effect.fn("Storage.scopedTransactions")(
-  function* (transact: RunSqlTransaction) {
+  function* (transact: RunSqlTransaction, supportsTimers: boolean) {
     const owner = Symbol("database");
     const drained = yield* Deferred.make<void>();
     let closing = false;
@@ -132,7 +134,7 @@ export const makeTransactionService = Effect.fn("Storage.scopedTransactions")(
             inFlight++;
             const participation: Participation = { owner, active: true };
             return yield* Effect.suspend(() =>
-              transact((query) => withRecords(query, work)),
+              transact((query) => withRecords(query, work, supportsTimers)),
             ).pipe(
               Effect.provideService(Participation, [...parents, participation]),
               Effect.ensuring(
@@ -155,6 +157,7 @@ export const makeTransactionService = Effect.fn("Storage.scopedTransactions")(
 function withRecords<A, E, R>(
   query: Query,
   work: (tx: StorageTransaction) => Effect.Effect<A, E, R>,
+  supportsTimers: boolean,
 ) {
   return Effect.gen(function* () {
     const queries = yield* Semaphore.make(1);
@@ -195,7 +198,9 @@ function withRecords<A, E, R>(
       );
     }
 
+    const timedQuery: Query = (sql, parameters) => run(query(sql, parameters));
     const transaction: StorageTransaction = {
+      ...(supportsTimers ? { timers: timerTable(timedQuery) } : {}),
       get: (namespace, id) =>
         run(
           Effect.gen(function* () {

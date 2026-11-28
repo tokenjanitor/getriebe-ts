@@ -94,6 +94,30 @@ add `X-CSRF-Token` to writes. Read the token from the session handshake and
 refresh it after login, when the session rotates. OpenAPI is available through
 the package export.
 
+## User Task deadlines
+
+The Effect server advertises `boundary-timer` for new SQLite and PostgreSQL
+schemas, including in-memory SQLite. Existing schemas keep their capabilities
+and continue to accept existing models. To use timers, start with a new
+database or PostgreSQL schema. Check `GET /api/v1/capabilities` before deploying
+a timed model.
+
+Timed tasks expose an optional UTC `dueAt`. The server automatically
+processes pending deadlines, including deadlines that elapsed while it was
+stopped. A task completed before the timer transaction wins follows its
+regular path. The timeout path makes the previous task and attempt
+`withdrawn` and adds one system event. An authorized late action returns
+`409 task-withdrawn`. The previous task remains accessible according to the
+existing visibility rules.
+
+Use `pnpm --filter @getriebe/server verify:deadline` with Quint 0.35.0 to
+typecheck, run four model scenarios and sample 1,000 traces with 24 steps.
+The model covers two activations of one task, a before-due/due clock and
+observable transaction outcomes, including recovery on a lost acknowledgement.
+It does not model a physical database, millisecond times, queue capacity or
+liveness. The HTTP tests named `Interrupting User Task deadlines` exercise
+the corresponding persistence and workflow behavior against actual adapters.
+
 ## User and role administration
 
 The administrator can create, read, change, disable, and delete users under

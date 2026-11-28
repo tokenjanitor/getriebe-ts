@@ -13,7 +13,8 @@
     "build": "tsc --project tsconfig.json",
     "start": "node dist/cli.js",
     "test": "pnpm -r --filter @getriebe/server... build && pnpm -w exec vitest run apps/server/test",
-    "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean"
+    "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean",
+    "verify:deadline": "node verification/check-deadline.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.6",

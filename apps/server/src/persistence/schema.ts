@@ -5,11 +5,18 @@ import {
 } from "@getriebe/persistence";
 import { Effect } from "effect";
 import {
+  createDueIndex,
+  createTimerTable,
+  verifyTimerTable,
+} from "./timers.ts";
+import {
   type Query,
   type StorageFailure,
   StorageFault,
   storageFormatEffect,
 } from "./transactions.ts";
+
+const timerSchemaKey = ["server-schema", "user-task-timers-v1"] as const;
 
 export const checkSchema = Effect.fn("Storage.checkSchema")(function* (
   query: Query,
@@ -21,6 +28,15 @@ export const checkSchema = Effect.fn("Storage.checkSchema")(function* (
   );
   for (const statement of statements) yield* query(statement);
   yield* query(recordStoreSql.verifyRecordTable);
+  if (statements.length !== 0) {
+    yield* query(createTimerTable);
+    yield* query(createDueIndex);
+    yield* query(recordStoreSql.put, [...timerSchemaKey, "true"]);
+  }
+  const marker = yield* query(recordStoreSql.get, timerSchemaKey);
+  if (marker.rows.length === 0) return false;
+  yield* query(verifyTimerTable);
+  return true;
 });
 
 export function schemaFailure(backend: "SQLite" | "PostgreSQL") {

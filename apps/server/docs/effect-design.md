@@ -117,6 +117,24 @@ The two runtime adapters share the schema, SQL statements and record codecs in
 `@getriebe/persistence`. The compatibility suite reopens the same database
 using both adapters.
 
+## User Task deadline worker
+
+The scope owns one deadline worker with a sliding wake signal. It queries the
+ordered timer index at startup and reads up to 32 due entries per page.
+Each candidate uses its own transaction. The worker waits for new work or
+the next deadline, with a one-second recheck for clock changes, storage
+failures and missed wake signals. Failures are logged and the next candidates
+can proceed. An unresolved personal recipient records the existing instance
+diagnostic. The active timer remains available for another attempt.
+
+The timer row and its task are created with the instance snapshot. A timer
+candidate is checked against the persisted task, model version, waiting
+activity and the Effect clock inside the transaction. The winner's task
+state, process progress, pending timer removal and system audit commit
+together. On an unconfirmed commit, the worker first checks durable state.
+Only a still-active occurrence can be tried again. The service worker wakes
+after confirmed timeout progress or its subsequent readback.
+
 ## Service dispatch
 
 The [worker](../src/services/runner.ts) separates claiming in a DB transaction,

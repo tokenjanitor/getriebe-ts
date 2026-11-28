@@ -29,7 +29,7 @@ export const TaskAttemptBody = Schema.Struct({
   taskId: Schema.String,
   versionId: Schema.String,
   inputs: wireData,
-  state: Schema.Literals(["current", "completed", "superseded"]),
+  state: Schema.Literals(["current", "completed", "superseded", "withdrawn"]),
   resultSchema,
   result: Schema.optionalKey(wireData),
 });
@@ -40,8 +40,9 @@ const taskSummaryFields = {
   modelId: Schema.String,
   versionId: Schema.String,
   bpmnElementId: Schema.String,
-  state: Schema.Literals(["open", "completed"]),
+  state: Schema.Literals(["open", "completed", "withdrawn"]),
   createdAt: Schema.String,
+  dueAt: Schema.optionalKey(Schema.String),
   role: Schema.optionalKey(
     Schema.Struct({
       key: Schema.String,
@@ -70,6 +71,7 @@ const taskEventFields = {
     "claimed",
     "released",
     "completed",
+    "withdrawn",
     "data_conflict",
     "attempt_started",
   ]),
@@ -78,6 +80,10 @@ const taskEventFields = {
   ),
   recipient: Schema.optionalKey(person),
   attemptId: Schema.optionalKey(Schema.String),
+  dueAt: Schema.optionalKey(Schema.String),
+  activityId: Schema.optionalKey(Schema.String),
+  taskId: Schema.optionalKey(Schema.String),
+  boundaryEventId: Schema.optionalKey(Schema.String),
   result: Schema.optionalKey(wireData),
 };
 

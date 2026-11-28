@@ -31,6 +31,7 @@ export function taskSummary(task: UserTask, actor: Account) {
     state,
     assignee,
     createdAt,
+    dueAt,
     role,
   } = task;
   const actions = availableActions(task, taskActor(actor)).map((action) =>
@@ -46,6 +47,7 @@ export function taskSummary(task: UserTask, actor: Account) {
     bpmnElementId,
     state,
     createdAt,
+    ...(dueAt === undefined ? {} : { dueAt }),
     ...(role === undefined ? {} : { role }),
     ...(assignee === undefined ? {} : { assignee }),
     actions,

@@ -148,6 +148,8 @@ export const openSqlite = Effect.fn("Storage.openSqlite")(function* ({
   yield* query("PRAGMA synchronous = FULL").pipe(
     Effect.mapError(schemaFailure("SQLite")),
   );
-  yield* transact(checkSchema).pipe(Effect.mapError(schemaFailure("SQLite")));
-  return yield* makeTransactionService(transact);
+  const supportsTimers = yield* transact(checkSchema).pipe(
+    Effect.mapError(schemaFailure("SQLite")),
+  );
+  return yield* makeTransactionService(transact, supportsTimers);
 });

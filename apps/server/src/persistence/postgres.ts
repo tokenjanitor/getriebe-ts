@@ -294,15 +294,16 @@ export const openPostgres = Effect.fn("Storage.openPostgres")(function* ({
   const pool = yield* PgPool.make(options).pipe(
     Effect.mapError(connectionFailure),
   );
-  yield* transact(pool, "BEGIN", (query) =>
+  const supportsTimers = yield* transact(pool, "BEGIN", (query) =>
     Effect.gen(function* () {
       yield* query("SELECT pg_advisory_xact_lock(1291975088, 1)");
-      yield* checkSchema(query).pipe(
+      return yield* checkSchema(query).pipe(
         Effect.mapError(schemaFailure("PostgreSQL")),
       );
     }),
   );
-  return yield* makeTransactionService((work) =>
-    transact(pool, serializable, work),
+  return yield* makeTransactionService(
+    (work) => transact(pool, serializable, work),
+    supportsTimers,
   );
 });
