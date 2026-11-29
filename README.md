@@ -76,6 +76,21 @@ and the instance exposes a `callHistory` with start, return and withdrawal
 events under the caller's public instance ID. Validation includes
 `behaviorTargetVersionIds` and the check limits used to explore the bound chain.
 
+## BPMN Error example
+
+Run `pnpm example:order-revision` with the workspace dependencies installed.
+The script starts an Effect server on a free loopback port with an in-memory
+SQLite database. It deploys
+[the called review](apps/server/examples/review-round-with-order-revision.bpmn)
+and [the caller](apps/server/examples/order-approval-with-order-revision.bpmn).
+It runs an unchanged order, a regular rejection, and an order that changes
+from revision 1 to revision 2 before the last vote.
+
+The review reads the current revision before tallying. The caller catches
+`REVIEW_BASIS_CHANGED` and opens **Resubmit order**. The script checks that
+resubmission opens fresh review tasks with the updated amount and revision,
+and that both calls use the same originally bound review version.
+
 ## Develop locally
 
 Use [Node.js](https://nodejs.org/) 26.13.1 and [pnpm](https://pnpm.io/) 12.23.0.

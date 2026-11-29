@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  targetNamespace="urn:getriebe:revision-review-round"
+  expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
+  <bpmn:itemDefinition id="ReviewKinds" structureRef="xsd:string" isCollection="true" />
+  <bpmn:itemDefinition id="ReviewVotes" structureRef="xsd:boolean" isCollection="true" />
+  <bpmn:itemDefinition id="ReviewKind" structureRef="xsd:string" />
+  <bpmn:itemDefinition id="ReviewVote" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="ReviewDecisionType" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="OrderAmount" structureRef="xsd:decimal" />
+  <bpmn:resource id="review-team" name="Review team">
+    <bpmn:resourceParameter id="review-role" name="Role" type="ReviewKind" isRequired="true" />
+  </bpmn:resource>
+  <bpmn:resource id="budget-reviewer" name="Budget reviewer" />
+  <bpmn:resource id="purchasing-reviewer" name="Purchasing reviewer" />
+  <bpmn:resource id="compliance-reviewer" name="Compliance reviewer" />
+  <bpmn:itemDefinition id="OrderIdType" structureRef="xsd:string" />
+  <bpmn:itemDefinition id="RevisionType" structureRef="xsd:long" />
+  <bpmn:error id="ReviewBasisChanged" name="Review basis changed" errorCode="REVIEW_BASIS_CHANGED" />
+  <bpmn:process id="ReviewRound" name="Review round with a revision check" isExecutable="true">
+    <bpmn:ioSpecification>
+      <bpmn:dataInput id="amount" name="amount" itemSubjectRef="OrderAmount" />
+      <bpmn:dataInput id="orderId" name="orderId" itemSubjectRef="OrderIdType" />
+      <bpmn:dataInput id="submittedRevision" name="revision" itemSubjectRef="RevisionType" />
+      <bpmn:dataOutput id="approved" name="approved" itemSubjectRef="ReviewDecisionType" />
+      <bpmn:inputSet>
+        <bpmn:dataInputRefs>amount</bpmn:dataInputRefs>
+        <bpmn:dataInputRefs>orderId</bpmn:dataInputRefs>
+        <bpmn:dataInputRefs>submittedRevision</bpmn:dataInputRefs>
+      </bpmn:inputSet>
+      <bpmn:outputSet><bpmn:dataOutputRefs>approved</bpmn:dataOutputRefs></bpmn:outputSet>
+    </bpmn:ioSpecification>
+    <bpmn:dataObject id="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
+    <bpmn:dataObject id="reviewKinds" itemSubjectRef="ReviewKinds" isCollection="true" />
+    <bpmn:dataObject id="currentRevision" itemSubjectRef="RevisionType" />
+    <bpmn:startEvent id="roundStarted" />
+    <bpmn:businessRuleTask id="determineReviews" name="Determine required reviews">
+      <bpmn:extensionElements>
+        <getriebe:decisionTable><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+id="requiredReviewsDefinitions" name="Required reviews" namespace="urn:getriebe:required-reviews:dmn">
+<itemDefinition id="reviewKindList" name="ReviewKindList" isCollection="true">
+  <typeRef>string</typeRef>
+</itemDefinition>
+<decision id="requiredReviewsDecision" name="Determine required reviews">
+  <decisionTable id="requiredReviewsTable" hitPolicy="UNIQUE">
+    <input id="amountColumn" label="Order amount">
+      <inputExpression id="amountExpression" typeRef="number"><text>amount</text></inputExpression>
+    </input>
+    <output id="reviewKindsColumn" name="reviewKinds" typeRef="ReviewKindList" />
+    <rule id="standardReviews">
+      <inputEntry id="standardRange"><text>&lt; 10000</text></inputEntry>
+      <outputEntry id="standardList"><text>["budget", "einkauf"]</text></outputEntry>
+    </rule>
+    <rule id="extendedReviews">
+      <inputEntry id="extendedRange"><text>&gt;= 10000</text></inputEntry>
+      <outputEntry id="extendedList"><text>["budget", "einkauf", "compliance"]</text></outputEntry>
+    </rule>
+  </decisionTable>
+</decision>
+</definitions>
+]]></getriebe:decisionTable>
+      </bpmn:extensionElements>
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="amountIn" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataOutput id="kindsOut" name="reviewKinds" itemSubjectRef="ReviewKinds" />
+        <bpmn:inputSet><bpmn:dataInputRefs>amountIn</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>kindsOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>amountIn</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>kindsOut</bpmn:sourceRef><bpmn:targetRef>reviewKinds</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:businessRuleTask>
+    <bpmn:userTask id="reviewOrder" name="Review order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="reviewKindsInput" name="reviewKinds" itemSubjectRef="ReviewKinds" isCollection="true" />
+        <bpmn:dataInput id="reviewAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataInput id="reviewOrderId" name="orderId" itemSubjectRef="OrderIdType" />
+        <bpmn:dataInput id="reviewRevision" name="revision" itemSubjectRef="RevisionType" />
+        <bpmn:dataOutput id="reviewVotesOutput" name="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
+        <bpmn:inputSet>
+          <bpmn:dataInputRefs>reviewKindsInput</bpmn:dataInputRefs>
+          <bpmn:dataInputRefs>reviewAmount</bpmn:dataInputRefs>
+          <bpmn:dataInputRefs>reviewOrderId</bpmn:dataInputRefs>
+          <bpmn:dataInputRefs>reviewRevision</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>reviewVotesOutput</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>reviewKinds</bpmn:sourceRef>
+        <bpmn:targetRef>reviewKindsInput</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>reviewAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>orderId</bpmn:sourceRef><bpmn:targetRef>reviewOrderId</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>submittedRevision</bpmn:sourceRef><bpmn:targetRef>reviewRevision</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>reviewVotesOutput</bpmn:sourceRef>
+        <bpmn:targetRef>reviewVotes</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:potentialOwner>
+        <bpmn:resourceRef>review-team</bpmn:resourceRef>
+        <bpmn:resourceParameterBinding parameterRef="review-role">
+          <bpmn:expression xsi:type="bpmn:tFormalExpression">lookup(reviewKind, "budget", "budget-reviewer", "einkauf", "purchasing-reviewer", "compliance", "compliance-reviewer")</bpmn:expression>
+        </bpmn:resourceParameterBinding>
+      </bpmn:potentialOwner>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false" behavior="All">
+        <bpmn:loopDataInputRef>reviewKindsInput</bpmn:loopDataInputRef>
+        <bpmn:loopDataOutputRef>reviewVotesOutput</bpmn:loopDataOutputRef>
+        <bpmn:inputDataItem id="localReviewKind" name="reviewKind" itemSubjectRef="ReviewKind" />
+        <bpmn:outputDataItem id="localReviewVote" name="reviewVote" itemSubjectRef="ReviewVote" />
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:serviceTask id="readOrderRevision" name="Read current order revision" getriebe:handler="read-order-revision">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="readOrderId" name="orderId" itemSubjectRef="OrderIdType" />
+        <bpmn:dataOutput id="readRevision" name="revision" itemSubjectRef="RevisionType" />
+        <bpmn:inputSet><bpmn:dataInputRefs>readOrderId</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>readRevision</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>orderId</bpmn:sourceRef><bpmn:targetRef>readOrderId</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>readRevision</bpmn:sourceRef><bpmn:targetRef>currentRevision</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="compareRevision" name="Same revision?" default="evaluateReviews" />
+    <bpmn:endEvent id="throwReviewBasisChanged" name="Review basis changed">
+      <bpmn:errorEventDefinition errorRef="ReviewBasisChanged" />
+    </bpmn:endEvent>
+    <bpmn:scriptTask id="evaluateReview" name="Evaluate votes" scriptFormat="application/vnd.getriebe.expression-v1">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="evaluateVotes" name="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
+        <bpmn:dataOutput id="evaluateApproved" name="approved" itemSubjectRef="ReviewDecisionType" />
+        <bpmn:inputSet><bpmn:dataInputRefs>evaluateVotes</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>evaluateApproved</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>reviewVotes</bpmn:sourceRef><bpmn:targetRef>evaluateVotes</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>evaluateApproved</bpmn:sourceRef><bpmn:targetRef>approved</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    <bpmn:script>all(reviewVotes)</bpmn:script>
+    </bpmn:scriptTask>
+    <bpmn:endEvent id="roundCompleted" />
+    <bpmn:sequenceFlow id="startDecision" sourceRef="roundStarted" targetRef="determineReviews" />
+    <bpmn:sequenceFlow id="startReviews" sourceRef="determineReviews" targetRef="reviewOrder" />
+    <bpmn:sequenceFlow id="readRevisionAfterVotes" sourceRef="reviewOrder" targetRef="readOrderRevision" />
+    <bpmn:sequenceFlow id="checkRevision" sourceRef="readOrderRevision" targetRef="compareRevision" />
+    <bpmn:sequenceFlow id="evaluateReviews" sourceRef="compareRevision" targetRef="evaluateReview" />
+    <bpmn:sequenceFlow id="rejectStaleReview" sourceRef="compareRevision" targetRef="throwReviewBasisChanged">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">submittedRevision != currentRevision</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="finishRound" sourceRef="evaluateReview" targetRef="roundCompleted" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="ReviewRoundDiagram">
+    <bpmndi:BPMNPlane id="ReviewRoundPlane" bpmnElement="ReviewRound">
+      <bpmndi:BPMNShape id="roundStartedShape" bpmnElement="roundStarted"><dc:Bounds x="38" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="determineReviewsShape" bpmnElement="determineReviews"><dc:Bounds x="94" y="126" width="104" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewOrderShape" bpmnElement="reviewOrder"><dc:Bounds x="226" y="126" width="106" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="evaluateReviewShape" bpmnElement="evaluateReview"><dc:Bounds x="614" y="126" width="108" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="roundCompletedShape" bpmnElement="roundCompleted"><dc:Bounds x="763" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="startDecisionEdge" bpmnElement="startDecision"><di:waypoint x="74" y="160" /><di:waypoint x="94" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="startReviewsEdge" bpmnElement="startReviews"><di:waypoint x="198" y="160" /><di:waypoint x="226" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="readOrderRevisionShape" bpmnElement="readOrderRevision"><dc:Bounds x="362" y="126" width="116" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="compareRevisionShape" bpmnElement="compareRevision" isMarkerVisible="true"><dc:Bounds x="520" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="throwReviewBasisChangedShape" bpmnElement="throwReviewBasisChanged"><dc:Bounds x="627" y="235" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="readRevisionAfterVotesEdge" bpmnElement="readRevisionAfterVotes"><di:waypoint x="332" y="160" /><di:waypoint x="362" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="checkRevisionEdge" bpmnElement="checkRevision"><di:waypoint x="478" y="160" /><di:waypoint x="520" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="evaluateReviewsEdge" bpmnElement="evaluateReviews"><di:waypoint x="570" y="160" /><di:waypoint x="614" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="rejectStaleReviewEdge" bpmnElement="rejectStaleReview"><di:waypoint x="545" y="185" /><di:waypoint x="545" y="253" /><di:waypoint x="627" y="253" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishRoundEdge" bpmnElement="finishRound"><di:waypoint x="722" y="160" /><di:waypoint x="763" y="160" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

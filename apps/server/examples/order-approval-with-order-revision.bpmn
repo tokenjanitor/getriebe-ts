@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:review="urn:getriebe:revision-review-round"
+  targetNamespace="urn:getriebe:revision-order-approval"
+  expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
+  <bpmn:import namespace="urn:getriebe:revision-review-round" location="review-round-with-order-revision.bpmn"
+    importType="http://www.omg.org/spec/BPMN/20100524/MODEL" />
+  <bpmn:itemDefinition id="ReviewDecisionType" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="OrderAmount" structureRef="xsd:decimal" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:resource id="reviewer" name="Order confirmer" />
+  <bpmn:resource id="senior-reviewer" name="Senior confirmer" />
+  <bpmn:itemDefinition id="OrderIdType" structureRef="xsd:string" />
+  <bpmn:itemDefinition id="RevisionType" structureRef="xsd:long" />
+  <bpmn:error id="OrderReviewBasisChanged" name="Review basis changed" errorCode="REVIEW_BASIS_CHANGED" />
+  <bpmn:process id="orderApprovalWithRevision" name="Order approval with a revision check" isExecutable="true">
+    <bpmn:dataObject id="approved" itemSubjectRef="ReviewDecisionType" />
+    <bpmn:dataObject id="orderAmount" itemSubjectRef="OrderAmount" />
+    <bpmn:dataObject id="orderId" itemSubjectRef="OrderIdType" />
+    <bpmn:dataObject id="submittedRevision" itemSubjectRef="RevisionType" />
+    <bpmn:startEvent id="submitted" name="Order submitted" />
+    <bpmn:exclusiveGateway id="reviewEntry" gatewayDirection="Converging" />
+    <bpmn:callActivity id="reviewRound" name="Review round" calledElement="review:ReviewRound">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="callAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataInput id="callOrderId" name="orderId" itemSubjectRef="OrderIdType" />
+        <bpmn:dataInput id="callRevision" name="revision" itemSubjectRef="RevisionType" />
+        <bpmn:dataOutput id="callApproved" name="approved" itemSubjectRef="ReviewDecisionType" />
+        <bpmn:inputSet>
+          <bpmn:dataInputRefs>callAmount</bpmn:dataInputRefs>
+          <bpmn:dataInputRefs>callOrderId</bpmn:dataInputRefs>
+          <bpmn:dataInputRefs>callRevision</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>callApproved</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>orderAmount</bpmn:sourceRef><bpmn:targetRef>callAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>orderId</bpmn:sourceRef><bpmn:targetRef>callOrderId</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>submittedRevision</bpmn:sourceRef><bpmn:targetRef>callRevision</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>callApproved</bpmn:sourceRef><bpmn:targetRef>approved</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    </bpmn:callActivity>
+    <bpmn:boundaryEvent id="catchReviewBasisChanged" name="Review basis changed" attachedToRef="reviewRound" cancelActivity="true">
+      <bpmn:errorEventDefinition errorRef="OrderReviewBasisChanged" />
+    </bpmn:boundaryEvent>
+    <bpmn:userTask id="resubmitOrder" name="Resubmit order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="resubmitOrderId" name="orderId" itemSubjectRef="OrderIdType" />
+        <bpmn:dataOutput id="resubmitAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataOutput id="resubmitRevision" name="revision" itemSubjectRef="RevisionType" />
+        <bpmn:inputSet><bpmn:dataInputRefs>resubmitOrderId</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet>
+          <bpmn:dataOutputRefs>resubmitAmount</bpmn:dataOutputRefs>
+          <bpmn:dataOutputRefs>resubmitRevision</bpmn:dataOutputRefs>
+        </bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>orderId</bpmn:sourceRef><bpmn:targetRef>resubmitOrderId</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>resubmitAmount</bpmn:sourceRef><bpmn:targetRef>orderAmount</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>resubmitRevision</bpmn:sourceRef><bpmn:targetRef>submittedRevision</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="reviewDecision" name="All reviews approve?" gatewayDirection="Diverging" default="requiresRevision" />
+    <bpmn:userTask id="reviseOrder" name="Revise order">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="previousAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataOutput id="revisedAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:inputSet><bpmn:dataInputRefs>previousAmount</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>revisedAmount</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>orderAmount</bpmn:sourceRef><bpmn:targetRef>previousAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>revisedAmount</bpmn:sourceRef><bpmn:targetRef>orderAmount</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:subProcess id="confirmationScope" name="Await order confirmation">
+      <bpmn:startEvent id="confirmationStarted" />
+      <bpmn:parallelGateway id="confirmationSplit" gatewayDirection="Diverging" />
+      <bpmn:userTask id="confirmOrder" name="Confirm order">
+        <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+      </bpmn:userTask>
+      <bpmn:endEvent id="confirmationCompleted">
+        <bpmn:terminateEventDefinition />
+      </bpmn:endEvent>
+      <bpmn:intermediateCatchEvent id="confirmationReminder" name="Wait 30 seconds">
+        <bpmn:timerEventDefinition>
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">"PT30S"</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:serviceTask id="sendConfirmationReminder" name="Send confirmation reminder" getriebe:handler="send-confirmation-reminder" />
+      <bpmn:endEvent id="reminderCompleted" />
+      <bpmn:sequenceFlow id="splitConfirmation" sourceRef="confirmationStarted" targetRef="confirmationSplit" />
+      <bpmn:sequenceFlow id="openConfirmation" sourceRef="confirmationSplit" targetRef="confirmOrder" />
+      <bpmn:sequenceFlow id="finishConfirmation" sourceRef="confirmOrder" targetRef="confirmationCompleted" />
+      <bpmn:sequenceFlow id="waitForReminder" sourceRef="confirmationSplit" targetRef="confirmationReminder" />
+      <bpmn:sequenceFlow id="startReminder" sourceRef="confirmationReminder" targetRef="sendConfirmationReminder" />
+      <bpmn:sequenceFlow id="finishReminder" sourceRef="sendConfirmationReminder" targetRef="reminderCompleted" />
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="confirmationDeadline" name="Confirmation deadline" attachedToRef="confirmationScope" cancelActivity="true">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">"PT1M"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:userTask id="seniorSignoff" name="Senior sign-off">
+      <bpmn:potentialOwner><bpmn:resourceRef>senior-reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="confirmationJoin" gatewayDirection="Converging" />
+    <bpmn:endEvent id="orderApproved" name="Order approved" />
+    <bpmn:sequenceFlow id="initialSubmission" sourceRef="submitted" targetRef="reviewEntry" />
+    <bpmn:sequenceFlow id="beginReview" sourceRef="reviewEntry" targetRef="reviewRound" />
+    <bpmn:sequenceFlow id="openResubmission" sourceRef="catchReviewBasisChanged" targetRef="resubmitOrder" />
+    <bpmn:sequenceFlow id="restartReview" sourceRef="resubmitOrder" targetRef="reviewEntry" />
+    <bpmn:sequenceFlow id="decideReview" sourceRef="reviewRound" targetRef="reviewDecision" />
+    <bpmn:sequenceFlow id="allApproved" sourceRef="reviewDecision" targetRef="confirmationScope">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approved</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="requiresRevision" sourceRef="reviewDecision" targetRef="reviseOrder" />
+    <bpmn:sequenceFlow id="resubmit" name="Resubmit" sourceRef="reviseOrder" targetRef="reviewEntry" />
+    <bpmn:sequenceFlow id="confirmRegular" sourceRef="confirmationScope" targetRef="confirmationJoin" />
+    <bpmn:sequenceFlow id="confirmTimeout" sourceRef="confirmationDeadline" targetRef="seniorSignoff" />
+    <bpmn:sequenceFlow id="confirmEscalated" sourceRef="seniorSignoff" targetRef="confirmationJoin" />
+    <bpmn:sequenceFlow id="finishOrder" sourceRef="confirmationJoin" targetRef="orderApproved" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="orderApprovalWithRevisionDiagram">
+    <bpmndi:BPMNPlane id="orderApprovalWithRevisionPlane" bpmnElement="orderApprovalWithRevision">
+      <bpmndi:BPMNShape id="submittedShape" bpmnElement="submitted"><dc:Bounds x="54" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewEntryShape" bpmnElement="reviewEntry" isMarkerVisible="true"><dc:Bounds x="126" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewRoundShape" bpmnElement="reviewRound"><dc:Bounds x="207" y="121" width="133" height="78" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="catchReviewBasisChangedShape" bpmnElement="catchReviewBasisChanged"><dc:Bounds x="252" y="103" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="resubmitOrderShape" bpmnElement="resubmitOrder"><dc:Bounds x="211" y="16" width="118" height="61" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="openResubmissionEdge" bpmnElement="openResubmission"><di:waypoint x="270" y="103" /><di:waypoint x="270" y="77" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="restartReviewEdge" bpmnElement="restartReview"><di:waypoint x="211" y="46" /><di:waypoint x="151" y="46" /><di:waypoint x="151" y="135" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="reviewDecisionShape" bpmnElement="reviewDecision" isMarkerVisible="true"><dc:Bounds x="374" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationScopeShape" bpmnElement="confirmationScope" isExpanded="true"><dc:Bounds x="463" y="53" width="550" height="278" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationStartedShape" bpmnElement="confirmationStarted"><dc:Bounds x="490" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationSplitShape" bpmnElement="confirmationSplit" isMarkerVisible="true"><dc:Bounds x="558" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmOrderShape" bpmnElement="confirmOrder"><dc:Bounds x="647" y="92" width="120" height="62" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationCompletedShape" bpmnElement="confirmationCompleted"><dc:Bounds x="926" y="105" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationReminderShape" bpmnElement="confirmationReminder"><dc:Bounds x="642" y="238" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sendConfirmationReminderShape" bpmnElement="sendConfirmationReminder"><dc:Bounds x="734" y="223" width="149" height="66" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reminderCompletedShape" bpmnElement="reminderCompleted"><dc:Bounds x="926" y="238" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationDeadlineShape" bpmnElement="confirmationDeadline"><dc:Bounds x="898" y="313" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="seniorSignoffShape" bpmnElement="seniorSignoff"><dc:Bounds x="1011" y="381" width="120" height="69" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationJoinShape" bpmnElement="confirmationJoin" isMarkerVisible="true"><dc:Bounds x="1169" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="orderApprovedShape" bpmnElement="orderApproved"><dc:Bounds x="1261" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviseOrderShape" bpmnElement="reviseOrder"><dc:Bounds x="211" y="246" width="118" height="70" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="initialSubmissionEdge" bpmnElement="initialSubmission"><di:waypoint x="90" y="160" /><di:waypoint x="126" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="beginReviewEdge" bpmnElement="beginReview"><di:waypoint x="176" y="160" /><di:waypoint x="207" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="decideReviewEdge" bpmnElement="decideReview"><di:waypoint x="340" y="160" /><di:waypoint x="374" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="allApprovedEdge" bpmnElement="allApproved"><di:waypoint x="424" y="160" /><di:waypoint x="463" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="requiresRevisionEdge" bpmnElement="requiresRevision"><di:waypoint x="399" y="185" /><di:waypoint x="399" y="282" /><di:waypoint x="329" y="282" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="resubmitEdge" bpmnElement="resubmit"><di:waypoint x="211" y="282" /><di:waypoint x="151" y="282" /><di:waypoint x="151" y="185" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="splitConfirmationEdge" bpmnElement="splitConfirmation"><di:waypoint x="526" y="160" /><di:waypoint x="558" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="openConfirmationEdge" bpmnElement="openConfirmation"><di:waypoint x="583" y="135" /><di:waypoint x="583" y="123" /><di:waypoint x="647" y="123" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishConfirmationEdge" bpmnElement="finishConfirmation"><di:waypoint x="767" y="123" /><di:waypoint x="926" y="123" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="waitForReminderEdge" bpmnElement="waitForReminder"><di:waypoint x="583" y="185" /><di:waypoint x="583" y="256" /><di:waypoint x="642" y="256" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="startReminderEdge" bpmnElement="startReminder"><di:waypoint x="678" y="256" /><di:waypoint x="734" y="256" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishReminderEdge" bpmnElement="finishReminder"><di:waypoint x="883" y="256" /><di:waypoint x="926" y="256" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="confirmRegularEdge" bpmnElement="confirmRegular"><di:waypoint x="1013" y="160" /><di:waypoint x="1169" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="confirmTimeoutEdge" bpmnElement="confirmTimeout"><di:waypoint x="916" y="349" /><di:waypoint x="916" y="415" /><di:waypoint x="1011" y="415" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="confirmEscalatedEdge" bpmnElement="confirmEscalated"><di:waypoint x="1131" y="415" /><di:waypoint x="1194" y="415" /><di:waypoint x="1194" y="185" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishOrderEdge" bpmnElement="finishOrder"><di:waypoint x="1219" y="160" /><di:waypoint x="1261" y="160" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
