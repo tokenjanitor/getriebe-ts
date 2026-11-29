@@ -2,8 +2,11 @@ import {
   calculate,
   compareNumbers,
   DECIMAL_SCALE,
+  decodeProcessData,
   decodeProcessValue,
   divideRounded,
+  type EncodedProcessValue,
+  encodeProcessValue,
   longValue,
   type NumericValue,
   type ProcessData,
@@ -16,6 +19,34 @@ import { type DecimalInterval, decimalBoundary } from "./decision-cells.js";
 
 export const EXPRESSION_LANGUAGE =
   "https://tokenjanitor.github.io/getriebe/languages/expression/v1";
+
+export const EXPRESSION_SCRIPT_FORMAT =
+  "application/vnd.getriebe.expression-v1";
+
+export interface ScriptEvaluator {
+  readonly format: string;
+  compile(
+    source: string,
+    inputs: Readonly<Record<string, ValueKind>>,
+    output: ValueKind,
+  ): (inputs: Readonly<Record<string, EncodedProcessValue>>) => unknown;
+}
+
+export const expressionScriptEvaluator: ScriptEvaluator = {
+  format: EXPRESSION_SCRIPT_FORMAT,
+  compile(source, inputs, output) {
+    const expression = compileExpression({
+      source,
+      language: EXPRESSION_LANGUAGE,
+      fields: inputs,
+      expectedKind: output,
+    });
+    return (values) =>
+      encodeProcessValue(
+        expression.evaluate(decodeProcessData(inputs, values)),
+      );
+  },
+};
 
 export type ExpressionErrorCode =
   | "unsupported_language"

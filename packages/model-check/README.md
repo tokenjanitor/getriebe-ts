@@ -32,6 +32,10 @@ evaluation assumption. The checker evaluates the resulting control flow
 using the existing review-count abstraction. Table coverage and concrete
 outputs are established by the BPMN importer and execution tests.
 
+A Script Task is one successful automatic transition. The checker
+reports this assumption. Script evaluation, concrete output values and
+runtime failures are outside the abstraction.
+
 An embedded Sub-Process has separate entry and completion actions. A
 waiting token holds the parent while any place in the internal scope is
 marked. An internal End Event consumes its branch token, and successful

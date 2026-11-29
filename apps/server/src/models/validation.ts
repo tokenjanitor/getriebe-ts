@@ -88,12 +88,20 @@ export async function inspectModel(
   const policy = deploymentDecision("valid", behavior);
   const unavailable: Diagnostic[] = imported.model.requiredCapabilities
     .filter((capability) => !availableCapabilities.has(capability))
-    .map((capability) => ({
-      severity: "error",
-      code: "missing-capability",
-      message: `Configured runtime lacks ${capability}`,
-      elementId: imported.model.processId,
-    }));
+    .flatMap((capability): Diagnostic[] => {
+      const ids =
+        capability === "script-task-expression"
+          ? [...bpmnNodes(imported.model)]
+              .filter(({ kind }) => kind === "scriptTask")
+              .map(({ id }) => id)
+          : [imported.model.processId];
+      return ids.map((elementId) => ({
+        severity: "error",
+        code: "missing-capability",
+        message: `Configured runtime lacks ${capability}`,
+        elementId,
+      }));
+    });
 
   return {
     status: "imported",

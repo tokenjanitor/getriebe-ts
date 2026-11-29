@@ -129,6 +129,28 @@ xmllint --xpath 'string(//*[local-name()="decisionTable"])' "$fixture" |
 [OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents)
 and [OMG DMN 1.3 schemas](https://www.omg.org/spec/DMN/1.3/About-DMN#Normative-Machine-Readable-Documents).
 
+## Script Tasks
+
+A BPMN `scriptTask` with `scriptFormat="application/vnd.getriebe.expression-v1"`
+requires the `script-task-expression` capability. Store the source in its
+`script` child as XML-escaped text or CDATA. Use standard BPMN input and
+output ports with direct data associations to fields of the declared
+types. A Script Task can declare zero or more inputs and must declare
+exactly one output. The expression reads input port names and returns a
+value of the output's declared type. The model validator checks bindings,
+syntax, field references and result type at the task.
+
+The [vote fixture](fixtures/script-task.bpmn) evaluates `all(reviewVotes)`
+and binds the Boolean output to `approved`. To check the XML against the
+[OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents),
+place the five XSD files in the same directory and run this at the repo root.
+
+```sh
+xmllint --nonet --noout --schema "$bpmn_schema_dir/BPMN20.xsd" packages/bpmn/fixtures/script-task.bpmn
+```
+
+## Validation boundaries
+
 The XML boundary rejects malformed XML and document type declarations. The
 input is limited to 1,000,000 UTF-16 code units and 4,096 XML elements.
 Models above 512 workflow nodes are rejected with a structural check

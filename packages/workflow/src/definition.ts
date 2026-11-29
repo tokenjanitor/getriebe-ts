@@ -2,6 +2,8 @@ import {
   type CompiledExpression,
   compileExpression,
   type DecisionRule,
+  expressionScriptEvaluator,
+  type ScriptEvaluator,
   validateDecisionCoverage,
 } from "@getriebe/expressions";
 import type { NetDefinition, TransitionDefinition } from "@getriebe/petri";
@@ -29,6 +31,23 @@ export interface ParallelMultiInstance {
   readonly inputField: string;
   readonly outputField: string;
   readonly roleByItem: Readonly<Record<string, string>>;
+}
+
+export interface WorkflowScriptTask {
+  readonly scriptFormat: string;
+  readonly script: string;
+  readonly inputs: readonly {
+    readonly name: string;
+    readonly kind: ValueKind;
+    readonly source: string;
+  }[];
+  readonly outputs: readonly [
+    {
+      readonly name: string;
+      readonly kind: ValueKind;
+      readonly target: string;
+    },
+  ];
 }
 
 export interface WorkflowDecisionTable {
@@ -61,6 +80,7 @@ export type WorkflowNode = FlowNode &
         readonly kind: "businessRuleTask";
         readonly decision: WorkflowDecisionTable;
       }
+    | ({ readonly kind: "scriptTask" } & WorkflowScriptTask)
     | {
         readonly kind: "subProcess";
         readonly scope: WorkflowScope;
@@ -149,6 +169,15 @@ export function isActivityKind(
 }
 
 type Step =
+  | {
+      readonly kind: "script";
+      readonly nodeId: string;
+      readonly inputPlace: string;
+      readonly transitionId: string;
+      readonly inputs: WorkflowScriptTask["inputs"];
+      readonly output: WorkflowScriptTask["outputs"][0];
+      readonly evaluate: ReturnType<ScriptEvaluator["compile"]>;
+    }
   | {
       readonly kind: "decision";
       readonly nodeId: string;
@@ -356,6 +385,7 @@ function compileScope(
       kind !== "boundaryTimer" &&
       kind !== "subProcess" &&
       kind !== "businessRuleTask" &&
+      kind !== "scriptTask" &&
       !isActivityKind(kind)
     ) {
       throw new WorkflowDefinitionError(
@@ -668,6 +698,20 @@ function compileScope(
         transitionId: addTransition([waiting], outputs),
         emptyPlaces: childPlaces,
       });
+    } else if (node.kind === "scriptTask") {
+      const inputPlace = inputs[0];
+      if (inputPlace === undefined)
+        throw new Error("Script Task has no incoming flow");
+      const evaluate = compileScriptTask(node, fields, nodeId);
+      steps.push({
+        kind: "script",
+        nodeId,
+        inputPlace,
+        transitionId: addTransition(inputs, outputs),
+        inputs: node.inputs.map((input) => ({ ...input })),
+        output: { ...node.outputs[0] },
+        evaluate,
+      });
     } else if (node.kind === "businessRuleTask") {
       const inputPlace = inputs[0];
       if (inputPlace === undefined)
@@ -744,6 +788,55 @@ function compileScope(
     }
   }
   return [...places, ...loopPlaces, ...activityPlaces];
+}
+
+function compileScriptTask(
+  task: WorkflowScriptTask,
+  fields: Readonly<Record<string, ValueKind>>,
+  nodeId: string,
+): ReturnType<ScriptEvaluator["compile"]> {
+  try {
+    if (task.scriptFormat !== expressionScriptEvaluator.format)
+      throw new TypeError(
+        `Unsupported Script Task format ${task.scriptFormat}`,
+      );
+    const [output] = task.outputs;
+    if (
+      task.outputs.length !== 1 ||
+      output === undefined ||
+      !output.name.trim() ||
+      !Object.hasOwn(fields, output.target) ||
+      fields[output.target] !== output.kind
+    )
+      throw new TypeError(
+        "A Script Task requires one bound Data Output of the declared type",
+      );
+    const inputKinds = new Map<string, ValueKind>();
+    for (const { name, kind, source } of task.inputs) {
+      if (
+        !name.trim() ||
+        inputKinds.has(name) ||
+        !Object.hasOwn(fields, source) ||
+        fields[source] !== kind
+      )
+        throw new TypeError(
+          "Script inputs must have unique names and bind to fields of the declared type",
+        );
+      inputKinds.set(name, kind);
+    }
+    return expressionScriptEvaluator.compile(
+      task.script,
+      Object.fromEntries(inputKinds),
+      output.kind,
+    );
+  } catch (cause) {
+    throw new WorkflowDefinitionError(
+      "invalid-activity",
+      cause instanceof Error ? cause.message : "Invalid Script Task",
+      nodeId,
+      { cause },
+    );
+  }
 }
 
 function compileDecision(

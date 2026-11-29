@@ -1,3 +1,4 @@
+import { expressionScriptEvaluator } from "@getriebe/expressions";
 import { readDecisionTable } from "./decision.js";
 import { validateGraph } from "./graph.js";
 import type {
@@ -62,6 +63,7 @@ const vertexElements = [
   "userTask",
   "serviceTask",
   "businessRuleTask",
+  "scriptTask",
   "boundaryEvent",
   "subProcess",
 ];
@@ -72,8 +74,7 @@ const scopeElements = [
   "dataObject",
   "property",
 ];
-const taskElements = [
-  "standardLoopCharacteristics",
+const taskDataElements = [
   "ioSpecification",
   "dataInputAssociation",
   "dataOutputAssociation",
@@ -191,6 +192,96 @@ function readNode(
         : { id, kind: "and" },
     };
   }
+  if (bpmn(element, "scriptTask")) {
+    checkAttributes(element, [...common, "scriptFormat"], issues);
+    checkChildren(
+      element,
+      [...flowNodeChildren, ...taskDataElements, "script"],
+      issues,
+    );
+    const scriptFormat = required(element, "scriptFormat", issues);
+    if (
+      scriptFormat !== undefined &&
+      scriptFormat !== expressionScriptEvaluator.format
+    ) {
+      error(
+        issues,
+        "unsupported-script-format",
+        `Unsupported Script Task format ${scriptFormat}`,
+        element,
+      );
+    }
+    const scripts = named(element, "script");
+    const source = scripts[0];
+    const script = source?.textContent ?? "";
+    if (scripts.length !== 1 || source === undefined || script.trim() === "") {
+      error(
+        issues,
+        "invalid-script",
+        "Expected one nonempty inline script",
+        element,
+      );
+      return;
+    }
+    checkAttributes(source, [], issues);
+    checkChildren(source, [], issues);
+    const portDiagnosticStart = issues.length;
+    const data = readTaskData(element, context);
+    for (const [offset, diagnostic] of issues
+      .slice(portDiagnosticStart)
+      .entries())
+      issues[portDiagnosticStart + offset] = { ...diagnostic, elementId: id };
+    const [output] = data.outputs;
+    if (data.outputPorts.size !== 1 || output === undefined) {
+      error(
+        issues,
+        "invalid-script-ports",
+        "A Script Task requires one bound Data Output",
+        element,
+      );
+      return;
+    }
+    if (!output.name.trim() || data.inputs.some(({ name }) => !name.trim())) {
+      error(
+        issues,
+        "invalid-script-ports",
+        "Script Task port names must be nonempty",
+        element,
+      );
+      return;
+    }
+    if (
+      scriptFormat !== expressionScriptEvaluator.format ||
+      issues.length > portDiagnosticStart
+    )
+      return;
+    try {
+      expressionScriptEvaluator.compile(
+        script,
+        Object.fromEntries(data.inputs.map(({ name, kind }) => [name, kind])),
+        output.kind,
+      );
+    } catch (cause) {
+      error(
+        issues,
+        "invalid-script",
+        cause instanceof Error ? cause.message : "Could not compile script",
+        element,
+      );
+      return;
+    }
+    return {
+      element,
+      node: {
+        id,
+        kind: "scriptTask",
+        inputs: data.inputs,
+        outputs: [output],
+        scriptFormat,
+        script,
+      },
+    };
+  }
   const user = bpmn(element, "userTask");
   const rule = bpmn(element, "businessRuleTask");
   checkAttributes(element, [...common, "implementation"], issues, [
@@ -202,9 +293,8 @@ function readNode(
     element,
     [
       ...flowNodeChildren,
-      ...taskElements.filter(
-        (name) => !rule || name !== "standardLoopCharacteristics",
-      ),
+      ...taskDataElements,
+      ...(rule ? [] : ["standardLoopCharacteristics"]),
       ...(rule ? ["extensionElements"] : []),
       ...(user
         ? [
@@ -627,6 +717,7 @@ function collectCapabilities(
     }
     if (node.kind === "serviceTask") required.add("service-task");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");
+    if (node.kind === "scriptTask") required.add("script-task-expression");
     if (node.kind === "boundaryTimer") {
       required.add("boundary-timer");
       required.add("expressions");
@@ -845,12 +936,19 @@ export function importBpmn(
   const capabilities = [...required].sort();
   if (options.availableCapabilities) {
     for (const capability of capabilities) {
-      if (!options.availableCapabilities.has(capability))
+      if (options.availableCapabilities.has(capability)) continue;
+      const elements =
+        capability === "script-task-expression"
+          ? [...bpmnNodes(scope)]
+              .filter(({ kind }) => kind === "scriptTask")
+              .map(({ id }) => locations.get(id))
+          : [process];
+      for (const element of elements)
         error(
           issues,
           "missing-capability",
           `Configured runtime lacks ${capability}`,
-          process,
+          element,
         );
     }
   }

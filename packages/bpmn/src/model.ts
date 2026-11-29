@@ -85,6 +85,14 @@ export type BpmnNode =
       readonly inputs: readonly [BpmnDataInput];
       readonly outputs: readonly [BpmnDataOutput];
       readonly decision: BpmnDecisionTable;
+    }
+  | {
+      readonly kind: "scriptTask";
+      readonly id: string;
+      readonly inputs: readonly BpmnDataInput[];
+      readonly outputs: readonly [BpmnDataOutput];
+      readonly scriptFormat: string;
+      readonly script: string;
     };
 
 export interface BpmnFlow {
@@ -107,6 +115,7 @@ export type BpmnCapability =
   | "personal-assignment"
   | "service-task"
   | "business-rule-task"
+  | "script-task-expression"
   | "typed-data"
   | "expressions";
 

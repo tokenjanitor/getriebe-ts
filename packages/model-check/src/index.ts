@@ -158,6 +158,10 @@ export function checkModelBehavior(
     modelAssumptions.push(
       "A Business Rule Task is one successful automatic transition. The checker does not evaluate decision rules or their concrete outputs.",
     );
+  if (nodes.some(({ kind }) => kind === "scriptTask"))
+    modelAssumptions.push(
+      "A Script Task is one successful automatic transition. Evaluation, concrete results and runtime failures are outside this abstraction.",
+    );
   if (usesParallelReview)
     modelAssumptions.push(
       "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",

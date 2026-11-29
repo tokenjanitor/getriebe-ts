@@ -263,6 +263,18 @@ A missing or invalid input at evaluation produces the
 `invalid-decision-input` instance issue at the Business Rule Task. The
 following step stays inactive.
 
+### Script Task execution
+
+The Effect server supports the Getriebe expression dialect through the
+`script-task-expression` capability. Preflight and deployment check the
+[Script Task profile](../../packages/bpmn/README.md#script-tasks).
+At runtime the output association, the progressed snapshot and any following
+task activation commit in the same transaction. Once committed, the process
+continues from that snapshot with the deployed model version. Before commit,
+the initiating action can be retried with the same version and inputs.
+An evaluation failure records a `script-task-error` instance issue at the
+BPMN element, leaves the output untouched and stops progression.
+
 ## Worklist
 
 After an instance activates a User Task with all required inputs, eligible

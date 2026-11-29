@@ -100,6 +100,42 @@ decision, and returned snapshot together to retain the outcome after restore.
 An invalid or missing decimal produces `invalid-decision-input` at the task
 and leaves the following step inactive.
 
+## Script Tasks
+
+In a public `WorkflowDefinition`, add a `scriptTask` node with a
+`scriptFormat`, inline `script`, named `inputs` and one entry in `outputs`.
+Input bindings use `source` to select a field and the output uses `target`.
+Each port has a declared `kind` that must match the bound field. The
+`EXPRESSION_SCRIPT_FORMAT` export selects the built-in Getriebe expression
+dialect. The constructor checks source syntax, port references and the result
+type. A script reads values by port name.
+
+```ts
+const evaluateVotes = {
+  id: "evaluateVotes",
+  kind: "scriptTask",
+  scriptFormat: EXPRESSION_SCRIPT_FORMAT,
+  script: "all(reviewVotes)",
+  inputs: [{ name: "reviewVotes", kind: "boolean-list", source: "votes" }],
+  outputs: [{ name: "approval", kind: "boolean", target: "approved" }],
+} satisfies WorkflowNode;
+```
+
+`advance` runs the task synchronously and returns its opaque occurrence ID,
+node ID and optional `scopeExecutionId` in `script`. It returns the typed
+output keyed by its bound field in `dataUpdates`. Apply the update before the
+next advance. For a process field, include it in the next call's process data.
+For a local field, use `writeScopeData` with the active owning scope. Save the
+result and updated snapshot together so restore can continue from the committed
+state. A script failure returns `script-task-error` at the node and leaves
+its output and continuation uncommitted.
+
+The `ScriptEvaluator` contract separates compilation and synchronous
+evaluation. Compilation receives the source, input kinds by port name and
+the result kind. Execution receives the declared inputs in the process-value
+wire encoding. The workflow validates the returned value against the result
+kind before firing the transition.
+
 ## Interrupting User Task timers
 
 Add a `boundaryTimer` node with its own `id`, the User Task ID in `attachedTo`,

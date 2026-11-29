@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  targetNamespace="urn:getriebe:vote-script">
+  <bpmn:itemDefinition id="Votes" structureRef="xsd:boolean" isCollection="true" />
+  <bpmn:itemDefinition id="Approval" structureRef="xsd:boolean" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:process id="voteScript" name="Evaluate votes" isExecutable="true">
+    <bpmn:property id="votes" itemSubjectRef="Votes" />
+    <bpmn:property id="approved" itemSubjectRef="Approval" />
+    <bpmn:startEvent id="started" />
+    <bpmn:userTask id="submitVotes" name="Submit votes">
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:scriptTask id="evaluateVotes" name="Evaluate votes" scriptFormat="application/vnd.getriebe.expression-v1">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="votesIn" name="reviewVotes" itemSubjectRef="Votes" />
+        <bpmn:dataOutput id="approvedOut" name="approval" itemSubjectRef="Approval" />
+        <bpmn:inputSet><bpmn:dataInputRefs>votesIn</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>approvedOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation id="readVotes"><bpmn:sourceRef>votes</bpmn:sourceRef><bpmn:targetRef>votesIn</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation id="writeApproval"><bpmn:sourceRef>approvedOut</bpmn:sourceRef><bpmn:targetRef>approved</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:script>all(reviewVotes)</bpmn:script>
+    </bpmn:scriptTask>
+    <bpmn:userTask id="readApproval" name="Read approval">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="approvalIn" name="approval" itemSubjectRef="Approval" />
+        <bpmn:inputSet><bpmn:dataInputRefs>approvalIn</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet />
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>approved</bpmn:sourceRef><bpmn:targetRef>approvalIn</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="finished" />
+    <bpmn:sequenceFlow id="submit" sourceRef="started" targetRef="submitVotes" />
+    <bpmn:sequenceFlow id="evaluate" sourceRef="submitVotes" targetRef="evaluateVotes" />
+    <bpmn:sequenceFlow id="read" sourceRef="evaluateVotes" targetRef="readApproval" />
+    <bpmn:sequenceFlow id="finish" sourceRef="readApproval" targetRef="finished" />
+  </bpmn:process>
+</bpmn:definitions>

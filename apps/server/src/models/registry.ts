@@ -36,6 +36,7 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "user-task",
   "embedded-subprocess",
   "business-rule-task",
+  "script-task-expression",
   "parallel-multi-instance",
   "personal-assignment",
   "graph-loop",

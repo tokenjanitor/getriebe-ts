@@ -32,6 +32,10 @@ import {
   validateRoundItems,
 } from "./multi-instance.js";
 
+export {
+  EXPRESSION_SCRIPT_FORMAT,
+  type ScriptEvaluator,
+} from "@getriebe/expressions";
 export type {
   ActivityLoop,
   ParallelMultiInstance,
@@ -43,6 +47,7 @@ export type {
   WorkflowExpression,
   WorkflowNode,
   WorkflowScope,
+  WorkflowScriptTask,
 } from "./definition.js";
 export { WorkflowDefinitionError } from "./definition.js";
 
@@ -56,7 +61,8 @@ export type WorkflowFailure =
       readonly code:
         | "condition-error"
         | "invalid-multi-instance-input"
-        | "invalid-decision-input";
+        | "invalid-decision-input"
+        | "script-task-error";
       readonly nodeId: string;
       readonly message: string;
     };
@@ -228,6 +234,12 @@ export interface WorkflowDecision {
   readonly scopeExecutionId?: string;
 }
 
+export interface WorkflowScriptCompletion {
+  readonly executionId: string;
+  readonly nodeId: string;
+  readonly scopeExecutionId?: string;
+}
+
 export interface WorkflowAdvance {
   readonly instance: WorkflowInstance;
   readonly executedNodeId?: string;
@@ -236,6 +248,7 @@ export interface WorkflowAdvance {
   readonly completedActivity?: WorkflowActivity;
   readonly dataUpdates?: ProcessData;
   readonly decision?: WorkflowDecision;
+  readonly script?: WorkflowScriptCompletion;
 }
 
 export type WorkflowTimerResult =
@@ -298,7 +311,8 @@ function restoreProgress(value: unknown): Progress {
       if (
         (value.failure.code === "condition-error" ||
           value.failure.code === "invalid-multi-instance-input" ||
-          value.failure.code === "invalid-decision-input") &&
+          value.failure.code === "invalid-decision-input" ||
+          value.failure.code === "script-task-error") &&
         typeof value.failure.nodeId === "string" &&
         typeof value.failure.message === "string"
       ) {
@@ -422,6 +436,10 @@ export class Workflow {
           scopedInputs.set(scope.id, data);
         }
       }
+      if (step.kind === "script") {
+        if (!enabled.has(step.transitionId)) continue;
+        return this.#runScript(state, step, data, scopeExecutionId);
+      }
       if (step.kind === "decision") {
         if (!enabled.has(step.transitionId)) continue;
         return this.#decide(state, step, data, scopeExecutionId);
@@ -531,6 +549,65 @@ export class Workflow {
     }
     if (waitingForInput || instance.activities.length > 0) return { instance };
     return this.#fail(state, { code: "deadlock" });
+  }
+
+  #runScript(
+    state: State,
+    step: Extract<CompiledDefinition["steps"][number], { kind: "script" }>,
+    data: ProcessData,
+    scopeExecutionId: string | undefined,
+  ): WorkflowAdvance {
+    const { nodeId, inputPlace, transitionId, inputs, output, evaluate } = step;
+    const token = state.marking.tokens(inputPlace)[0];
+    if (token === undefined)
+      return this.#fail(state, { code: "firing-rejected", nodeId });
+    let dataUpdates: ProcessData;
+    try {
+      const values = inputs.map(({ name, kind, source }) => {
+        const value = Object.hasOwn(data, source) ? data[source] : undefined;
+        if (value?.kind !== kind)
+          throw new TypeError(
+            `Expected a ${kind} value for script input ${name}`,
+          );
+        return [
+          name,
+          encodeProcessValue(
+            decodeProcessValue(kind, encodeProcessValue(value)),
+          ),
+        ] as const;
+      });
+      dataUpdates = {
+        [output.target]: decodeProcessValue(
+          output.kind,
+          evaluate(Object.fromEntries(values)),
+        ),
+      };
+    } catch (cause) {
+      return this.#fail(state, {
+        code: "script-task-error",
+        nodeId,
+        message:
+          cause instanceof Error ? cause.message : "Script evaluation failed",
+      });
+    }
+    const fired = this.#fire(
+      state,
+      nodeId,
+      transitionId,
+      state.loopIterations,
+      true,
+      [{ place: inputPlace, tokens: [token] }],
+    );
+    if (fired.instance.status === "failed") return fired;
+    return {
+      ...fired,
+      dataUpdates,
+      script: {
+        executionId: activityId(token),
+        nodeId,
+        ...(scopeExecutionId === undefined ? {} : { scopeExecutionId }),
+      },
+    };
   }
 
   #decide(

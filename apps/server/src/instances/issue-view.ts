@@ -7,6 +7,7 @@ const workflowTitles: Readonly<Record<string, string>> = {
   [`${prefix}no-matching-route`]: "No exclusive branch matched",
   [`${prefix}condition-error`]: "Condition evaluation failed",
   [`${prefix}invalid-decision-input`]: "Decision evaluation failed",
+  [`${prefix}script-task-error`]: "Script evaluation failed",
   [`${prefix}invalid-multi-instance-input`]:
     "Invalid input for a parallel Multi-Instance User Task",
 };
@@ -30,7 +31,8 @@ export function publicIssue(issue: InstanceIssue): InstanceIssue {
         : `${prefix}service-needs-attention`,
     title,
     ...((issue.type === `${prefix}invalid-multi-instance-input` ||
-      issue.type === `${prefix}invalid-decision-input`) &&
+      issue.type === `${prefix}invalid-decision-input` ||
+      issue.type === `${prefix}script-task-error`) &&
     issue.detail !== undefined
       ? { detail: issue.detail }
       : {}),

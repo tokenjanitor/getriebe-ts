@@ -164,6 +164,7 @@ export const capabilityIds = [
   "parallel-multi-instance",
   "embedded-subprocess",
   "business-rule-task",
+  "script-task-expression",
   "personal-assignment",
   "service-task",
 ] as const;

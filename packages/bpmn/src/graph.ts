@@ -398,7 +398,8 @@ function* dataAccesses(
     } else if (
       node.kind === "userTask" ||
       node.kind === "serviceTask" ||
-      node.kind === "businessRuleTask"
+      node.kind === "businessRuleTask" ||
+      node.kind === "scriptTask"
     ) {
       const review = node.kind === "userTask" ? node.multiInstance : undefined;
       yield {
@@ -406,9 +407,7 @@ function* dataAccesses(
         position: position ?? node.id,
         reads: [
           ...node.inputs.map(({ source }) => source),
-          ...expressionReads(
-            node.kind === "businessRuleTask" ? undefined : node.loop?.condition,
-          ),
+          ...expressionReads("loop" in node ? node.loop?.condition : undefined),
           ...(node.kind === "userTask" && node.recipientField !== undefined
             ? [node.recipientField]
             : []),

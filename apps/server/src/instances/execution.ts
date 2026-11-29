@@ -143,6 +143,14 @@ function executionIssue(
         lastOccurredAt,
         bpmnElementId: failure.nodeId,
       };
+    case "script-task-error":
+      return {
+        type,
+        title: "Script evaluation failed",
+        detail: failure.message,
+        lastOccurredAt,
+        bpmnElementId: failure.nodeId,
+      };
     case "invalid-decision-input":
       return {
         type,
@@ -188,18 +196,20 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     });
     if (next.instance === instance) break;
     instance = next.instance;
-    if (next.decision !== undefined) {
-      const { executionId, nodeId, ruleId, tableId, scopeExecutionId } =
-        next.decision;
+    const automatic = next.script ?? next.decision;
+    if (automatic !== undefined) {
+      const { nodeId, scopeExecutionId } = automatic;
       const node = findBpmnNode(version.definition, nodeId);
-      if (node?.kind !== "businessRuleTask")
+      if (node?.kind !== "scriptTask" && node?.kind !== "businessRuleTask")
         throw new TypeError(
-          "Decision execution does not match the published model",
+          "Automatic task execution does not match the published model",
         );
       const [port] = node.outputs;
       const value = next.dataUpdates?.[port.target];
-      if (value?.kind !== "string-list")
-        throw new TypeError("Decision execution did not produce a string list");
+      if (value?.kind !== port.kind)
+        throw new TypeError(
+          "Automatic task did not produce the declared output type",
+        );
       current = applyResult(
         current,
         node.outputs,
@@ -210,6 +220,10 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       );
       instance = workflow.restore(current.workflowSnapshot);
       data = decodeProcessData(version.definition.fields, current.data);
+    }
+    if (next.decision !== undefined) {
+      const { executionId, nodeId, ruleId, tableId, scopeExecutionId } =
+        next.decision;
       const path = subProcessPath(instance, scopeExecutionId);
       current = {
         ...current,
