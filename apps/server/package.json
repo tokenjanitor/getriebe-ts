@@ -12,6 +12,7 @@
   "scripts": {
     "build": "tsc --project tsconfig.json",
     "start": "node dist/cli.js",
+    "demo:backoffice": "node test-support/backoffice-showcase.ts",
     "test": "pnpm -r --filter @getriebe/server... build && pnpm -w exec vitest run apps/server/test",
     "test:deadline-browser": "node test-support/deadline-browser-server.ts",
     "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean",

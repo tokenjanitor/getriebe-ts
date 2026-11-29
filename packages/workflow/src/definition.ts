@@ -245,7 +245,16 @@ export interface ScopePlan {
   readonly fields: NonNullable<WorkflowScope["fields"]>;
 }
 
+interface ParallelJoinPlan {
+  readonly nodeId: string;
+  readonly inputs: readonly {
+    readonly source: string;
+    readonly place: string;
+  }[];
+}
+
 interface CompiledDefinition {
+  readonly parallelJoins: readonly ParallelJoinPlan[];
   readonly scopes: ReadonlyMap<string, ScopePlan>;
   readonly scopeByNode: ReadonlyMap<string, string>;
   readonly net: NetDefinition;
@@ -283,6 +292,7 @@ export function compileDefinition(
   const steps: Step[] = [];
   const loops = new Map<string, string>();
   const activities = new Map<string, ActivityPlan>();
+  const parallelJoins: ParallelJoinPlan[] = [];
   function addTransition(
     inputs: readonly string[],
     outputs: readonly string[],
@@ -318,6 +328,7 @@ export function compileDefinition(
       steps,
       loops,
       activities,
+      parallelJoins,
       scriptEvaluators,
     },
     initialPlace,
@@ -332,6 +343,7 @@ export function compileDefinition(
     endIds,
     loops,
     activities,
+    parallelJoins,
     steps,
     scopes,
     scopeByNode,
@@ -355,6 +367,7 @@ interface Compilation {
   readonly steps: Step[];
   readonly loops: Map<string, string>;
   readonly activities: Map<string, ActivityPlan>;
+  readonly parallelJoins: ParallelJoinPlan[];
   readonly scriptEvaluators: readonly ScriptEvaluator[];
 }
 
@@ -554,6 +567,15 @@ function compileScope(
         "Invalid incoming or outgoing sequence flow count",
         node.id,
       );
+    }
+    if (node.kind === "and" && incoming.length > 1) {
+      compilation.parallelJoins.push({
+        nodeId: node.id,
+        inputs: incoming.map((flow) => ({
+          source: flow.source,
+          place: flowPlace(flow),
+        })),
+      });
     }
     const xorSplit = node.kind === "xor" && outgoing.length > 1;
     if (

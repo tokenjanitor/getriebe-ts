@@ -12,5 +12,7 @@ pnpm dev:worklist
 
 The development server listens on loopback and proxies `/api` to
 `http://127.0.0.1:3000`. Set `GETRIEBE_API_ORIGIN` to use another local server.
-Sign in as a user with visible tasks. The host displays the task summary passed
-to its callback; it does not implement the task form.
+Sign in as a user with visible tasks. The host displays the task summary passed to its callback. For the
+_Parallel order checks_ showcase, claim a document-check task, open it in
+the worklist, and choose **Complete document check**. That example has no
+result fields.

@@ -1059,3 +1059,17 @@ export function importBpmn(
     diagnostics: [],
   };
 }
+
+/** Display labels from the source associated with an already imported model. */
+export function bpmnNames(model: BpmnModel): ReadonlyMap<string, string> {
+  const issues: BpmnDiagnostic[] = [];
+  const root = parseDocument(model.originalXml, issues);
+  const names = new Map<string, string>();
+  if (root === undefined) return names;
+  for (const [id, element] of checkIds(root, issues)) {
+    if (element.namespaceURI !== BPMN_NAMESPACE) continue;
+    const name = attr(element, "name")?.trim();
+    if (name) names.set(id, name);
+  }
+  return names;
+}
