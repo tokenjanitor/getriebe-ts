@@ -14,7 +14,13 @@ type WorklistQuery = NonNullable<
   Parameters<Client["worklist"]["list"]>[0]["query"]
 >;
 
+type ActivityQuery = NonNullable<
+  Parameters<Client["adminOperations"]["activities"]>[0]["query"]
+>;
+
 test("public query parameters have scalar OpenAPI schemas and client types", () => {
+  expectTypeOf<ActivityQuery["age"]>().toEqualTypeOf<string | undefined>();
+  expectTypeOf<ActivityQuery["asOf"]>().toEqualTypeOf<string | undefined>();
   expectTypeOf<WorklistQuery["limit"]>().toEqualTypeOf<string | undefined>();
   expectTypeOf<WorklistQuery["roleKey"]>().toEqualTypeOf<string | undefined>();
 
@@ -24,13 +30,19 @@ test("public query parameters have scalar OpenAPI schemas and client types", () 
       [],
   );
   assert.deepEqual([...new Set(parameters.map(({ name }) => name))].sort(), [
+    "age",
+    "asOf",
+    "bpmnElementId",
     "cursor",
     "includeArchived",
     "instanceId",
+    "kind",
     "limit",
     "modelId",
     "roleKey",
+    "state",
     "status",
+    "versionId",
   ]);
   for (const parameter of parameters) {
     assert.deepEqual(parameter.schema, { type: "string" }, parameter.name);

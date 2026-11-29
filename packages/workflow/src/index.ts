@@ -438,6 +438,13 @@ function hasInputs(
   );
 }
 
+export interface WaitingParallelJoin {
+  readonly nodeId: string;
+  readonly arrived: readonly string[];
+  readonly waitingFor: readonly string[];
+  readonly scopeExecutionId?: string;
+}
+
 export interface WorkflowOptions {
   readonly scriptEvaluators?: readonly ScriptEvaluator[];
 }
@@ -450,6 +457,7 @@ export class Workflow {
   readonly #loops: CompiledDefinition["loops"];
   readonly #activities: CompiledDefinition["activities"];
   readonly #scopes: CompiledDefinition["scopes"];
+  readonly #parallelJoins: CompiledDefinition["parallelJoins"];
   readonly #scopeByNode: CompiledDefinition["scopeByNode"];
   readonly #rootFields: Readonly<Record<string, ValueKind>>;
   readonly #states = new WeakMap<WorkflowInstance, State>();
@@ -466,6 +474,7 @@ export class Workflow {
     this.#loops = compiled.loops;
     this.#activities = compiled.activities;
     this.#scopes = compiled.scopes;
+    this.#parallelJoins = compiled.parallelJoins;
     this.#scopeByNode = compiled.scopeByNode;
     this.#rootFields = Object.freeze({ ...definition.fields });
   }
@@ -480,6 +489,35 @@ export class Workflow {
       rounds: new Map(),
       scopeData: new Map(),
     });
+  }
+
+  waitingParallelJoins(
+    instance: WorkflowInstance,
+  ): readonly WaitingParallelJoin[] {
+    const state = this.#states.get(instance);
+    if (state === undefined)
+      throw new TypeError("Instance belongs to a different workflow");
+    if (instance.status !== "running") return [];
+    const joins: WaitingParallelJoin[] = [];
+    for (const { nodeId, inputs } of this.#parallelJoins) {
+      const arrived: string[] = [];
+      const waitingFor: string[] = [];
+      for (const { source, place } of inputs) {
+        (state.marking.count(place) > 0 ? arrived : waitingFor).push(source);
+      }
+      if (arrived.length === 0 || waitingFor.length === 0) continue;
+      const owner = this.#scopeByNode.get(nodeId);
+      const scope = instance.scopeExecutions.find(
+        (execution) => execution.nodeId === owner,
+      );
+      joins.push({
+        nodeId,
+        arrived,
+        waitingFor,
+        ...(scope === undefined ? {} : { scopeExecutionId: scope.id }),
+      });
+    }
+    return joins;
   }
 
   advance(

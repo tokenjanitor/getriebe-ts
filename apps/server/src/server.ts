@@ -13,6 +13,7 @@ import {
 } from "./auth/bootstrap.ts";
 import { bootstrapDemoModels, demoServiceHandlers } from "./demo.ts";
 import { adminHandlers } from "./http/admin.ts";
+import { adminOperationsHandlers } from "./http/admin-operations.ts";
 import { adminProblemHandlers } from "./http/admin-problems.ts";
 import { getriebeApi } from "./http/api.ts";
 import { browserGuard } from "./http/api-support.ts";
@@ -176,6 +177,7 @@ export const makeServer = Effect.fn("Server.make")(function* (
     authHandlers(transactions, browser, options.loginIdentityProvider),
     adminHandlers(transactions),
     adminProblemHandlers(transactions),
+    adminOperationsHandlers(transactions),
     modelHandlers(transactions, modelRegistry),
     instanceHandlers(transactions, modelRegistry),
     serviceTaskHandlers(transactions),

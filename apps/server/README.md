@@ -555,3 +555,38 @@ Run the HTTP and persistence scenarios with
 `pnpm exec vitest run apps/server/test/confirmation-reminder.test.ts` after
 `pnpm build`. Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable test database to
 run the PostgreSQL cases alongside SQLite.
+
+### Backoffice operations
+
+The following administrator-only reads use the same session rules as the
+problem overview.
+
+- `GET /api/v1/admin/operations` returns the number of running instances,
+  the number of open problems and open task executions grouped by model
+  version, activity and age. Age bands are under one hour, one hour to under
+  24 hours, and 24 hours or more. The response includes the reference time
+  `asOf`.
+- `GET /api/v1/admin/activities` lists individual open User and Service
+  Task executions. Use `versionId`, `bpmnElementId`, `kind`, `state`, and
+  `age` to filter before paging. Pass the report's `asOf` to reproduce its
+  time buckets. The endpoint reads the current open work, so a task that
+  closed since the report was loaded drops out of the list.
+- `GET /api/v1/admin/instances/{instanceId}/execution` returns the stored
+  task executions, including completed and withdrawn tasks, and the
+  partially satisfied parallel joins from the instance's saved marking.
+  Each waiting join identifies the incoming predecessors that have and
+  have not arrived. Use the instance's version to fetch the corresponding BPMN.
+
+For a disposable local run of _Parallel order checks_, build and start the
+existing server and Worklist development tools:
+
+```sh
+pnpm --filter @getriebe/server... build
+pnpm --filter @getriebe/server demo:backoffice
+GETRIEBE_API_ORIGIN=http://127.0.0.1:5190 pnpm dev:worklist
+```
+
+The showcase server listens on loopback, seeds real instances at several ages,
+and prepares one known service failure before any external call. Restart the
+showcase server to reset its in-memory database. The standard demo and
+deployment modes use their configured storage.

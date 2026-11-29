@@ -42,7 +42,7 @@ test("the native HttpApi client reads session headers and decodes Getriebe probl
   );
 });
 
-test("OpenAPI describes the entire MVP surface and its browser requirements", () => {
+test("OpenAPI describes the server surface and its browser requirements", () => {
   const spec = getriebeOpenApi();
   const methods = ["get", "post", "put", "patch", "delete"] as const;
   const routes = Object.entries(spec.paths).flatMap(([path, item]) =>
@@ -53,6 +53,9 @@ test("OpenAPI describes the entire MVP surface and its browser requirements", ()
   assert.deepEqual(
     routes.sort(),
     [
+      "GET /admin/activities",
+      "GET /admin/instances/{instanceId}/execution",
+      "GET /admin/operations",
       "GET /admin/problems",
       "GET /capabilities",
       "GET /deployments/{deploymentId}",

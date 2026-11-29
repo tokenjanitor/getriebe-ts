@@ -40,7 +40,7 @@ export const TaskAttemptBody = Schema.Struct({
   result: Schema.optionalKey(wireData),
 });
 
-const scopePath = Schema.optionalKey(
+export const scopePath = Schema.optionalKey(
   Schema.Array(
     Schema.Struct({
       id: Schema.String,

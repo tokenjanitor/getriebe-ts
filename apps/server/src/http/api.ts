@@ -1,5 +1,6 @@
 import { HttpApi, OpenApi } from "effect/http-api";
 import { adminGroup } from "./admin.ts";
+import { adminOperationsGroup } from "./admin-operations.ts";
 import { adminProblemGroup } from "./admin-problems.ts";
 import { apiIdentifier } from "./api-support.ts";
 import { browserSessionGroup, cookieHeader } from "./auth.ts";
@@ -65,6 +66,7 @@ export const getriebeApi = HttpApi.make(apiIdentifier)
     browserSessionGroup,
     adminGroup,
     adminProblemGroup,
+    adminOperationsGroup,
     modelGroup,
     instanceGroup,
     serviceTaskGroup,

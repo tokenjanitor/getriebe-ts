@@ -336,6 +336,15 @@ durableStorageSuite("Effect Call Activity", (storage) => {
         review.scopePath[0].targetVersionId,
         targetVersion.versionId,
       );
+      const execution = await json<{ activities: readonly TaskSummary[] }>(
+        await admin("GET", `/admin/instances/${id}/execution`),
+      );
+      const inspected = execution.activities.find(({ id }) => id === review.id);
+      assert.ok(inspected);
+      assert.equal(inspected.versionId, targetVersion.versionId);
+      assert.equal(inspected.bpmnElementId, nodeId);
+      assert.deepEqual(inspected.scopePath, review.scopePath);
+
       const work = await claim(reviewer, review.id);
       assert.deepEqual(work.inputs, { amount: "9500" });
 
