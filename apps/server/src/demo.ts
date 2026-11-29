@@ -13,6 +13,10 @@ const limit = decodeProcessValue("decimal", "10000");
 
 export const demoServiceHandlers = new Map([
   [
+    "send-confirmation-reminder",
+    defineServiceHandler({ inputs: {}, outputs: {} }, () => ({})),
+  ],
+  [
     "check-amount",
     defineServiceHandler(
       { inputs: { amount: "decimal" }, outputs: { eligible: "boolean" } },

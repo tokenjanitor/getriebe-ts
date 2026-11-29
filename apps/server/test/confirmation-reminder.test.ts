@@ -9,6 +9,10 @@ import {
   problem,
   signIn,
 } from "../../server-test/support/http-client.ts";
+import {
+  openParallelOrder,
+  setupParallelReviewers,
+} from "../../server-test/support/parallel-order.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
 import { makeServer } from "../src/index.ts";
 import { processTimer } from "../src/instances/timer-worker.ts";
@@ -49,12 +53,13 @@ const due = startTime + 30_000;
 const app = Effect.fn("ReminderTest.app")(function* (
   transactions: TransactionService,
   handler: ServiceHandler,
+  handlerName = "send-reminder",
 ) {
   const scope = yield* Scope.fork(yield* Effect.scope, "sequential");
   const server = yield* Scope.provide(
     makeServer({
       transactions,
-      serviceHandlers: new Map([["send-reminder", handler]]),
+      serviceHandlers: new Map([[handlerName, handler]]),
     }),
     scope,
   );
@@ -439,4 +444,156 @@ durableStorageSuite("Interrupting Sub-Process deadlines", (storage) => {
       }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
     );
   });
+});
+
+const combinedExample = readFileSync(
+  process.env.GETRIEBE_CONFIRMATION_EXPORT ??
+    new URL(
+      "../examples/order-approval-with-reviews-and-deadline.bpmn",
+      import.meta.url,
+    ),
+  "utf8",
+);
+
+durableStorageSuite("Combined order confirmation", (storage) => {
+  test.for([
+    "confirm-running",
+    "escalate-running",
+    "restart-both-due",
+  ] as const)(
+    "restores the deployed order and handles %s",
+    async (scenario, t) => {
+      const database = await storage(t);
+      let store = await openStorage(database);
+      t.onTestFinished(() => store.close());
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(startTime);
+          const gate = yield* Deferred.make<void>();
+          let calls = 0;
+          const handler = defineEffectServiceHandler(
+            { inputs: {}, outputs: {} },
+            () =>
+              Effect.gen(function* () {
+                calls++;
+                yield* Deferred.await(gate);
+                return {};
+              }),
+          );
+          const first = yield* app(
+            store.transactions,
+            handler,
+            "send-confirmation-reminder",
+          );
+          const id = yield* Effect.promise(async () => {
+            const admin = await setupParallelReviewers(first.origin);
+            await json(
+              await admin("POST", "/roles", {
+                key: "senior-reviewer",
+                name: "Senior reviewer",
+              }),
+              201,
+            );
+            const { modelId, versionId } = await json<{
+              modelId: string;
+              versionId: string;
+            }>(await admin("POST", "/deployments", combinedExample), 201);
+            const requester = await signIn(first.origin, "requester");
+            const started = await json<{ id: string }>(
+              await requester("POST", `/models/${modelId}/instances`, {
+                versionId,
+                data: { amount: "9500" },
+              }),
+              201,
+            );
+            const order = await openParallelOrder(first.origin, started.id);
+            for (const kind of ["budget", "einkauf"] as const) {
+              const task = await order.member(kind);
+              const reviewer = await order.reviewer(kind);
+              const attempt = await order.claim(reviewer, task.id);
+              await json(
+                await order.complete(reviewer, task.id, attempt.id, {
+                  reviewVote: true,
+                }),
+              );
+            }
+            const [confirmation] = (await details(admin, started.id)).userTasks;
+            assert.equal(confirmation?.bpmnElementId, "confirmOrder");
+            assert.equal(
+              confirmation.dueAt,
+              new Date(startTime + 60_000).toISOString(),
+            );
+            return started.id;
+          });
+          yield* first.close;
+          yield* Effect.promise(store.close);
+          yield* TestClock.adjust(
+            scenario === "restart-both-due" ? 60_000 : 30_000,
+          );
+
+          store = yield* Effect.promise(() => openStorage(database));
+          const second = yield* app(
+            store.transactions,
+            handler,
+            "send-confirmation-reminder",
+          );
+          const reader = yield* Effect.promise(() =>
+            signIn(second.origin, "admin"),
+          );
+          if (scenario !== "restart-both-due") {
+            const confirmation = yield* Effect.promise(() =>
+              vi.waitFor(async () => {
+                const state = await details(reader, id);
+                assert.equal(state.serviceTasks[0]?.state, "running");
+                const [task] = state.userTasks;
+                assert.equal(task?.bpmnElementId, "confirmOrder");
+                assert.equal(calls, 1);
+                return task;
+              }),
+            );
+            if (scenario === "confirm-running") {
+              const reviewer = yield* Effect.promise(() =>
+                signIn(second.origin, "reviewer"),
+              );
+              yield* Effect.promise(() => complete(reviewer, confirmation));
+            } else yield* TestClock.adjust(30_000);
+          }
+          yield* Effect.promise(() =>
+            vi.waitFor(async () => {
+              const state = await details(reader, id);
+              if (scenario === "confirm-running") {
+                assert.equal(state.status, "completed");
+                assert.deepEqual(state.userTasks, []);
+                assert.equal(
+                  state.serviceTasks[0]?.attempts[0]?.terminateEventId,
+                  "confirmationCompleted",
+                );
+              } else {
+                assert.deepEqual(
+                  state.userTasks.map(({ bpmnElementId }) => bpmnElementId),
+                  ["seniorSignoff"],
+                );
+                assert.equal(state.userTasks[0]?.dueAt, undefined);
+              }
+              if (scenario === "restart-both-due") {
+                assert.equal(calls, 0);
+                assert.deepEqual(state.serviceTasks, []);
+              } else {
+                assert.equal(state.serviceTasks.length, 1);
+                assert.equal(state.serviceTasks[0]?.state, "withdrawn");
+                if (scenario === "escalate-running")
+                  assert.equal(
+                    state.serviceTasks[0]?.attempts[0]?.boundaryEventId,
+                    "confirmationDeadline",
+                  );
+              }
+            }),
+          );
+          yield* Deferred.succeed(gate, undefined);
+          yield* TestClock.adjust(1_000);
+          assert.deepEqual(yield* indexed(store.transactions), []);
+        }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+      );
+    },
+  );
 });

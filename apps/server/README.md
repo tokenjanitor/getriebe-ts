@@ -513,7 +513,6 @@ inner and outer work before continuation, and one continuation per round.
 It abstracts away database drivers, data values, clock time and uncertain
 commits. The HTTP recovery tests exercise the actual database transactions.
 
-
 ## Confirmation deadline verification
 
 With [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0) on
