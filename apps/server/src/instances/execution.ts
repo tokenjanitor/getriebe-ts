@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BpmnScope } from "@getriebe/bpmn";
 import {
   decodeProcessData,
   type EncodedProcessValue,
@@ -10,6 +11,7 @@ import {
   Workflow,
   type WorkflowFailure,
   type WorkflowNode,
+  type WorkflowScope,
   WorkflowTimeError,
 } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
@@ -23,9 +25,10 @@ import type {
   ProcessInstance,
 } from "./repository.ts";
 
-export function compileVersion(version: StoredModelVersion): Workflow {
-  const { id, definition } = version;
-  const nodes = definition.nodes.map((node): WorkflowNode => {
+function compileScope(scope: BpmnScope): WorkflowScope {
+  const nodes = scope.nodes.map((node): WorkflowNode => {
+    if (node.kind === "subProcess")
+      return { id: node.id, kind: node.kind, scope: compileScope(node.scope) };
     if (node.kind === "userTask" || node.kind === "serviceTask") {
       return {
         id: node.id,
@@ -45,10 +48,14 @@ export function compileVersion(version: StoredModelVersion): Workflow {
     }
     return node;
   });
+  return { nodes, flows: scope.flows };
+}
+
+export function compileVersion(version: StoredModelVersion): Workflow {
+  const { id, definition } = version;
   return new Workflow({
+    ...compileScope(definition),
     id,
-    nodes,
-    flows: definition.flows,
     fields: definition.fields,
   });
 }

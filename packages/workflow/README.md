@@ -55,6 +55,20 @@ The embedding supplies current typed data to each advance, so a later check
 can observe changes introduced by the embedding. Human and external service
 integration uses the same workflow contracts as those activities are added.
 
+## Embedded Sub-Processes
+
+A `subProcess` node contains a `scope` with its own `nodes` and `flows`.
+IDs are unique across the definition. Each scope starts at its own start
+node and has at least one end node. The Sub-Process consumes an incoming
+flow and keeps one waiting token while its internal graph runs. Each internal
+end consumes only its own path. When the internal marking is empty, the
+Sub-Process completes and emits its outgoing flow exactly once. The
+process's `reachedEnds` lists only process-level ends.
+
+The library retains the scope's waiting token and its internal tokens in the
+workflow snapshot. Internal tasks use the existing activity API and the
+embedding supplies the process data used by those activities.
+
 ## Activity boundary
 
 A `userTask` or `serviceTask` node requires an explicit companion to carry out its work. Call `advance(instance, processData)` to progress the workflow. When a task can start, `activatedActivity` identifies the node, kind, one-based iteration and opaque occurrence ID. A task with missing `requiredInputs` waits for data. Other enabled branches can still advance, and a workflow waiting for work remains running. `instance.activities` lists the current occurrences and keeps their identity across snapshot restore.

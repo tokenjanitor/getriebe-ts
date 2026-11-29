@@ -45,6 +45,12 @@ export function error(
     const ancestor = nearest.parentNode;
     nearest = ancestor?.nodeType === 1 ? (ancestor as Element) : undefined;
   }
+  let scope = element;
+  while (scope && !bpmn(scope, "subProcess")) {
+    const ancestor = scope.parentNode;
+    scope = ancestor?.nodeType === 1 ? (ancestor as Element) : undefined;
+  }
+  const scopeId = scope && attr(scope, "id");
   const location = element as
     | (Element & {
         readonly lineNumber?: number;
@@ -56,6 +62,7 @@ export function error(
     code,
     message,
     ...(elementId ? { elementId } : {}),
+    ...(scopeId ? { scopeId } : {}),
     ...(location?.lineNumber ? { line: location.lineNumber } : {}),
     ...(location?.columnNumber ? { column: location.columnNumber } : {}),
   });

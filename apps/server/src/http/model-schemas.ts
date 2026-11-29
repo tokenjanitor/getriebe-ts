@@ -6,6 +6,7 @@ const diagnostic = Schema.Struct({
   code: Schema.String,
   message: Schema.String,
   elementId: Schema.optionalKey(Schema.String),
+  scopeId: Schema.optionalKey(Schema.String),
   line: Schema.optionalKey(Schema.Int),
   column: Schema.optionalKey(Schema.Int),
 });
@@ -15,6 +16,7 @@ const counterexample = Schema.Struct({
   steps: Schema.Array(
     Schema.Struct({
       elementId: Schema.String,
+      scopeId: Schema.optionalKey(Schema.String),
       flowId: Schema.optionalKey(Schema.String),
       outcome: Schema.optionalKey(
         Schema.Literals([
@@ -23,6 +25,8 @@ const counterexample = Schema.Struct({
           "no-route",
           "round-opened",
           "round-published",
+          "scope-entered",
+          "scope-completed",
         ]),
       ),
       reviewCount: Schema.optionalKey(Schema.Int),

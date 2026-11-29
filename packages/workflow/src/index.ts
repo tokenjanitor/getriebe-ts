@@ -31,6 +31,7 @@ export type {
   WorkflowDefinitionErrorCode,
   WorkflowExpression,
   WorkflowNode,
+  WorkflowScope,
 } from "./definition.js";
 export { WorkflowDefinitionError } from "./definition.js";
 
@@ -312,6 +313,20 @@ export class Workflow {
     const enabled = new Set(this.#net.enabledTransitions(state.marking));
     let waitingForInput = false;
     for (const step of this.#steps) {
+      if (step.kind === "scope") {
+        if (
+          !enabled.has(step.transitionId) ||
+          step.emptyPlaces.some((place) => state.marking.count(place) !== 0)
+        )
+          continue;
+        return this.#fire(
+          state,
+          step.nodeId,
+          step.transitionId,
+          state.loopIterations,
+          step.stage === "leave",
+        );
+      }
       if (step.kind === "fire") {
         if (!enabled.has(step.transitionId)) continue;
         if (step.activity === undefined)

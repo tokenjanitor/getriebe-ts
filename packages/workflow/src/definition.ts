@@ -48,6 +48,10 @@ export type WorkflowNode = FlowNode &
           | WorkflowActivityKind;
       }
     | {
+        readonly kind: "subProcess";
+        readonly scope: WorkflowScope;
+      }
+    | {
         readonly kind: "boundaryTimer";
         readonly attachedTo: string;
         readonly durationMs: number;
@@ -61,10 +65,13 @@ export interface SequenceFlow {
   readonly condition?: WorkflowExpression;
 }
 
-export interface WorkflowDefinition {
-  readonly id: string;
+export interface WorkflowScope {
   readonly nodes: readonly WorkflowNode[];
   readonly flows: readonly SequenceFlow[];
+}
+
+export interface WorkflowDefinition extends WorkflowScope {
+  readonly id: string;
   readonly fields?: Readonly<Record<string, ValueKind>>;
 }
 
@@ -135,6 +142,13 @@ type Step =
       readonly activity?: ActivityPlan;
     }
   | {
+      readonly kind: "scope";
+      readonly nodeId: string;
+      readonly transitionId: string;
+      readonly emptyPlaces: readonly string[];
+      readonly stage: "enter" | "leave";
+    }
+  | {
       readonly kind: "xor";
       readonly nodeId: string;
       readonly guardTransitionId: string;
@@ -183,18 +197,101 @@ export function compileDefinition(
   definition: WorkflowDefinition,
 ): CompiledDefinition {
   validateId(definition.id);
-  const nodes = new Map<string, NodeConnections>();
   const endIds = new Set<string>();
-  let startId: string | undefined;
-  for (const node of definition.nodes) {
-    const { id, kind, loop, multiInstance } = node;
+  const elementIds = new Set<string>();
+  const transitions: TransitionDefinition[] = [];
+  const steps: Step[] = [];
+  const loops = new Map<string, string>();
+  const activities = new Map<string, ActivityPlan>();
+  function addTransition(
+    inputs: readonly string[],
+    outputs: readonly string[],
+  ): string {
+    const id = `transition:${transitions.length}`;
+    transitions.push({
+      id,
+      inputs: inputs.map((place) => ({ place })),
+      outputs: outputs.map((place) => ({ place })),
+    });
+    return id;
+  }
+  function addElement(id: string): void {
     validateId(id);
-    if (nodes.has(id))
+    if (elementIds.has(id))
       throw new WorkflowDefinitionError(
         "duplicate-id",
-        `Duplicate node ID ${id}`,
+        `Duplicate element ID ${id}`,
         id,
       );
+    elementIds.add(id);
+  }
+
+  const places = compileScope(
+    definition,
+    {
+      fields: definition.fields,
+      addElement,
+      addTransition,
+      endIds,
+      steps,
+      loops,
+      activities,
+    },
+    initialPlace,
+  );
+  return {
+    key: JSON.stringify({
+      id: definition.id,
+      nodes: definition.nodes,
+      flows: definition.flows,
+      fields: definition.fields,
+    }),
+    endIds,
+    loops,
+    activities,
+    steps,
+    net: {
+      places,
+      transitions,
+    },
+  };
+}
+
+interface Compilation {
+  readonly fields: WorkflowDefinition["fields"];
+  readonly addElement: (id: string) => void;
+  readonly addTransition: (
+    inputs: readonly string[],
+    outputs: readonly string[],
+  ) => string;
+  readonly endIds: Set<string>;
+  readonly steps: Step[];
+  readonly loops: Map<string, string>;
+  readonly activities: Map<string, ActivityPlan>;
+}
+
+function compileScope(
+  scope: WorkflowScope,
+  compilation: Compilation,
+  entryPlace: string,
+  owner?: string,
+): string[] {
+  const {
+    fields,
+    addElement,
+    addTransition,
+    endIds,
+    steps,
+    loops,
+    activities,
+  } = compilation;
+  const nodes = new Map<string, NodeConnections>();
+  const places = [entryPlace];
+  let startId: string | undefined;
+  let hasEnd = false;
+  for (const node of scope.nodes) {
+    const { id, kind, loop, multiInstance } = node;
+    addElement(id);
     if (
       kind !== "start" &&
       kind !== "step" &&
@@ -202,6 +299,7 @@ export function compileDefinition(
       kind !== "xor" &&
       kind !== "and" &&
       kind !== "boundaryTimer" &&
+      kind !== "subProcess" &&
       !isActivityKind(kind)
     ) {
       throw new WorkflowDefinitionError(
@@ -221,9 +319,7 @@ export function compileDefinition(
       node.requiredInputs !== undefined &&
       (!isActivityKind(kind) ||
         node.requiredInputs.some(
-          (input) =>
-            definition.fields === undefined ||
-            !Object.hasOwn(definition.fields, input),
+          (input) => fields === undefined || !Object.hasOwn(fields, input),
         ))
     ) {
       throw new WorkflowDefinitionError(
@@ -249,11 +345,11 @@ export function compileDefinition(
       multiInstance !== undefined &&
       (kind !== "userTask" ||
         loop !== undefined ||
-        !definition.fields ||
-        !Object.hasOwn(definition.fields, multiInstance.inputField) ||
-        definition.fields[multiInstance.inputField] !== "string-list" ||
-        !Object.hasOwn(definition.fields, multiInstance.outputField) ||
-        definition.fields[multiInstance.outputField] !== "boolean-list" ||
+        !fields ||
+        !Object.hasOwn(fields, multiInstance.inputField) ||
+        fields[multiInstance.inputField] !== "string-list" ||
+        !Object.hasOwn(fields, multiInstance.outputField) ||
+        fields[multiInstance.outputField] !== "boolean-list" ||
         Object.keys(multiInstance.roleByItem).length === 0 ||
         Object.values(multiInstance.roleByItem).some(
           (role) => typeof role !== "string" || role.length === 0,
@@ -273,7 +369,10 @@ export function compileDefinition(
         );
       startId = id;
     }
-    if (kind === "end") endIds.add(id);
+    if (kind === "end") {
+      hasEnd = true;
+      if (owner === undefined) endIds.add(id);
+    }
     nodes.set(id, { node, incoming: [], outgoing: [] });
   }
   if (startId === undefined)
@@ -282,17 +381,17 @@ export function compileDefinition(
       "A workflow requires exactly one start node",
     );
 
-  const flows = new Map<string, SequenceFlow>();
+  if (owner !== undefined && !hasEnd)
+    throw new WorkflowDefinitionError(
+      "invalid-connections",
+      "A Sub-Process requires an end node",
+      owner,
+    );
+
   const destinations = new Map<string, Set<string>>();
-  for (const flow of definition.flows) {
+  for (const flow of scope.flows) {
     const { id, source, target } = flow;
-    validateId(id);
-    if (nodes.has(id) || flows.has(id))
-      throw new WorkflowDefinitionError(
-        "duplicate-id",
-        `Duplicate element ID ${id}`,
-        id,
-      );
+    addElement(id);
     const origin = nodes.get(source);
     const destination = nodes.get(target);
     if (!origin || !destination)
@@ -310,7 +409,7 @@ export function compileDefinition(
       );
     existing.add(target);
     destinations.set(source, existing);
-    flows.set(id, flow);
+    places.push(flowPlace(flow));
     origin.outgoing.push(flow);
     destination.incoming.push(flow);
   }
@@ -420,22 +519,8 @@ export function compileDefinition(
 
   validateGraphLoops(graph, startId);
 
-  const transitions: TransitionDefinition[] = [];
-  const steps: Step[] = [];
-  const loops = new Map<string, string>();
-  const activities = new Map<string, ActivityPlan>();
-  function addTransition(
-    inputs: readonly string[],
-    outputs: readonly string[],
-  ): string {
-    const id = `transition:${transitions.length}`;
-    transitions.push({
-      id,
-      inputs: inputs.map((place) => ({ place })),
-      outputs: outputs.map((place) => ({ place })),
-    });
-    return id;
-  }
+  const loopPlaces: string[] = [];
+  const activityPlaces: string[] = [];
   function activityPlan(
     node: WorkflowNode,
     continuation: readonly string[],
@@ -468,6 +553,7 @@ export function compileDefinition(
           }),
     };
     activities.set(node.id, plan);
+    activityPlaces.push(place);
     return plan;
   }
   function condition(
@@ -477,7 +563,7 @@ export function compileDefinition(
     try {
       return compileExpression({
         ...expression,
-        fields: definition.fields ?? {},
+        fields: fields ?? {},
         expectedKind: "boolean",
       });
     } catch (cause) {
@@ -494,9 +580,34 @@ export function compileDefinition(
     if (node.kind === "boundaryTimer") continue;
     const nodeId = node.id;
     const inputs =
-      node.kind === "start" ? [initialPlace] : incoming.map(flowPlace);
+      node.kind === "start" ? [entryPlace] : incoming.map(flowPlace);
     const outputs = outgoing.map(flowPlace);
-    if (node.kind === "xor" && outgoing.length > 1) {
+    if (node.kind === "subProcess") {
+      const waiting = `scope:${nodeId}`;
+      const childEntry = `scope-start:${nodeId}`;
+      const enter = addTransition(inputs, [waiting, childEntry]);
+      steps.push({
+        kind: "scope",
+        stage: "enter",
+        nodeId,
+        transitionId: enter,
+        emptyPlaces: [waiting],
+      });
+      const childPlaces = compileScope(
+        node.scope,
+        compilation,
+        childEntry,
+        nodeId,
+      );
+      places.push(waiting, ...childPlaces);
+      steps.push({
+        kind: "scope",
+        stage: "leave",
+        nodeId,
+        transitionId: addTransition([waiting], outputs),
+        emptyPlaces: childPlaces,
+      });
+    } else if (node.kind === "xor" && outgoing.length > 1) {
       const cases: { transitionId: string; condition: CompiledExpression }[] =
         [];
       let defaultTransitionId: string | undefined;
@@ -530,6 +641,7 @@ export function compileDefinition(
     } else if (node.loop !== undefined) {
       const place = loopPlace(nodeId);
       loops.set(nodeId, place);
+      loopPlaces.push(place);
       const activity = activityPlan(node, [place]);
       const workPlace = activity?.place ?? place;
       steps.push({
@@ -559,25 +671,5 @@ export function compileDefinition(
       });
     }
   }
-  return {
-    key: JSON.stringify({
-      id: definition.id,
-      nodes: definition.nodes,
-      flows: definition.flows,
-      fields: definition.fields,
-    }),
-    endIds,
-    loops,
-    activities,
-    steps,
-    net: {
-      places: [
-        initialPlace,
-        ...Array.from(flows.values(), flowPlace),
-        ...loops.values(),
-        ...Array.from(activities.values(), ({ place }) => place),
-      ],
-      transitions,
-    },
-  };
+  return [...places, ...loopPlaces, ...activityPlaces];
 }

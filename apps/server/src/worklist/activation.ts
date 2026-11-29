@@ -1,4 +1,4 @@
-import type { BpmnNode } from "@getriebe/bpmn";
+import { findBpmnNode } from "@getriebe/bpmn";
 import { decodeProcessValue } from "@getriebe/process-values";
 import type { WorkflowActivity } from "@getriebe/workflow";
 import { Effect } from "effect";
@@ -29,11 +29,8 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
         throw new TypeError("Invalid task for activation");
       return Effect.void;
     }
-    const node = version.definition.nodes.find(
-      (candidate): candidate is Extract<BpmnNode, { kind: "userTask" }> =>
-        candidate.id === activity.nodeId && candidate.kind === "userTask",
-    );
-    if (node === undefined)
+    const node = findBpmnNode(version.definition, activity.nodeId);
+    if (node?.kind !== "userTask")
       throw new TypeError("User activity does not match its model version");
     const multiInstance = node.multiInstance;
     const member = activity.multiInstance;

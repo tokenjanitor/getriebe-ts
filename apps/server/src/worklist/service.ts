@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { findBpmnNode } from "@getriebe/bpmn";
 import {
   AssignmentError,
   assertCanAct,
@@ -120,9 +121,7 @@ export const startTaskAttempt = Effect.fn("Worklist.startAttempt")(function* (
   if (task.conflictedAttemptId !== previous.id)
     return yield* new TaskAttemptUnneeded();
   const { instance, version } = yield* executionContext(tx, task);
-  const node = version.definition.nodes.find(
-    (candidate) => candidate.id === task.bpmnElementId,
-  );
+  const node = findBpmnNode(version.definition, task.bpmnElementId);
   if (node?.kind !== "userTask")
     return yield* Effect.die(
       new TypeError("Task does not refer to a User Task"),

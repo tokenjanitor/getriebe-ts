@@ -1,4 +1,4 @@
-import type { BpmnModel } from "@getriebe/bpmn";
+import { type BpmnModel, bpmnNodes } from "@getriebe/bpmn";
 import { type CheckStep, compile, maxReviewItems } from "./compile.js";
 import {
   type BehaviorLimits,
@@ -10,7 +10,7 @@ import {
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v3";
+export const checkerVersion = "marking-search/v4";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -147,7 +147,8 @@ export function checkModelBehavior(
   options: Partial<BehaviorLimits> = {},
 ): BehaviorReport {
   const limits = validateLimits(options);
-  const usesParallelReview = model.nodes.some(
+  const nodes = [...bpmnNodes(model)];
+  const usesParallelReview = nodes.some(
     (node) => node.kind === "userTask" && node.multiInstance !== undefined,
   );
   const modelAssumptions = usesParallelReview
@@ -286,9 +287,9 @@ export function checkModelBehavior(
     );
   }
   const unreachable = search.closed
-    ? model.nodes.find(({ id }) => !possibleNodes.has(id))
+    ? nodes.find(({ id }) => !possibleNodes.has(id))
     : undefined;
-  const missingExample = model.nodes.find(({ id }) => !knownNodes.has(id));
+  const missingExample = nodes.find(({ id }) => !knownNodes.has(id));
   const executable =
     unreachable !== undefined
       ? check(

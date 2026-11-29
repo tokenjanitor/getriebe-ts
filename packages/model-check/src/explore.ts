@@ -64,13 +64,15 @@ export function explore(program: Program, limits: BehaviorLimits): Search {
 
   statesLoop: for (const state of states) {
     for (const id of net.enabledTransitions(state.marking)) {
+      const action = actions.get(id);
+      if (action === undefined) throw new Error("Missing analysis transition");
+      if (action.emptyPlaces.some((place) => state.marking.count(place) !== 0))
+        continue;
       if (transitions >= limits.maxTransitions) {
         closed = false;
         break statesLoop;
       }
       transitions += 1;
-      const action = actions.get(id);
-      if (action === undefined) throw new Error("Missing analysis transition");
       let target: State | undefined;
       if (action.step.outcome !== "no-route") {
         const result = net.fire(state.marking, id);

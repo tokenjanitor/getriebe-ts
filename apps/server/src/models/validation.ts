@@ -2,6 +2,7 @@ import {
   type BpmnCapability,
   type BpmnDiagnostic,
   type BpmnModel,
+  bpmnNodes,
   importBpmn,
 } from "@getriebe/bpmn";
 import {
@@ -21,6 +22,7 @@ type Diagnostic = {
   readonly code: string;
   readonly message: string;
   readonly elementId?: string;
+  readonly scopeId?: string;
   readonly line?: number;
   readonly column?: number;
 };
@@ -91,12 +93,39 @@ export function inspectModel(
       elementId: imported.model.processId,
     }));
 
+  const unsupported = [];
+  if (imported.model.requiredCapabilities.includes("embedded-subprocess")) {
+    for (const node of bpmnNodes(imported.model)) {
+      if (
+        node.kind === "subProcess" &&
+        Object.keys(node.scope.fields).length !== 0
+      )
+        unsupported.push({
+          severity: "error" as const,
+          code: "unsupported-subprocess-local-data",
+          message: "Local Sub-Process data is unavailable in this runtime",
+          elementId: node.id,
+          scopeId: node.id,
+        });
+      if (node.kind === "userTask" && node.multiInstance !== undefined)
+        unsupported.push({
+          severity: "error" as const,
+          code: "unsupported-subprocess-multi-instance-combination",
+          message:
+            "Parallel Multi-Instance and embedded Sub-Processes cannot be combined in this runtime",
+          elementId: node.id,
+        });
+    }
+  }
   return {
     status: "imported",
     model: imported.model,
     report: {
-      deployable: policy.deployable && unavailable.length === 0,
-      diagnostics: [...unavailable, ...policy.diagnostics],
+      deployable:
+        policy.deployable &&
+        unavailable.length === 0 &&
+        unsupported.length === 0,
+      diagnostics: [...unavailable, ...unsupported, ...policy.diagnostics],
       checkerVersion: behavior.checkerVersion,
       structure: "valid",
       behavioralChecks: behavior.behavioralChecks,
@@ -111,7 +140,7 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
 ) {
   const diagnostics = [...inspection.report.diagnostics];
   const resolved = new Map<string, ModelRoleBinding>();
-  for (const node of inspection.model.nodes) {
+  for (const node of bpmnNodes(inspection.model)) {
     if (node.kind === "userTask") {
       const resourceIds =
         node.multiInstance === undefined

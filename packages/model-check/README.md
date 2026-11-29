@@ -27,4 +27,10 @@ overapproximated. The checker omits positional output order, specific
 memberships, task identities and database behavior. If the round-size limit
 excludes a possible size, the search remains open.
 
+An embedded Sub-Process has separate entry and completion actions. A
+waiting token holds the parent while any place in the internal scope is
+marked. An internal End Event consumes its branch token, and successful
+completion of the whole process still requires a process-level End Event.
+The waiting token counts towards the live-token limit.
+
 The default budget is 1,000 discovered states, 10,000 examined firing attempts and 64 live tokens per marking. If the reachable graph closes within the budget, the checker can prove a property at the stated abstraction; reaching a limit alone does not prove it. A concrete violation found inside the budget is retained. The limits can be overridden for local analysis, and `maxStates: 0` explicitly disables behavior checking. Run `pnpm check` from the repository to reproduce examples that establish properties, demonstrate concrete and abstract XOR findings, and exercise budget handling and deployment decisions.

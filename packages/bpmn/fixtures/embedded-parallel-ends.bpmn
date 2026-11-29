@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  targetNamespace="urn:getriebe:embedded-parallel-ends">
+  <bpmn:resource id="budget-reviewer" name="Budget reviewer" />
+  <bpmn:resource id="purchasing-reviewer" name="Purchasing reviewer" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:process id="parallelEnds" name="Parallel reviews with independent ends" isExecutable="true">
+    <bpmn:startEvent id="submitted" name="Submitted" />
+    <bpmn:subProcess id="reviewRound" name="Review round">
+      <bpmn:startEvent id="roundStarted" />
+      <bpmn:parallelGateway id="splitReviews" gatewayDirection="Diverging" />
+      <bpmn:userTask id="checkBudget" name="Check budget">
+        <bpmn:potentialOwner><bpmn:resourceRef>budget-reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+      </bpmn:userTask>
+      <bpmn:userTask id="checkPurchasing" name="Check purchasing">
+        <bpmn:potentialOwner><bpmn:resourceRef>purchasing-reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+      </bpmn:userTask>
+      <bpmn:endEvent id="budgetChecked" name="Budget checked" />
+      <bpmn:endEvent id="purchasingChecked" name="Purchasing checked" />
+      <bpmn:sequenceFlow id="divideReview" sourceRef="roundStarted" targetRef="splitReviews" />
+      <bpmn:sequenceFlow id="startBudget" sourceRef="splitReviews" targetRef="checkBudget" />
+      <bpmn:sequenceFlow id="startPurchasing" sourceRef="splitReviews" targetRef="checkPurchasing" />
+      <bpmn:sequenceFlow id="finishBudget" sourceRef="checkBudget" targetRef="budgetChecked" />
+      <bpmn:sequenceFlow id="finishPurchasing" sourceRef="checkPurchasing" targetRef="purchasingChecked" />
+    </bpmn:subProcess>
+    <bpmn:userTask id="reviewResult" name="Review result">
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="done" name="Review completed" />
+    <bpmn:sequenceFlow id="startRound" sourceRef="submitted" targetRef="reviewRound" />
+    <bpmn:sequenceFlow id="showResult" sourceRef="reviewRound" targetRef="reviewResult" />
+    <bpmn:sequenceFlow id="finishReview" sourceRef="reviewResult" targetRef="done" />
+  </bpmn:process>
+</bpmn:definitions>

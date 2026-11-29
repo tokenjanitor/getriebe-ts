@@ -46,8 +46,19 @@ interface BpmnTask {
   readonly outputs: readonly BpmnDataOutput[];
 }
 
+export interface BpmnScope {
+  readonly nodes: readonly BpmnNode[];
+  readonly flows: readonly BpmnFlow[];
+  readonly fields: Readonly<Record<string, ValueKind>>;
+}
+
 export type BpmnNode =
   | BpmnBoundaryTimer
+  | {
+      readonly id: string;
+      readonly kind: "subProcess";
+      readonly scope: BpmnScope;
+    }
   | { readonly id: string; readonly kind: "start" | "end" | "and" }
   | {
       readonly id: string;
@@ -71,6 +82,7 @@ export interface BpmnFlow {
 
 export type BpmnCapability =
   | "sequence"
+  | "embedded-subprocess"
   | "xor"
   | "and"
   | "graph-loop"
@@ -83,14 +95,11 @@ export type BpmnCapability =
   | "typed-data"
   | "expressions";
 
-export interface BpmnModel {
+export interface BpmnModel extends BpmnScope {
   readonly targetNamespace: string;
   readonly processId: string;
   readonly originalXml: string;
   readonly hasDiagram: boolean;
-  readonly nodes: readonly BpmnNode[];
-  readonly flows: readonly BpmnFlow[];
-  readonly fields: Readonly<Record<string, ValueKind>>;
   readonly resources: readonly {
     readonly id: string;
     readonly name?: string;
@@ -103,6 +112,7 @@ export interface BpmnDiagnostic {
   readonly code: string;
   readonly message: string;
   readonly elementId?: string;
+  readonly scopeId?: string;
   readonly line?: number;
   readonly column?: number;
 }

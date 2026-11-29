@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { BpmnDataInput, BpmnDataOutput, BpmnNode } from "@getriebe/bpmn";
+import type { BpmnDataInput, BpmnDataOutput } from "@getriebe/bpmn";
+import { findBpmnNode } from "@getriebe/bpmn";
 import type { JsonValue } from "@getriebe/persistence";
 import type { WorkflowActivity } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
@@ -166,11 +167,9 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
 ) {
   const key = [process.id, activity.id].join(":");
   if ((yield* tx.get(activationIndex, key)) !== undefined) return;
-  const node = version.definition.nodes.find(
-    (candidate): candidate is Extract<BpmnNode, { kind: "serviceTask" }> =>
-      candidate.id === activity.nodeId && candidate.kind === "serviceTask",
-  );
-  if (!node) throw new TypeError("Active service task has no model binding");
+  const node = findBpmnNode(version.definition, activity.nodeId);
+  if (node?.kind !== "serviceTask")
+    throw new TypeError("Active service task has no model binding");
   const spec = {
     id: randomUUID(),
     instanceId: process.id,

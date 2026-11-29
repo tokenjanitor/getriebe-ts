@@ -63,6 +63,35 @@ include the following:
   elements and attributes are diagnosed. The supported subset does not
   require a diagram.
 
+## Embedded Sub-Processes
+
+A plain BPMN `subProcess` becomes a `BpmnNode` with
+`kind: "subProcess"` and a `scope: BpmnScope`. A scope has its own
+`nodes`, `flows`, and local `fields`. The top-level model exposes its
+scope directly through these same properties. Element IDs are document-wide.
+A Sequence Flow connects nodes in its own scope. Typed references can resolve
+declarations from the same scope and its ancestors. `bpmnNodes(model)`
+iterates the complete node hierarchy in depth-first definition order.
+
+Each scope must have one explicit None Start Event, at least one explicit
+None End Event, and a reachable, supported graph. The Sub-Process activity
+has one incoming and one outgoing Sequence Flow in the enclosing scope.
+Sub-Process task ports, loop characteristics, and boundary attachments are
+outside the profile. Diagnostics inside a Sub-Process give its `scopeId`
+alongside the offending `elementId` and XML location where available.
+
+Required capabilities include `embedded-subprocess` plus the capabilities
+of the enclosed graphs, including their tasks and expressions. The Effect
+runtime supports the control-flow profile demonstrated by
+[`embedded-parallel-ends.bpmn`](fixtures/embedded-parallel-ends.bpmn).
+Deployments with local Sub-Process data or a combination of Sub-Processes
+and parallel Multi-Instance require additional runtime support.
+
+The fixture can be validated with
+`xmllint --nonet --noout --schema "$schema_dir/BPMN20.xsd" packages/bpmn/fixtures/embedded-parallel-ends.bpmn`.
+Place the five XSD files listed in the normative machine-readable documents
+in the same directory. [OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents)
+
 The XML boundary rejects malformed XML and document type declarations. The
 input is limited to 1,000,000 UTF-16 code units and 4,096 XML elements.
 Models above 512 workflow nodes are rejected with a structural check

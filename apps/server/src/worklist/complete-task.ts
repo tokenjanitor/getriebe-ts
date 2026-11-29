@@ -1,3 +1,4 @@
+import { findBpmnNode } from "@getriebe/bpmn";
 import { ValueError } from "@getriebe/process-values";
 import type { AssignmentError } from "@getriebe/resource";
 import { Data, Effect, Schema } from "effect";
@@ -69,9 +70,7 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       return yield* new AttemptNotCurrent({ reason: "superseded" });
 
     const { instance, version } = yield* executionContext(tx, task);
-    const node = version.definition.nodes.find(
-      ({ id }) => id === task.bpmnElementId,
-    );
+    const node = findBpmnNode(version.definition, task.bpmnElementId);
     if (node?.kind !== "userTask") return yield* new CompletionRejected();
     const multiInstance = node.multiInstance;
     if (task.conflictedAttemptId === attempt.id)

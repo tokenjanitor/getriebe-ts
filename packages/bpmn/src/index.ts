@@ -7,6 +7,7 @@ import type {
   BpmnImportResult,
   BpmnModel,
   BpmnNode,
+  BpmnScope,
 } from "./model.js";
 import { readMultiInstance } from "./multi-instance.js";
 import {
@@ -59,6 +60,14 @@ const vertexElements = [
   "userTask",
   "serviceTask",
   "boundaryEvent",
+  "subProcess",
+];
+const scopeElements = [
+  ...drawingElements,
+  ...vertexElements,
+  "sequenceFlow",
+  "dataObject",
+  "property",
 ];
 const taskElements = [
   "standardLoopCharacteristics",
@@ -66,6 +75,29 @@ const taskElements = [
   "dataInputAssociation",
   "dataOutputAssociation",
 ];
+
+interface ReadNodeContext extends ReadContext {
+  readonly capabilities: Set<BpmnCapability>;
+}
+
+export function* bpmnNodes(
+  scope: BpmnScope,
+): Generator<BpmnNode, void, undefined> {
+  for (const node of scope.nodes) {
+    yield node;
+    if (node.kind === "subProcess") yield* bpmnNodes(node.scope);
+  }
+}
+
+export function findBpmnNode(
+  scope: BpmnScope,
+  id: string,
+): BpmnNode | undefined {
+  for (const node of bpmnNodes(scope)) {
+    if (node.id === id) return node;
+  }
+  return undefined;
+}
 
 interface LocatedNode {
   readonly node: BpmnNode;
@@ -79,7 +111,7 @@ interface LocatedFlow {
 
 function readNode(
   element: Element,
-  context: ReadContext,
+  context: ReadNodeContext,
 ): LocatedNode | undefined {
   if (bpmn(element, "boundaryEvent")) {
     const node = readBoundaryTimer(element, context);
@@ -90,6 +122,31 @@ function readNode(
   if (id === undefined) return;
   const common = ["id", "name"];
   const flowNodeChildren = ["incoming", "outgoing", "documentation"];
+  if (bpmn(element, "subProcess")) {
+    checkAttributes(
+      element,
+      [...common, "triggeredByEvent", "isForCompensation"],
+      issues,
+    );
+    checkChildren(element, [...flowNodeChildren, ...scopeElements], issues);
+    if (xmlBoolean(element, "triggeredByEvent", issues))
+      error(
+        issues,
+        "unsupported-event-subprocess",
+        "An embedded Sub-Process must start through its incoming Sequence Flow",
+        element,
+      );
+    if (xmlBoolean(element, "isForCompensation", issues))
+      error(
+        issues,
+        "unsupported-compensation",
+        "Compensation is outside this profile",
+        element,
+      );
+    context.capabilities.add("embedded-subprocess");
+    const scope = readScope(element, context);
+    return { element, node: { id, kind: "subProcess", scope } };
+  }
   if (bpmn(element, "startEvent") || bpmn(element, "endEvent")) {
     checkAttributes(element, common, issues);
     checkChildren(element, flowNodeChildren, issues);
@@ -353,8 +410,10 @@ function checkNodeFlows(
   } else if (inputs !== 1 || outputs !== 1) {
     error(
       issues,
-      "invalid-task-degree",
-      "A task requires one incoming and one outgoing flow",
+      node.kind === "subProcess"
+        ? "invalid-subprocess-degree"
+        : "invalid-task-degree",
+      "An activity requires one incoming and one outgoing flow",
       element,
     );
   }
@@ -420,14 +479,14 @@ function inspectGraph(
     error(
       issues,
       "invalid-start-count",
-      "An executable process requires exactly one None Start Event",
+      "Each executable scope requires exactly one None Start Event",
       process,
     );
   if (!nodes.some(({ node }) => node.kind === "end"))
     error(
       issues,
       "missing-end",
-      "An executable process requires a None End Event",
+      "Each executable scope requires a None End Event",
       process,
     );
   const edges = new Set<string>();
@@ -439,7 +498,7 @@ function inspectGraph(
       error(
         issues,
         "invalid-flow-reference",
-        "Sequence Flow must connect supported nodes of this process",
+        "Sequence Flow must connect supported nodes within the same scope",
         entry.element,
       );
       continue;
@@ -469,7 +528,7 @@ function inspectGraph(
         error(
           issues,
           "invalid-timer-attachment",
-          "A Boundary Timer must attach to a User Task in this process",
+          "A Boundary Timer must attach to a User Task within the same scope",
           entry.element,
         );
       else if (task.loop !== undefined)
@@ -518,13 +577,13 @@ function inspectGraph(
   );
 }
 
-function requiredCapabilities(
+function collectCapabilities(
+  required: Set<BpmnCapability>,
   nodes: readonly BpmnNode[],
   flows: readonly BpmnFlow[],
   hasFields: boolean,
   hasGraphLoops: boolean,
-): BpmnCapability[] {
-  const required = new Set<BpmnCapability>(["sequence"]);
+): void {
   if (hasFields) required.add("typed-data");
   if (hasGraphLoops) required.add("graph-loop");
   if (flows.some((flow) => flow.condition)) required.add("expressions");
@@ -552,7 +611,35 @@ function requiredCapabilities(
       required.add("expressions");
     }
   }
-  return [...required].sort();
+}
+
+function readScope(process: Element, parent: ReadNodeContext): BpmnScope {
+  const fields = readFields(process, parent);
+  const context = { ...parent, fields: { ...parent.fields, ...fields } };
+  const nodes = children(process).flatMap((element) => {
+    if (
+      element.namespaceURI !== BPMN_NAMESPACE ||
+      !vertexElements.includes(element.localName ?? "")
+    )
+      return [];
+    const read = readNode(element, context);
+    return read ? [read] : [];
+  });
+  const flows = named(process, "sequenceFlow").flatMap((element) => {
+    const read = readFlow(element, context);
+    return read ? [read] : [];
+  });
+  const hasGraphLoops = inspectGraph(process, nodes, flows, context);
+  const parsedNodes = nodes.map(({ node }) => node);
+  const parsedFlows = flows.map(({ flow }) => flow);
+  collectCapabilities(
+    parent.capabilities,
+    parsedNodes,
+    parsedFlows,
+    Object.keys(fields).length > 0,
+    hasGraphLoops,
+  );
+  return { nodes: parsedNodes, flows: parsedFlows, fields };
 }
 
 function readDefinition(
@@ -643,17 +730,7 @@ function readDefinition(
     return;
   }
   checkAttributes(process, ["id", "name", "isExecutable"], issues);
-  checkChildren(
-    process,
-    [
-      ...drawingElements,
-      ...vertexElements,
-      "sequenceFlow",
-      "dataObject",
-      "property",
-    ],
-    issues,
-  );
+  checkChildren(process, scopeElements, issues);
   const processId = required(process, "id", issues);
   return targetNamespace === undefined || processId === undefined
     ? undefined
@@ -726,38 +803,17 @@ export function importBpmn(
   const itemTypes = readItemTypes(root, issues);
   const contextBase = { issues, namespace: targetNamespace, itemTypes };
   const { resources, resourceParameters } = readResources(root, contextBase);
-  const fields = readFields(process, contextBase);
-  const context: ReadContext = {
+  const required = new Set<BpmnCapability>(["sequence"]);
+  const scope = readScope(process, {
     ...contextBase,
-    fields,
+    fields: {},
+    capabilities: required,
     resourceIds: new Set(resources.map(({ id }) => id)),
     resourceParameters,
     language: attr(root, "expressionLanguage"),
-  };
-  const nodes = children(process).flatMap((element) => {
-    if (
-      element.namespaceURI !== BPMN_NAMESPACE ||
-      !vertexElements.includes(element.localName ?? "")
-    )
-      return [];
-    const read = readNode(element, context);
-    return read ? [read] : [];
   });
-  const flows = named(process, "sequenceFlow").flatMap((element) => {
-    const read = readFlow(element, context);
-    return read ? [read] : [];
-  });
-  const hasGraphLoops = inspectGraph(process, nodes, flows, context);
   if (issues.length > 0) return { status: "invalid", diagnostics: issues };
-
-  const parsedNodes = nodes.map(({ node }) => node);
-  const parsedFlows = flows.map(({ flow }) => flow);
-  const capabilities = requiredCapabilities(
-    parsedNodes,
-    parsedFlows,
-    Object.keys(fields).length > 0,
-    hasGraphLoops,
-  );
+  const capabilities = [...required].sort();
   if (options.availableCapabilities) {
     for (const capability of capabilities) {
       if (!options.availableCapabilities.has(capability))
@@ -781,9 +837,7 @@ export function importBpmn(
           element.namespaceURI === BPMN_DI_NAMESPACE &&
           element.localName === "BPMNDiagram",
       ),
-      nodes: parsedNodes,
-      flows: parsedFlows,
-      fields,
+      ...scope,
       resources,
       requiredCapabilities: capabilities,
     },

@@ -3,18 +3,22 @@ import type {
   BpmnFlow,
   BpmnModel,
   BpmnNode,
+  BpmnScope,
 } from "@getriebe/bpmn";
 import { type Arc, PetriNet, type TransitionDefinition } from "@getriebe/petri";
 
 export interface CheckStep {
   readonly elementId: string;
+  readonly scopeId?: string;
   readonly flowId?: string;
   readonly outcome?:
     | "repeat"
     | "skip"
     | "no-route"
     | "round-opened"
-    | "round-published";
+    | "round-published"
+    | "scope-entered"
+    | "scope-completed";
   readonly reviewCount?: number;
   readonly approvals?: number;
 }
@@ -23,6 +27,7 @@ export interface Action {
   readonly step: CheckStep;
   readonly abstract: boolean;
   readonly endsPath: boolean;
+  readonly emptyPlaces: readonly string[];
 }
 
 export interface Program {
@@ -65,26 +70,54 @@ function readsAllOf(
 }
 
 export function compile(model: BpmnModel, liveTokenLimit: number): Program {
-  const incoming = groupFlows(model.flows, "target");
-  const outgoing = groupFlows(model.flows, "source");
-  const places = [initialPlace, ...model.flows.map(flowPlace)];
+  const places: string[] = [];
+  const actions = new Map<string, Action>();
+  const transitions: TransitionDefinition[] = [];
+  const domainComplete = compileScope(
+    model,
+    { places, actions, transitions, liveTokenLimit },
+    initialPlace,
+  );
+  return {
+    net: new PetriNet({ places, transitions }),
+    places,
+    actions,
+    domainComplete,
+  };
+}
+
+interface Compilation {
+  readonly places: string[];
+  readonly actions: Map<string, Action>;
+  readonly transitions: TransitionDefinition[];
+  readonly liveTokenLimit: number;
+}
+
+function compileScope(
+  scope: BpmnScope,
+  compilation: Compilation,
+  entry: string,
+  scopeId?: string,
+): boolean {
+  const { places, actions, transitions, liveTokenLimit } = compilation;
+  let domainComplete = true;
+  const incoming = groupFlows(scope.flows, "target");
+  const outgoing = groupFlows(scope.flows, "source");
+  places.push(entry, ...scope.flows.map(flowPlace));
   const timers = new Map(
-    model.nodes.flatMap((node) =>
+    scope.nodes.flatMap((node) =>
       node.kind === "boundaryTimer" ? [[node.attachedTo, node] as const] : [],
     ),
   );
-  const actions = new Map<string, Action>();
-  const transitions: TransitionDefinition[] = [];
   const directDecisions = new Map<
     string,
     { field: string; accepted: string; denied: string }
   >();
-  let domainComplete = true;
-  for (const node of model.nodes) {
+  for (const node of scope.nodes) {
     if (node.kind !== "userTask" || node.multiInstance === undefined) continue;
     const continuation = outgoing.get(node.id)?.[0];
     if (continuation === undefined) continue;
-    const gateway = model.nodes.find(({ id }) => id === continuation.target);
+    const gateway = scope.nodes.find(({ id }) => id === continuation.target);
     const field = node.multiInstance.outputCollection.target;
     if (
       gateway?.kind !== "xor" ||
@@ -105,16 +138,17 @@ export function compile(model: BpmnModel, liveTokenLimit: number): Program {
     const flows = outgoing.get(elementId) ?? [];
     const inputs =
       node.kind === "start"
-        ? [initialPlace]
+        ? [entry]
         : (incoming.get(elementId) ?? []).map(flowPlace);
     const outputs = flows.map(flowPlace);
-    const endsPath = node.kind === "end";
+    const endsPath = node.kind === "end" && scopeId === undefined;
     function add(
       before: readonly (string | Arc)[],
       after: readonly (string | Arc)[],
       detail: Omit<CheckStep, "elementId"> = {},
       abstract = false,
       sourceElement = elementId,
+      emptyPlaces: readonly string[] = [],
     ): void {
       const id = `transition:${transitions.length}`;
       transitions.push({
@@ -127,13 +161,44 @@ export function compile(model: BpmnModel, liveTokenLimit: number): Program {
         ),
       });
       actions.set(id, {
-        step: { elementId: sourceElement, ...detail },
+        step: {
+          elementId: sourceElement,
+          ...(scopeId === undefined ? {} : { scopeId }),
+          ...detail,
+        },
         abstract,
         endsPath,
+        emptyPlaces,
       });
     }
 
     if (node.kind === "boundaryTimer") return;
+    if (node.kind === "subProcess") {
+      const waiting = `scope:${node.id}`;
+      const childEntry = `scope-start:${node.id}`;
+      places.push(waiting);
+      add(
+        inputs,
+        [waiting, childEntry],
+        { outcome: "scope-entered" },
+        false,
+        elementId,
+        [waiting],
+      );
+      const firstChildPlace = places.length;
+      domainComplete =
+        compileScope(node.scope, compilation, childEntry, node.id) &&
+        domainComplete;
+      add(
+        [waiting],
+        outputs,
+        { outcome: "scope-completed" },
+        false,
+        elementId,
+        places.slice(firstChildPlace),
+      );
+      return;
+    }
     if (node.kind === "userTask" && node.multiInstance !== undefined) {
       const keys = Object.keys(node.multiInstance.roleByItem).length;
       const largest = Math.min(keys, liveTokenLimit, maxReviewItems);
@@ -269,11 +334,6 @@ export function compile(model: BpmnModel, liveTokenLimit: number): Program {
     add(inputs, outputs);
   }
 
-  for (const node of model.nodes) compileNode(node);
-  return {
-    net: new PetriNet({ places, transitions }),
-    places,
-    actions,
-    domainComplete,
-  };
+  for (const node of scope.nodes) compileNode(node);
+  return domainComplete;
 }
