@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { decodeProcessData } from "@getriebe/process-values";
+import { splitCalledElementId } from "@getriebe/workflow";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { test, vi } from "vitest";
@@ -10,8 +12,10 @@ import {
   signIn,
 } from "../../server-test/support/http-client.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
+import { compileVersion } from "../src/instances/execution.ts";
 import type { CallEvent } from "../src/instances/repository.ts";
 import { processTimer } from "../src/instances/timer-worker.ts";
+import { getModelVersion } from "../src/models/versions.ts";
 import { defineEffectServiceHandler } from "../src/services/handlers.ts";
 import { createServer, listen, openStorage } from "./fixture.ts";
 
@@ -24,6 +28,14 @@ const target = readFileSync(
   "utf8",
 );
 const namespace = "urn:getriebe:call-example:review";
+const errorCaller = readFileSync(
+  new URL("../examples/call-error-request.bpmn", import.meta.url),
+  "utf8",
+);
+const errorTarget = readFileSync(
+  new URL("../examples/call-error-review.bpmn", import.meta.url),
+  "utf8",
+);
 
 const middleNamespace = "urn:getriebe:call-example:middle";
 const middleModel = caller
@@ -739,5 +751,206 @@ durableStorageSuite("Effect Call Activity", (storage) => {
         new Set([leaf.versionId, middle.versionId]),
       );
     });
+  });
+});
+
+durableStorageSuite("Explicit BPMN Error", (storage) => {
+  test("runs both separately deployed BPMN models directly and through HTTP", async (t) => {
+    const { transactions, close } = await openStorage(await storage(t));
+    t.onTestFinished(close);
+    const { origin } = await listen(t, { transactions });
+    const admin = await signIn(origin, "admin");
+    const requester = await signIn(origin, "requester");
+    const reviewer = await signIn(origin, "reviewer");
+    const targetDeployment = await deploy(admin, errorTarget);
+    const callerDeployment = await deploy(admin, errorCaller);
+    const [target, caller] = await Effect.runPromise(
+      transactions.run((tx) =>
+        Effect.all([
+          getModelVersion(tx, targetDeployment.versionId),
+          getModelVersion(tx, callerDeployment.versionId),
+        ]),
+      ),
+    );
+    assert.ok(target && caller);
+    assert.ok(target.definition.requiredCapabilities.includes("bpmn-error"));
+    assert.ok(caller.definition.requiredCapabilities.includes("bpmn-error"));
+    const workflow = compileVersion(
+      caller,
+      undefined,
+      new Map([[target.id, target]]),
+    );
+
+    for (const [amount, expected] of [
+      ["10", "Check"],
+      ["-1", "Resolve"],
+    ] as const) {
+      let rootData = decodeProcessData(caller.definition.fields, {
+        requestAmount: amount,
+      });
+      let instance = workflow.start();
+      let returns = 0;
+      let errors = 0;
+      for (let step = 0; step < 40; step++) {
+        const next = workflow.advance(instance, rootData);
+        if (next.instance === instance) break;
+        instance = next.instance;
+        if (next.callReturn !== undefined) {
+          returns++;
+          rootData = { ...rootData, ...next.dataUpdates };
+        }
+        if (next.modeledError !== undefined) {
+          errors++;
+          assert.equal(next.modeledError.errorCode, "REVIEW_NOT_AVAILABLE");
+          assert.equal(next.modeledError.handlerNodeId, "CatchReviewError");
+          assert.equal(
+            splitCalledElementId(next.modeledError.throwNodeId)?.elementId,
+            "ThrowReviewError",
+          );
+          assert.equal(next.dataUpdates, undefined);
+        }
+        const review = instance.activities.find(
+          (activity) =>
+            splitCalledElementId(activity.nodeId)?.elementId === "Check",
+        );
+        if (review?.scopeExecutionId !== undefined) {
+          instance = workflow.writeScopeData(
+            workflow.completeActivity(instance, review.id).instance,
+            review.scopeExecutionId,
+            { reviewApproved: { kind: "boolean", value: true } },
+          );
+        }
+      }
+      assert.equal(instance.status, "running");
+      assert.deepEqual(
+        instance.activities.map(({ nodeId }) => nodeId),
+        [expected],
+      );
+      assert.deepEqual(instance.scopeExecutions, []);
+      assert.equal(returns, amount === "10" ? 1 : 0);
+      assert.equal(errors, amount === "10" ? 0 : 1);
+      assert.equal(
+        rootData.requestApproved?.value,
+        amount === "10" ? true : undefined,
+      );
+
+      const { id } = await start(requester, callerDeployment, amount);
+      const reviews = await tasks(reviewer, id);
+      if (amount === "10") {
+        const [review] = reviews;
+        assert.equal(reviews.length, 1);
+        assert.ok(review);
+        assert.equal(review.versionId, targetDeployment.versionId);
+        await finish(reviewer, review.id, { approved: true });
+      } else assert.deepEqual(reviews, []);
+      const [followup, duplicate] = await tasks(requester, id);
+      assert.equal(duplicate, undefined);
+      assert.ok(followup);
+      assert.equal(followup.bpmnElementId, expected);
+      const current = await getInstance(admin, id);
+      assert.deepEqual(
+        current.data,
+        amount === "10"
+          ? { requestAmount: amount, requestApproved: true }
+          : { requestAmount: amount },
+      );
+      assert.deepEqual(current.issues, []);
+      assert.deepEqual(
+        current.callHistory?.map(({ event }) => event),
+        ["started", amount === "10" ? "returned" : "withdrawn"],
+      );
+      await finish(requester, followup.id, {});
+      assert.equal((await getInstance(admin, id)).status, "completed");
+    }
+  });
+
+  test("reports invalid Error Events consistently in preflight and deployment", async (t) => {
+    const { origin } = await listen(t, { storage: await storage(t) });
+    const admin = await signIn(origin, "admin");
+    await deploy(admin, errorTarget);
+    for (const [xml, code] of [
+      [
+        errorCaller.replace(
+          'errorRef="RequestReviewError"',
+          'errorRef="ReviewRejection"',
+        ),
+        "invalid-error-reference",
+      ],
+      [
+        errorCaller.replace('errorRef="RequestReviewError"', ""),
+        "unsupported-error-catch-all",
+      ],
+      [
+        errorCaller.replace(
+          'errorCode="REVIEW_NOT_AVAILABLE"',
+          'errorCode="  "',
+        ),
+        "invalid-error-code",
+      ],
+      [
+        errorCaller.replace('errorCode="REVIEW_NOT_AVAILABLE"', ""),
+        "invalid-error-code",
+      ],
+      [
+        errorCaller.replace(
+          'errorCode="REVIEW_NOT_AVAILABLE"',
+          'errorCode="REVIEW_NOT_AVAILABLE" structureRef="xsd:string"',
+        ),
+        "unsupported-error-payload",
+      ],
+      [
+        errorCaller.replace(
+          'attachedToRef="CallReview"',
+          'attachedToRef="Check"',
+        ),
+        "invalid-error-attachment",
+      ],
+      [
+        errorCaller.replace('cancelActivity="true"', 'cancelActivity="false"'),
+        "unsupported-error-event",
+      ],
+      [
+        errorCaller.replace(
+          "</bpmn:boundaryEvent>",
+          `</bpmn:boundaryEvent>
+        <bpmn:boundaryEvent id="DuplicateCatch" attachedToRef="CallReview">
+          <bpmn:errorEventDefinition errorRef="RequestReviewError" />
+        </bpmn:boundaryEvent>`,
+        ),
+        "duplicate-error-handler",
+      ],
+    ] as const) {
+      const validation = await validate(admin, xml);
+      assert.equal(validation.deployable, false, code);
+      assert.ok(
+        validation.diagnostics.some(
+          (issue) =>
+            issue.code === code &&
+            issue.elementId ===
+              (code === "duplicate-error-handler"
+                ? "DuplicateCatch"
+                : "CatchReviewError"),
+        ),
+        JSON.stringify(validation.diagnostics),
+      );
+      const rejected = await json<{ validation: Report }>(
+        await admin("POST", "/deployments", xml),
+        422,
+      );
+      assert.deepEqual(rejected.validation, validation);
+    }
+    const mismatch = errorCaller.replace(
+      'errorCode="REVIEW_NOT_AVAILABLE"',
+      'errorCode="review_not_available"',
+    );
+    assert.equal((await validate(admin, mismatch)).deployable, true);
+    const published = await deploy(admin, mismatch);
+    const { id } = await start(admin, published, "-1");
+    assert.deepEqual(await tasks(admin, id), []);
+    assert.ok(
+      (await getInstance(admin, id)).issues.some(
+        ({ bpmnElementId }) => bpmnElementId === "ThrowReviewError",
+      ),
+    );
   });
 });

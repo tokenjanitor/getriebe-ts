@@ -5,7 +5,7 @@ import {
   bpmnNodes,
   checkDecisionInterchange,
   importBpmn,
-  scriptTaskCapability,
+  nodeUsesCapability,
 } from "@getriebe/bpmn";
 import {
   type BehavioralCheck,
@@ -101,23 +101,17 @@ export async function inspectModel(
   const unavailable: Diagnostic[] = imported.model.requiredCapabilities
     .filter((capability) => !availableCapabilities.has(capability))
     .flatMap((capability): Diagnostic[] => {
-      const ids =
-        capability === "script-task-expression" ||
-        capability === "script-task-javascript"
-          ? [...bpmnNodes(imported.model)]
-              .filter(
-                (node) =>
-                  node.kind === "scriptTask" &&
-                  scriptTaskCapability(node.scriptFormat) === capability,
-              )
-              .map(({ id }) => id)
-          : [imported.model.processId];
-      return ids.map((elementId) => ({
-        severity: "error",
-        code: "missing-capability",
-        message: `Configured runtime lacks ${capability}`,
-        elementId,
-      }));
+      const ids = [...bpmnNodes(imported.model)]
+        .filter((node) => nodeUsesCapability(node, capability))
+        .map(({ id }) => id);
+      return (ids.length === 0 ? [imported.model.processId] : ids).map(
+        (elementId) => ({
+          severity: "error",
+          code: "missing-capability",
+          message: `Configured runtime lacks ${capability}`,
+          elementId,
+        }),
+      );
     });
 
   return {

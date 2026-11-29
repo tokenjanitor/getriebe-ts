@@ -201,6 +201,7 @@ export const capabilityIds = [
   "parallel-multi-instance",
   "embedded-subprocess",
   "call-activity",
+  "bpmn-error",
   "business-rule-task",
   "script-task-expression",
   "script-task-javascript",

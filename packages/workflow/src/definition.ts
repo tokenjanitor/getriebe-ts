@@ -108,6 +108,12 @@ export type WorkflowNode = FlowNode &
         readonly durationMs: number;
       }
     | { readonly kind: "terminateEnd" }
+    | { readonly kind: "errorEnd"; readonly errorCode: string }
+    | {
+        readonly kind: "boundaryError";
+        readonly attachedTo: string;
+        readonly errorCode: string;
+      }
     | {
         readonly kind: "boundaryTimer";
         readonly attachedTo: string;
@@ -144,6 +150,7 @@ export type WorkflowDefinitionErrorCode =
   | "invalid-activity"
   | "invalid-timer"
   | "invalid-call-binding"
+  | "invalid-bpmn-error"
   | "invalid-multi-instance"
   | "disconnected";
 
@@ -202,6 +209,12 @@ type Step =
       readonly transitionId: string;
     }
   | {
+      readonly kind: "throw-error";
+      readonly nodeId: string;
+      readonly transitionId: string;
+      readonly errorCode: string;
+    }
+  | {
       readonly kind: "script";
       readonly nodeId: string;
       readonly inputPlace: string;
@@ -258,6 +271,13 @@ export interface ScopePlan {
   readonly parentNodeId?: string;
   readonly call?: Pick<WorkflowCallActivity, "inputs" | "outputs"> & {
     readonly targetVersionId: string;
+    readonly errorHandlers: ReadonlyMap<
+      string,
+      {
+        readonly eventId: string;
+        readonly transitionId: string;
+      }
+    >;
   };
   readonly waiting: string;
   readonly timer?: TimerPlan;
@@ -436,6 +456,8 @@ function compileScope(
       kind !== "xor" &&
       kind !== "and" &&
       kind !== "boundaryTimer" &&
+      kind !== "boundaryError" &&
+      kind !== "errorEnd" &&
       kind !== "intermediateTimer" &&
       kind !== "terminateEnd" &&
       kind !== "subProcess" &&
@@ -525,9 +547,18 @@ function compileScope(
         "Terminate End Event requires an embedded Sub-Process",
         id,
       );
-    if (kind === "end" || kind === "terminateEnd") {
+    if (
+      (node.kind === "errorEnd" || node.kind === "boundaryError") &&
+      (typeof node.errorCode !== "string" || node.errorCode.trim() === "")
+    )
+      throw new WorkflowDefinitionError(
+        "invalid-bpmn-error",
+        "Expected an explicit nonempty BPMN Error code",
+        id,
+      );
+    if (kind === "end" || kind === "terminateEnd" || kind === "errorEnd") {
       hasEnd = true;
-      if (owner === undefined) endIds.add(id);
+      if (kind === "end" && owner === undefined) endIds.add(id);
     }
     nodes.set(id, { node, incoming: [], outgoing: [] });
   }
@@ -572,9 +603,17 @@ function compileScope(
 
   for (const { node, incoming, outgoing } of nodes.values()) {
     const expectedIn =
-      node.kind === "start" || node.kind === "boundaryTimer" ? 0 : 1;
+      node.kind === "start" ||
+      node.kind === "boundaryTimer" ||
+      node.kind === "boundaryError"
+        ? 0
+        : 1;
     const expectedOut =
-      node.kind === "end" || node.kind === "terminateEnd" ? 0 : 1;
+      node.kind === "end" ||
+      node.kind === "terminateEnd" ||
+      node.kind === "errorEnd"
+        ? 0
+        : 1;
     const gateway = node.kind === "xor" || node.kind === "and";
     if (
       gateway
@@ -632,33 +671,56 @@ function compileScope(
       readonly flow: SequenceFlow;
     }
   >();
+  const handlers = new Map<
+    string,
+    Map<string, { id: string; flow: SequenceFlow }>
+  >();
   for (const { node, outgoing } of nodes.values()) {
-    if (node.kind !== "boundaryTimer") continue;
+    if (node.kind !== "boundaryTimer" && node.kind !== "boundaryError")
+      continue;
     const attached = graph.get(node.attachedTo);
     const flow = outgoing[0];
-    if (
-      (attached?.node.kind !== "userTask" &&
-        attached?.node.kind !== "subProcess" &&
-        attached?.node.kind !== "callActivity") ||
-      attached.node.loop !== undefined ||
-      attached.node.multiInstance !== undefined ||
-      timers.has(node.attachedTo) ||
-      flow === undefined ||
-      !Number.isSafeInteger(node.durationMs) ||
-      node.durationMs <= 0 ||
-      node.durationMs > MAX_TIMER_DURATION_MS
-    ) {
-      throw new WorkflowDefinitionError(
-        "invalid-timer",
-        "Expected one positive fixed-duration timer on an eligible User Task, embedded Sub-Process or Call Activity",
-        node.id,
-      );
+    if (node.kind === "boundaryError") {
+      const codes = handlers.get(node.attachedTo) ?? new Map();
+      if (
+        attached?.node.kind !== "callActivity" ||
+        flow === undefined ||
+        codes.has(node.errorCode)
+      )
+        throw new WorkflowDefinitionError(
+          "invalid-bpmn-error",
+          "Expected a distinct BPMN Error code on a local Call Activity",
+          node.id,
+        );
+      codes.set(node.errorCode, { id: node.id, flow });
+      handlers.set(node.attachedTo, codes);
+    } else {
+      if (
+        (attached?.node.kind !== "userTask" &&
+          attached?.node.kind !== "subProcess" &&
+          attached?.node.kind !== "callActivity") ||
+        attached.node.loop !== undefined ||
+        attached.node.multiInstance !== undefined ||
+        timers.has(node.attachedTo) ||
+        flow === undefined ||
+        !Number.isSafeInteger(node.durationMs) ||
+        node.durationMs <= 0 ||
+        node.durationMs > MAX_TIMER_DURATION_MS
+      ) {
+        throw new WorkflowDefinitionError(
+          "invalid-timer",
+          "Expected one positive fixed-duration timer on an eligible User Task, embedded Sub-Process or Call Activity",
+          node.id,
+        );
+      }
+      timers.set(node.attachedTo, {
+        id: node.id,
+        durationMs: node.durationMs,
+        flow,
+      });
     }
-    timers.set(node.attachedTo, {
-      id: node.id,
-      durationMs: node.durationMs,
-      flow,
-    });
+    if (attached === undefined)
+      throw new TypeError("Missing Boundary Event attachment");
     const attachment = {
       id: node.id,
       source: node.attachedTo,
@@ -755,12 +817,20 @@ function compileScope(
   }
 
   for (const { node, incoming, outgoing } of nodes.values()) {
-    if (node.kind === "boundaryTimer") continue;
+    if (node.kind === "boundaryTimer" || node.kind === "boundaryError")
+      continue;
     const nodeId = node.id;
     const inputs =
       node.kind === "start" ? [entryPlace] : incoming.map(flowPlace);
     const outputs = outgoing.map(flowPlace);
-    if (node.kind === "terminateEnd") {
+    if (node.kind === "errorEnd") {
+      steps.push({
+        kind: "throw-error",
+        nodeId,
+        errorCode: node.errorCode,
+        transitionId: addTransition(inputs, []),
+      });
+    } else if (node.kind === "terminateEnd") {
       if (owner === undefined || ownerExit === undefined)
         throw new TypeError("Missing Terminate scope");
       steps.push({
@@ -818,6 +888,20 @@ function compileScope(
                 inputs: node.inputs,
                 outputs: node.outputs,
                 targetVersionId: node.target.id,
+                errorHandlers: new Map(
+                  [...(handlers.get(nodeId) ?? [])].map(
+                    ([code, { id, flow }]) => [
+                      code,
+                      {
+                        eventId: id,
+                        transitionId: addTransition(
+                          [waiting],
+                          [flowPlace(flow)],
+                        ),
+                      },
+                    ],
+                  ),
+                ),
               },
             }
           : {}),

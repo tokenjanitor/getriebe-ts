@@ -136,7 +136,7 @@ function findLoops(
       exits.length !== 1 ||
       !exit ||
       [...body].some((id) =>
-        ["end", "terminateEnd"].includes(vertices.get(id) ?? ""),
+        ["end", "terminateEnd", "errorEnd"].includes(vertices.get(id) ?? ""),
       )
     ) {
       issue(
@@ -516,20 +516,22 @@ export function validateGraph(
   const vertices = new Map<string, VertexKind>(
     nodes.map(({ id, kind }) => [id, kind]),
   );
-  const timers = nodes.filter((node) => node.kind === "boundaryTimer");
-  const timerByTask = new Map(
-    timers.map(({ attachedTo, id }) => [attachedTo, id]),
+  const boundaries = nodes.filter(
+    (node) => node.kind === "boundaryTimer" || node.kind === "boundaryError",
+  );
+  const boundaryByActivity = new Map(
+    boundaries.map(({ attachedTo, id }) => [attachedTo, id]),
   );
   const graphIssue: Issue = (code, message, id) =>
     issue(
       code,
       message,
-      id === undefined ? undefined : (timerByTask.get(id) ?? id),
+      id === undefined ? undefined : (boundaryByActivity.get(id) ?? id),
     );
   // Attachment is a control-flow choice for structure analysis, with no XML Sequence Flow.
   const edges: Edge[] = [
     ...flows,
-    ...timers.map(({ id, attachedTo }) => ({
+    ...boundaries.map(({ id, attachedTo }) => ({
       id: `:${id}`,
       source: attachedTo,
       target: id,
@@ -585,12 +587,14 @@ export function validateGraph(
 
   const loops = findLoops(start, reachable, edges, graph, vertices, graphIssue);
   for (const loop of loops) {
-    for (const timer of timers) {
-      if (loop.body.has(timer.id) !== loop.body.has(timer.attachedTo))
+    for (const boundary of boundaries) {
+      if (loop.body.has(boundary.id) !== loop.body.has(boundary.attachedTo))
         issue(
-          "crossing-timer-loop",
-          "A Boundary Timer must be in the same graph loop as its User Task",
-          timer.id,
+          boundary.kind === "boundaryTimer"
+            ? "crossing-timer-loop"
+            : "crossing-error-loop",
+          "A Boundary Event must be in the same graph loop as its activity",
+          boundary.id,
         );
     }
     checkScope(vertices, edges, loops, loop, graphIssue, checkParallel);

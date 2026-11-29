@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:review="urn:getriebe:error-example:review"
+  targetNamespace="urn:getriebe:error-example:request">
+  <bpmn:import namespace="urn:getriebe:error-example:review" location="call-error-review.bpmn"
+    importType="http://www.omg.org/spec/BPMN/20100524/MODEL" />
+  <bpmn:itemDefinition id="AmountType" structureRef="xsd:decimal" />
+  <bpmn:itemDefinition id="ApprovalType" structureRef="xsd:boolean" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:error id="RequestReviewError" errorCode="REVIEW_NOT_AVAILABLE" />
+  <bpmn:process id="Approval" name="Approval request" isExecutable="true">
+    <bpmn:property id="requestAmount" itemSubjectRef="AmountType" />
+    <bpmn:property id="requestApproved" itemSubjectRef="ApprovalType" />
+    <bpmn:startEvent id="Start" />
+    <bpmn:callActivity id="CallReview" name="Call review" calledElement="review:Approval">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="CallAmount" name="amount" itemSubjectRef="AmountType" />
+        <bpmn:dataOutput id="CallApproved" name="approved" itemSubjectRef="ApprovalType" />
+        <bpmn:inputSet><bpmn:dataInputRefs>CallAmount</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>CallApproved</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>requestAmount</bpmn:sourceRef>
+        <bpmn:targetRef>CallAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>CallApproved</bpmn:sourceRef>
+        <bpmn:targetRef>requestApproved</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    </bpmn:callActivity>
+    <bpmn:boundaryEvent id="CatchReviewError" name="Review unavailable" attachedToRef="CallReview" cancelActivity="true">
+      <bpmn:errorEventDefinition errorRef="RequestReviewError" />
+    </bpmn:boundaryEvent>
+    <bpmn:userTask id="Resolve" name="Resolve review error">
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="Resolved" />
+    <bpmn:sequenceFlow id="HandleError" sourceRef="CatchReviewError" targetRef="Resolve" />
+    <bpmn:sequenceFlow id="ResolveError" sourceRef="Resolve" targetRef="Resolved" />
+    <bpmn:userTask id="Check" name="Acknowledge result">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="ResultInput" name="approved" itemSubjectRef="ApprovalType" />
+        <bpmn:inputSet><bpmn:dataInputRefs>ResultInput</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet />
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>requestApproved</bpmn:sourceRef>
+        <bpmn:targetRef>ResultInput</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="End" />
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="CallReview" />
+    <bpmn:sequenceFlow id="Continue" sourceRef="CallReview" targetRef="Check" />
+    <bpmn:sequenceFlow id="Finish" sourceRef="Check" targetRef="End" />
+  </bpmn:process>
+</bpmn:definitions>

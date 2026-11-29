@@ -12,6 +12,19 @@ export interface BpmnActivityLoop {
   readonly condition: BpmnExpression;
 }
 
+export interface BpmnErrorEnd {
+  readonly id: string;
+  readonly kind: "errorEnd";
+  readonly errorCode: string;
+}
+
+export interface BpmnBoundaryError {
+  readonly id: string;
+  readonly kind: "boundaryError";
+  readonly attachedTo: string;
+  readonly errorCode: string;
+}
+
 export interface BpmnBoundaryTimer {
   readonly id: string;
   readonly kind: "boundaryTimer";
@@ -93,6 +106,8 @@ export interface BpmnDecisionTable {
 
 export type BpmnNode =
   | BpmnCallActivity
+  | BpmnErrorEnd
+  | BpmnBoundaryError
   | BpmnBoundaryTimer
   | BpmnIntermediateTimer
   | { readonly id: string; readonly kind: "terminateEnd" }
@@ -141,6 +156,7 @@ export type BpmnCapability =
   | "sequence"
   | "embedded-subprocess"
   | "call-activity"
+  | "bpmn-error"
   | "xor"
   | "and"
   | "graph-loop"

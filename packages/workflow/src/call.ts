@@ -35,7 +35,7 @@ export function qualifyCallScope(
       ...(node.defaultFlowId === undefined
         ? {}
         : { defaultFlowId: qualify(node.defaultFlowId) }),
-      ...(node.kind === "boundaryTimer"
+      ...(node.kind === "boundaryTimer" || node.kind === "boundaryError"
         ? { attachedTo: qualify(node.attachedTo) }
         : {}),
       ...(node.kind === "subProcess"

@@ -4,6 +4,7 @@ import {
   JAVASCRIPT_SCRIPT_FORMAT,
 } from "@getriebe/expressions";
 import { readDecisionTable } from "./decision.js";
+import { readBoundaryError, readErrorCode } from "./error-event.js";
 import { validateGraph } from "./graph.js";
 import type {
   BpmnCapability,
@@ -92,6 +93,7 @@ interface ReadNodeContext extends ReadContext {
   readonly scriptEvaluators: NonNullable<BpmnImportOptions["scriptEvaluators"]>;
   readonly locations: ReadonlyMap<string, Element>;
   readonly imports: readonly Element[];
+  readonly errors: ReadonlyMap<string, Element>;
   readonly capabilities: Set<BpmnCapability>;
 }
 
@@ -104,6 +106,18 @@ export function scriptTaskCapability(format: string) {
     default:
       return undefined;
   }
+}
+
+export function nodeUsesCapability(
+  node: BpmnNode,
+  capability: BpmnCapability,
+): boolean {
+  return (
+    (capability === "bpmn-error" &&
+      (node.kind === "errorEnd" || node.kind === "boundaryError")) ||
+    (node.kind === "scriptTask" &&
+      scriptTaskCapability(node.scriptFormat) === capability)
+  );
 }
 
 export function* bpmnNodes(
@@ -140,8 +154,22 @@ function readNode(
   context: ReadNodeContext,
 ): LocatedNode | undefined {
   if (bpmn(element, "boundaryEvent")) {
-    const node = readBoundaryTimer(element, context);
+    const node = named(element, "errorEventDefinition").length
+      ? readBoundaryError(element, context)
+      : readBoundaryTimer(element, context);
     return node === undefined ? undefined : { node, element };
+  }
+  if (
+    named(element, "errorEventDefinition").length > 0 &&
+    !bpmn(element, "endEvent")
+  ) {
+    error(
+      context.issues,
+      "unsupported-error-event",
+      "An Error Event must be an Error End Event or an interrupting Error Boundary Event on a Call Activity",
+      element,
+    );
+    return;
   }
   if (bpmn(element, "intermediateCatchEvent")) {
     const node = readIntermediateTimer(element, context);
@@ -180,6 +208,17 @@ function readNode(
   if (bpmn(element, "startEvent") || bpmn(element, "endEvent")) {
     checkAttributes(element, common, issues);
     const start = bpmn(element, "startEvent");
+    if (!start && named(element, "errorEventDefinition").length > 0) {
+      checkChildren(
+        element,
+        [...flowNodeChildren, "errorEventDefinition"],
+        issues,
+      );
+      const errorCode = readErrorCode(element, context);
+      return errorCode === undefined
+        ? undefined
+        : { element, node: { id, kind: "errorEnd", errorCode } };
+    }
     const parent = element.parentNode;
     const supportsTerminate =
       !start && parent?.nodeType === 1 && bpmn(parent as Element, "subProcess");
@@ -605,7 +644,8 @@ function checkNodeFlows(
   if (
     node.kind === "start" ||
     node.kind === "end" ||
-    node.kind === "terminateEnd"
+    node.kind === "terminateEnd" ||
+    node.kind === "errorEnd"
   ) {
     if (
       (node.kind === "start" && (inputs !== 0 || outputs !== 1)) ||
@@ -638,12 +678,14 @@ function checkNodeFlows(
         "Gateway direction disagrees with the supported split or join structure",
         element,
       );
-  } else if (node.kind === "boundaryTimer") {
+  } else if (node.kind === "boundaryTimer" || node.kind === "boundaryError") {
     if (inputs !== 0 || outputs !== 1)
       error(
         issues,
-        "invalid-timer-degree",
-        "A Boundary Timer requires no incoming flow and one outgoing flow",
+        node.kind === "boundaryTimer"
+          ? "invalid-timer-degree"
+          : "invalid-error-event-degree",
+        "A Boundary Event requires no incoming flow and one outgoing flow",
         element,
       );
   } else if (inputs !== 1 || outputs !== 1) {
@@ -723,7 +765,10 @@ function inspectGraph(
     );
   if (
     !nodes.some(
-      ({ node }) => node.kind === "end" || node.kind === "terminateEnd",
+      ({ node }) =>
+        node.kind === "end" ||
+        node.kind === "terminateEnd" ||
+        node.kind === "errorEnd",
     )
   )
     error(
@@ -763,6 +808,7 @@ function inspectGraph(
     outgoing.set(source, outputs);
   }
   const timedTasks = new Set<string>();
+  const errorHandlers = new Map<string, Set<string>>();
   for (const entry of nodes) {
     const { id } = entry.node;
     if (entry.node.kind === "boundaryTimer") {
@@ -800,6 +846,27 @@ function inspectGraph(
           entry.element,
         );
       else timedTasks.add(task.id);
+    }
+    if (entry.node.kind === "boundaryError") {
+      const { attachedTo, errorCode } = entry.node;
+      const activity = ids.get(attachedTo)?.node;
+      const codes = errorHandlers.get(attachedTo) ?? new Set<string>();
+      if (activity?.kind !== "callActivity")
+        error(
+          issues,
+          "invalid-error-attachment",
+          "An Error Boundary Event must attach to a Call Activity in the same scope",
+          entry.element,
+        );
+      else if (codes.has(errorCode))
+        error(
+          issues,
+          "duplicate-error-handler",
+          `More than one Error Boundary Event catches ${errorCode} on ${attachedTo}`,
+          entry.element,
+        );
+      codes.add(errorCode);
+      errorHandlers.set(attachedTo, codes);
     }
     checkNodeFlows(
       entry,
@@ -848,6 +915,8 @@ function collectCapabilities(
     if (node.kind === "serviceTask") required.add("service-task");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");
     if (node.kind === "terminateEnd") required.add("terminate-end");
+    if (node.kind === "errorEnd" || node.kind === "boundaryError")
+      required.add("bpmn-error");
     if (node.kind === "boundaryTimer" || node.kind === "intermediateTimer") {
       required.add(
         node.kind === "boundaryTimer" ? "boundary-timer" : "intermediate-timer",
@@ -954,6 +1023,7 @@ function readDefinition(
         "resource",
         "documentation",
         "category",
+        "error",
       ].includes(element.localName ?? "")
     )
       continue;
@@ -1075,6 +1145,18 @@ export function importBpmn(
     fields: {},
     locations,
     imports: named(root, "import"),
+    errors: new Map(
+      named(root, "error").flatMap((element) => {
+        checkAttributes(
+          element,
+          ["id", "name", "errorCode", "structureRef"],
+          issues,
+        );
+        checkChildren(element, ["documentation"], issues);
+        const id = attr(element, "id");
+        return id === undefined ? [] : [[id, element]];
+      }),
+    ),
     capabilities: required,
     scriptEvaluators: options.scriptEvaluators ?? [],
     resourceIds: new Set(resources.map(({ id }) => id)),
@@ -1112,18 +1194,10 @@ export function importBpmn(
   if (options.availableCapabilities) {
     for (const capability of capabilities) {
       if (options.availableCapabilities.has(capability)) continue;
-      const elements =
-        capability === "script-task-expression" ||
-        capability === "script-task-javascript"
-          ? [...bpmnNodes(scope)]
-              .filter(
-                (node) =>
-                  node.kind === "scriptTask" &&
-                  scriptTaskCapability(node.scriptFormat) === capability,
-              )
-              .map(({ id }) => locations.get(id))
-          : [process];
-      for (const element of elements)
+      const elements = [...bpmnNodes(scope)]
+        .filter((node) => nodeUsesCapability(node, capability))
+        .map(({ id }) => locations.get(id));
+      for (const element of elements.length === 0 ? [process] : elements)
         error(
           issues,
           "missing-capability",

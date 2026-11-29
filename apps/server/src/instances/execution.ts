@@ -228,6 +228,15 @@ function executionIssue(
 ): InstanceIssue {
   const type = `https://tokenjanitor.github.io/getriebe/problems/${failure.code}`;
   switch (failure.code) {
+    case "unhandled-bpmn-error":
+      return {
+        type,
+        title: "Unhandled BPMN Error",
+        detail: failure.errorCode,
+        lastOccurredAt,
+        bpmnElementId:
+          splitCalledElementId(failure.nodeId)?.elementId ?? failure.nodeId,
+      };
     case "deadlock":
       return { type, title: "Workflow is blocked", lastOccurredAt };
     case "firing-rejected":

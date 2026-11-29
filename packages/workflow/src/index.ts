@@ -59,6 +59,11 @@ export { WorkflowDefinitionError } from "./definition.js";
 export type WorkflowFailure =
   | { readonly code: "deadlock" }
   | {
+      readonly code: "unhandled-bpmn-error";
+      readonly nodeId: string;
+      readonly errorCode: string;
+    }
+  | {
       readonly code: "firing-rejected" | "no-matching-route";
       readonly nodeId: string;
     }
@@ -116,8 +121,9 @@ export interface WorkflowScopeTimer extends WorkflowIntermediateTimer {
 
 type ScopeWithdrawal = {
   readonly eventId: string;
-  readonly scopeExecutionId: string;
+  readonly scopeExecutionId?: string;
   readonly boundaryDueAt?: number;
+  readonly errorCode?: string;
   readonly withdrawnActivities: readonly WorkflowActivity[];
   readonly withdrawnTimers: readonly WorkflowIntermediateTimer[];
   readonly withdrawnScopeTimers: readonly WorkflowScopeTimer[];
@@ -317,6 +323,14 @@ export interface WorkflowCallExecution {
   readonly scopeExecutionId?: string;
 }
 
+export interface WorkflowModeledError {
+  readonly errorCode: string;
+  readonly throwNodeId: string;
+  readonly scopeExecutionId?: string;
+  readonly handlerNodeId?: string;
+  readonly handlerExecutionId?: string;
+}
+
 export interface WorkflowAdvance {
   readonly instance: WorkflowInstance;
   readonly executedNodeId?: string;
@@ -328,6 +342,7 @@ export interface WorkflowAdvance {
   readonly script?: WorkflowScriptCompletion;
   readonly callStarted?: WorkflowCallExecution;
   readonly callReturn?: WorkflowCallExecution;
+  readonly modeledError?: WorkflowModeledError;
   readonly termination?: ScopeWithdrawal;
 }
 
@@ -377,6 +392,20 @@ function restoreProgress(value: unknown): Progress {
     if (value.status === "running" || value.status === "completed")
       return { status: value.status };
     if (value.status === "failed" && isRecord(value.failure)) {
+      if (
+        value.failure.code === "unhandled-bpmn-error" &&
+        typeof value.failure.nodeId === "string" &&
+        typeof value.failure.errorCode === "string" &&
+        value.failure.errorCode.trim() !== ""
+      )
+        return {
+          status: "failed",
+          failure: {
+            code: "unhandled-bpmn-error",
+            nodeId: value.failure.nodeId,
+            errorCode: value.failure.errorCode,
+          },
+        };
       if (value.failure.code === "deadlock")
         return { status: "failed", failure: { code: "deadlock" } };
       if (
@@ -532,6 +561,8 @@ export class Workflow {
 
     const enabled = new Set(this.#net.enabledTransitions(state.marking));
     for (const step of this.#steps) {
+      if (step.kind === "throw-error" && enabled.has(step.transitionId))
+        return this.#throwError(instance, state, step);
       if (step.kind === "terminate" && enabled.has(step.transitionId))
         return this.#withdrawScope(instance, state, {
           scopeId: step.scopeId,
@@ -542,7 +573,7 @@ export class Workflow {
     let waitingForInput = false;
     const scopedInputs = new Map<string, ProcessData>();
     for (const step of this.#steps) {
-      if (step.kind === "terminate") continue;
+      if (step.kind === "terminate" || step.kind === "throw-error") continue;
       if (step.kind === "scope") {
         if (
           !enabled.has(step.transitionId) ||
@@ -761,6 +792,90 @@ export class Workflow {
     return this.#fail(state, { code: "deadlock" });
   }
 
+  #throwError(
+    instance: WorkflowInstance,
+    state: State,
+    {
+      nodeId,
+      errorCode,
+    }: Extract<CompiledDefinition["steps"][number], { kind: "throw-error" }>,
+  ): WorkflowAdvance {
+    const owner = this.#scopeByNode.get(nodeId);
+    const origin = instance.scopeExecutions.find(
+      (scope) => scope.nodeId === owner,
+    );
+    const modeledError: WorkflowModeledError = {
+      errorCode,
+      throwNodeId: nodeId,
+      ...(origin === undefined ? {} : { scopeExecutionId: origin.id }),
+    };
+    for (
+      let execution = origin;
+      execution !== undefined;
+      execution = instance.scopeExecutions.find(
+        ({ id }) => id === execution?.parentId,
+      )
+    ) {
+      const handler = this.#scopes
+        .get(execution.nodeId)
+        ?.call?.errorHandlers.get(errorCode);
+      if (handler === undefined) continue;
+      const interrupted = this.#withdrawScope(instance, state, {
+        ...handler,
+        scopeId: execution.nodeId,
+        errorCode,
+      });
+      return {
+        ...interrupted,
+        modeledError: {
+          ...modeledError,
+          handlerNodeId: handler.eventId,
+          handlerExecutionId: execution.id,
+        },
+      };
+    }
+    return {
+      executedNodeId: nodeId,
+      modeledError,
+      instance: this.#newInstance({
+        ...state,
+        progress: {
+          status: "failed",
+          failure: { code: "unhandled-bpmn-error", nodeId, errorCode },
+        },
+        marking: this.#net.clearPlaces(
+          state.marking,
+          new Set(state.marking.snapshot().places.map(({ place }) => place)),
+        ),
+        deadlines: new Map(),
+        rounds: new Map(),
+        loopIterations: new Map(),
+      }),
+      termination: {
+        eventId: nodeId,
+        errorCode,
+        withdrawnActivities: instance.activities,
+        withdrawnTimers: instance.intermediateTimers,
+        withdrawnScopeTimers: instance.scopeTimers,
+        withdrawnCalls: instance.scopeExecutions.flatMap(
+          ({ id, nodeId, targetVersionId, parentId }) =>
+            targetVersionId === undefined
+              ? []
+              : [
+                  {
+                    nodeId,
+                    executionId: id,
+                    targetVersionId,
+                    ...(parentId === undefined
+                      ? {}
+                      : { scopeExecutionId: parentId }),
+                  },
+                ],
+        ),
+      },
+    };
+  }
+
   #withdrawScope(
     instance: WorkflowInstance,
     state: State,
@@ -769,9 +884,11 @@ export class Workflow {
       readonly eventId: string;
       readonly transitionId: string;
       readonly boundaryDueAt?: number;
+      readonly errorCode?: string;
     },
   ): WorkflowAdvance {
-    const { scopeId, eventId, transitionId, boundaryDueAt } = transition;
+    const { scopeId, eventId, transitionId, boundaryDueAt, errorCode } =
+      transition;
     const scope = this.#scopes.get(scopeId);
     const execution = instance.scopeExecutions.find(
       ({ nodeId }) => nodeId === scopeId,
@@ -845,6 +962,7 @@ export class Workflow {
         eventId,
         scopeExecutionId: execution.id,
         ...(boundaryDueAt === undefined ? {} : { boundaryDueAt }),
+        ...(errorCode === undefined ? {} : { errorCode }),
         withdrawnScopeTimers,
         ...(withdrawnCalls.length === 0 ? {} : { withdrawnCalls }),
         withdrawnActivities: instance.activities.filter(({ nodeId }) =>
@@ -1328,7 +1446,10 @@ export class Workflow {
     const isConsistent =
       progress.status === "completed"
         ? reachedEnds.length > 0 && marking.size === 0
-        : marking.size > 0;
+        : progress.status === "failed" &&
+            progress.failure.code === "unhandled-bpmn-error"
+          ? marking.size === 0
+          : marking.size > 0;
     if (!isConsistent)
       throw new TypeError(
         "Workflow snapshot progress does not match its state",

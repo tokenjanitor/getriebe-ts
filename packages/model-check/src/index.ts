@@ -208,7 +208,10 @@ export function checkModelBehavior(
     calls.targetVersionIds.length === 0
       ? {}
       : { targetVersionIds: calls.targetVersionIds };
-  if (limits.maxStates === 0 || calls.unresolved) {
+  const usesErrors = nodes.some(
+    ({ kind }) => kind === "errorEnd" || kind === "boundaryError",
+  );
+  if (limits.maxStates === 0 || calls.unresolved || usesErrors) {
     return {
       checkerVersion,
       behavioralChecks: properties.map((property) =>
@@ -217,7 +220,9 @@ export function checkModelBehavior(
           "not_checked",
           calls.unresolved
             ? "The Call Activity chain requires bound target versions"
-            : "Behavior check was disabled",
+            : usesErrors
+              ? "BPMN Error routes are outside this behavior check"
+              : "Behavior check was disabled",
         ),
       ),
       exploredStates: 0,
