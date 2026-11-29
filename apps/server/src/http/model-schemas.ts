@@ -34,6 +34,7 @@ const counterexample = Schema.Struct({
     }),
   ),
   elementId: Schema.optionalKey(Schema.String),
+  scopeId: Schema.optionalKey(Schema.String),
 });
 
 const behavioralCheck = Schema.Struct({

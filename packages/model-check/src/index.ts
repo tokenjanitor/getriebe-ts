@@ -31,6 +31,7 @@ export interface Counterexample {
   readonly kind: "concrete" | "abstract";
   readonly steps: readonly CheckStep[];
   readonly elementId?: string;
+  readonly scopeId?: string;
 }
 
 export interface BehavioralCheck {
@@ -55,6 +56,7 @@ export interface BehaviorDiagnostic {
   readonly code: string;
   readonly message: string;
   readonly elementId?: string;
+  readonly scopeId?: string;
 }
 
 const assumptions = Object.freeze([
@@ -185,7 +187,13 @@ export function checkModelBehavior(
       closed: false,
     };
   }
-  const search = explore(compile(model, limits.maxLiveTokens), limits);
+  const program = compile(model, limits.maxLiveTokens);
+  const search = explore(program, limits);
+  const scopePlaces = [...program.scopePlaces].sort(
+    ([, one], [, other]) => other.depth - one.depth,
+  );
+  const activeScope = (state: State) =>
+    scopePlaces.find(([place]) => state.marking.count(place) > 0)?.[1];
   const all = pathsFrom(search.initial, false);
   const exact = pathsFrom(search.initial, true);
   const blocked = search.states.filter(
@@ -208,11 +216,16 @@ export function checkModelBehavior(
     const concrete = isConcrete(witness);
     const steps = trace(concrete ? exact : all, state);
     if (step !== undefined) steps.push(step);
-    const elementId = steps.at(-1)?.elementId;
+    const last = steps.at(-1);
+    const blockedScope =
+      step === undefined ? activeScope(state)?.scopeId : undefined;
+    const elementId = blockedScope ?? last?.elementId;
+    const scopeId = blockedScope ?? last?.scopeId;
     return {
       kind: concrete ? "concrete" : "abstract",
       steps,
       ...(elementId === undefined ? {} : { elementId }),
+      ...(scopeId === undefined ? {} : { scopeId }),
     };
   }
 
@@ -269,6 +282,10 @@ export function checkModelBehavior(
       ? deadlocks
       : search.states
           .filter((state) => !optionFrom.has(state))
+          .sort(
+            (one, other) =>
+              (activeScope(other)?.depth ?? 0) - (activeScope(one)?.depth ?? 0),
+          )
           .map((state) => ({ state }));
   let completion = universal(
     "option-to-complete",
@@ -290,13 +307,24 @@ export function checkModelBehavior(
     ? nodes.find(({ id }) => !possibleNodes.has(id))
     : undefined;
   const missingExample = nodes.find(({ id }) => !knownNodes.has(id));
+  const unreachableScopeId =
+    unreachable === undefined
+      ? undefined
+      : program.nodeScopes.get(unreachable.id);
   const executable =
     unreachable !== undefined
       ? check(
           "element-executability",
           "violated",
           "An executable element is unreachable in the closed control-flow graph",
-          { kind: "concrete", steps: [], elementId: unreachable.id },
+          {
+            kind: "concrete",
+            steps: [],
+            elementId: unreachable.id,
+            ...(unreachableScopeId === undefined
+              ? {}
+              : { scopeId: unreachableScopeId }),
+          },
         )
       : missingExample !== undefined
         ? check(
@@ -369,6 +397,7 @@ export function deploymentDecision(
   for (const check of report?.behavioralChecks ?? []) {
     if (check.result === "proven") continue;
     const elementId = check.counterexample?.elementId;
+    const scopeId = check.counterexample?.scopeId;
     diagnostics.push({
       severity:
         check.result === "violated" && check.counterexample?.kind === "concrete"
@@ -377,6 +406,7 @@ export function deploymentDecision(
       code: `behavior-${check.property}-${check.result}`,
       message: check.message,
       ...(elementId === undefined ? {} : { elementId }),
+      ...(scopeId === undefined ? {} : { scopeId }),
     });
   }
   return {

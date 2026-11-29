@@ -1,6 +1,7 @@
 import { Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
+import { activityData } from "../instances/data.ts";
 import { compileVersion } from "../instances/execution.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
@@ -41,11 +42,17 @@ export const retryServiceExecution = Effect.fn("ServiceTask.retryExecution")(
     const version = yield* getModelVersion(tx, execution.versionId);
     const workflow =
       version && compileVersion(version).restore(instance.workflowSnapshot);
-    if (
-      workflow?.status !== "running" ||
-      !workflow.activities.some(({ id }) => id === execution.activityId)
-    )
+    const active = workflow?.activities.find(
+      ({ id }) => id === execution.activityId,
+    );
+    if (workflow?.status !== "running" || !active)
       return yield* new ServiceRetryRejected({ reason: "service-not-active" });
-    return yield* retryServiceTask(tx, execution, actor, instance);
+    return yield* retryServiceTask(
+      tx,
+      execution,
+      actor,
+      instance,
+      activityData(instance, workflow, active.scopeExecutionId),
+    );
   },
 );

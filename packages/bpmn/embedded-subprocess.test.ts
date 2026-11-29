@@ -149,3 +149,33 @@ test.each([
     );
   },
 );
+
+test("rejects a write in a parallel scope to data read by a nested review", () => {
+  const xml = readFileSync(
+    new URL(
+      "../../apps/server/test/fixtures/nested-review-with-evidence.bpmn",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const changed = xml
+    .replace(
+      'name="note" itemSubjectRef="ReviewKind"',
+      'name="note" itemSubjectRef="OrderAmount"',
+    )
+    .replace(
+      "<bpmn:targetRef>evidenceNote</bpmn:targetRef>",
+      "<bpmn:targetRef>amount</bpmn:targetRef>",
+    );
+  const result = importBpmn(changed);
+  assert.equal(result.status, "invalid");
+  assert.ok(
+    result.diagnostics.some(
+      ({ code, elementId, scopeId }) =>
+        code === "concurrent-multi-instance-input-write" &&
+        elementId === "checkEvidence" &&
+        scopeId === "evidenceRound",
+    ),
+    JSON.stringify(result),
+  );
+});

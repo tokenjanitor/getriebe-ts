@@ -448,3 +448,28 @@ Docker build on each push to `main`. A manual run builds both `linux/amd64`
 and `linux/arm64` and exports an OCI archive. To publish to GHCR, run the
 workflow on `main` with `publish` enabled. The run summary reports the image
 digest for deployment.
+
+### Embedded Sub-Process recovery evidence
+
+Task summaries, task history and service task summaries can carry a
+`scopePath` from the outermost active Sub-Process to the task's scope.
+Each entry contains its opaque execution `id` and `bpmnElementId`. The
+public process instance ID stays the same across review rounds. Instance
+data shows process-level values. Local values are saved in the workflow
+snapshot while their scope is active. Existing task and service history
+retains its recorded inputs and results under the same permissions.
+
+The nested recovery test runs against SQLite and PostgreSQL. It restarts
+with a partial review and an open timer, checks the restored scope and task
+identities, exercises the timeout path, rejects a stale completion after
+re-entry, and completes both votes concurrently in the next round.
+
+Install [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0)
+and run `pnpm --filter @getriebe/server verify:embedded-subprocess` from the
+repository. The model represents two entry rounds, two nested scopes, two
+internal review paths and one timed path. It models accepted completions
+and continuation as atomic state changes and samples up to 10,000 traces
+with at most 20 steps. Its invariants cover execution ownership, complete
+inner and outer work before continuation, and one continuation per round.
+It abstracts away database drivers, data values, clock time and uncertain
+commits. The HTTP recovery tests exercise the actual database transactions.

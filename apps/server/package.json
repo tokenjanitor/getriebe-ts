@@ -16,7 +16,8 @@
     "test:deadline-browser": "node test-support/deadline-browser-server.ts",
     "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean",
     "verify:deadline": "node verification/check-deadline.ts",
-    "verify:parallel-review": "node verification/check-parallel-review.ts"
+    "verify:parallel-review": "node verification/check-parallel-review.ts",
+    "verify:embedded-subprocess": "node verification/check-embedded-subprocess.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.6",

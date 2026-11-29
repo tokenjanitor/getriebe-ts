@@ -8,7 +8,12 @@ import {
   clearAssignmentIssue,
   recordAssignmentIssue,
 } from "../instances/assignment-issues.ts";
-import { applyResult, validateResult } from "../instances/data.ts";
+import {
+  activityData,
+  applyResult,
+  captureDataVersion,
+  validateResult,
+} from "../instances/data.ts";
 import { compileVersion, driveInstance } from "../instances/execution.ts";
 import { saveProcessInstance } from "../instances/repository.ts";
 import {
@@ -73,13 +78,19 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     const node = findBpmnNode(version.definition, task.bpmnElementId);
     if (node?.kind !== "userTask") return yield* new CompletionRejected();
     const multiInstance = node.multiInstance;
+    const workflow = compileVersion(version);
+    const before = workflow.restore(instance.workflowSnapshot);
+    const active = before.activities.find(({ id }) => id === task.activityId);
+    if (!active) return yield* new CompletionRejected();
+    const data = activityData(instance, before, active.scopeExecutionId);
     if (task.conflictedAttemptId === attempt.id)
       return { status: "data-conflict" } satisfies Completion;
     if (
       multiInstance === undefined
         ? attempt.datasetVersion !== undefined &&
-          attempt.datasetVersion !== instance.dataVersion
-        : !matchesRoundInputs(node, task, attempt, instance.data)
+          attempt.datasetVersion !==
+            captureDataVersion(instance, node.inputs, node.outputs)
+        : !matchesRoundInputs(node, task, attempt, data)
     ) {
       yield* recordEvent(
         tx,
@@ -104,8 +115,6 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
           : Effect.die(cause),
       ),
     );
-    const workflow = compileVersion(version);
-    const before = workflow.restore(instance.workflowSnapshot);
     let vote: boolean | undefined;
     if (multiInstance !== undefined) {
       const value = result[multiInstance.outputItem];
@@ -113,29 +122,39 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       vote = value;
     }
     const completed = workflow.completeActivity(before, task.activityId, vote);
-    let changed = instance;
+    let changed = {
+      ...instance,
+      workflowSnapshot: completed.instance.snapshot(),
+    };
     if (multiInstance === undefined) {
       if (completed.executedNodeId !== task.bpmnElementId)
         return yield* new CompletionRejected();
-      changed = applyResult(instance, task.outputs, result);
+      changed = applyResult(
+        instance,
+        task.outputs,
+        result,
+        workflow,
+        completed.instance,
+        active.scopeExecutionId,
+      );
     } else {
       if (completed.completedActivity?.id !== task.activityId)
         return yield* new CompletionRejected();
       const collection = multiInstance.outputCollection;
       const votes = completed.dataUpdates?.[collection.target];
       if (votes?.kind === "boolean-list")
-        changed = applyResult(instance, [collection], {
-          [collection.name]: votes.value,
-        });
+        changed = applyResult(
+          instance,
+          [collection],
+          {
+            [collection.name]: votes.value,
+          },
+          workflow,
+          completed.instance,
+          active.scopeExecutionId,
+        );
     }
-    const progressed = yield* driveInstance(
-      tx,
-      {
-        ...changed,
-        workflowSnapshot: completed.instance.snapshot(),
-      },
-      version,
-    ).pipe(
+    const progressed = yield* driveInstance(tx, changed, version).pipe(
       Effect.catchIf(
         (error) => error instanceof RecipientResolutionError,
         (error) =>

@@ -1,5 +1,11 @@
 import { compileExpression } from "@getriebe/expressions";
-import type { BpmnExpression, BpmnFlow, BpmnModel, BpmnNode } from "./model.js";
+import type {
+  BpmnExpression,
+  BpmnFlow,
+  BpmnModel,
+  BpmnNode,
+  BpmnParallelMultiInstance,
+} from "./model.js";
 
 type Issue = (code: string, message: string, elementId?: string) => void;
 type Edge = Pick<BpmnFlow, "id" | "source" | "target">;
@@ -360,6 +366,63 @@ function checkScope(
   );
 }
 
+interface DataAccess {
+  readonly id: string;
+  readonly position: string;
+  readonly reads: readonly string[];
+  readonly writes: readonly string[];
+  readonly review?: BpmnParallelMultiInstance;
+}
+
+function* dataAccesses(
+  nodes: readonly BpmnNode[],
+  flows: readonly BpmnFlow[],
+  fields: BpmnModel["fields"],
+  position?: string,
+): IterableIterator<DataAccess> {
+  function expressionReads(
+    expression: BpmnExpression | undefined,
+  ): readonly string[] {
+    return expression === undefined
+      ? []
+      : [...compileExpression({ ...expression, fields }).referencedFields];
+  }
+  for (const node of nodes) {
+    if (node.kind === "subProcess") {
+      yield* dataAccesses(
+        node.scope.nodes,
+        node.scope.flows,
+        { ...fields, ...node.scope.fields },
+        position ?? node.id,
+      );
+    } else if (node.kind === "userTask" || node.kind === "serviceTask") {
+      const review = node.kind === "userTask" ? node.multiInstance : undefined;
+      yield {
+        id: node.id,
+        position: position ?? node.id,
+        reads: [
+          ...node.inputs.map(({ source }) => source),
+          ...expressionReads(node.loop?.condition),
+          ...(node.kind === "userTask" && node.recipientField !== undefined
+            ? [node.recipientField]
+            : []),
+        ],
+        writes: node.outputs.map(({ target }) => target),
+        ...(review === undefined ? {} : { review }),
+      };
+    }
+  }
+  for (const flow of flows) {
+    if (flow.condition === undefined) continue;
+    yield {
+      id: flow.source,
+      position: position ?? flow.source,
+      reads: expressionReads(flow.condition),
+      writes: [],
+    };
+  }
+}
+
 function parallelDataChecks(
   nodes: readonly BpmnNode[],
   flows: readonly BpmnFlow[],
@@ -368,82 +431,59 @@ function parallelDataChecks(
   graph: Graph,
   issue: Issue,
 ): CheckParallelBranches | undefined {
-  const tasks = nodes.filter(
-    (node) => node.kind === "userTask" || node.kind === "serviceTask",
-  );
-  const reviews = tasks.filter(
-    (node) => node.kind === "userTask" && node.multiInstance !== undefined,
+  const accesses = [...dataAccesses(nodes, flows, fields)];
+  const reviews = accesses.flatMap((access) =>
+    access.review === undefined ? [] : [{ ...access, review: access.review }],
   );
   if (reviews.length === 0) return;
-  const reads = new Map<string, Set<string>>();
-  function addExpressionReads(
-    id: string,
-    expression: BpmnExpression | undefined,
-  ) {
-    if (expression === undefined) return;
-    const identifiers = compileExpression({
-      ...expression,
-      fields,
-    }).referencedFields;
-    const referenced = reads.get(id) ?? new Set<string>();
-    for (const identifier of identifiers) referenced.add(identifier);
-    reads.set(id, referenced);
-  }
-  for (const task of tasks) {
-    reads.set(task.id, new Set(task.inputs.map(({ source }) => source)));
-    addExpressionReads(task.id, task.loop?.condition);
-  }
-  for (const flow of flows) addExpressionReads(flow.source, flow.condition);
   for (const review of reviews) {
-    if (review.kind !== "userTask" || review.multiInstance === undefined)
-      continue;
-    const field = review.multiInstance.outputCollection.target;
-    for (const task of tasks) {
-      if (
-        task.id !== review.id &&
-        task.outputs.some(({ target }) => target === field)
-      )
-        issue(
-          "shared-multi-instance-output",
-          `Only ${review.id} may publish ${field}`,
-          task.id,
-        );
-    }
+    const field = review.review.outputCollection.target;
     const beforePublication = walk(
       start,
       (id) => (graph.outgoing.get(id) ?? []).map(({ target }) => target),
-      review.id,
+      review.position,
     );
-    for (const [id, references] of reads) {
+    for (const access of accesses) {
+      // The enclosed graph checks ordering between its own accesses.
+      if (access.position === review.position && review.position !== review.id)
+        continue;
+      if (access.id !== review.id && access.writes.includes(field))
+        issue(
+          "shared-multi-instance-output",
+          `Only ${review.id} may publish ${field}`,
+          access.id,
+        );
       if (
-        references.has(field) &&
-        (id === review.id || beforePublication.has(id))
+        access.reads.includes(field) &&
+        (access.id === review.id || beforePublication.has(access.position))
       )
         issue(
           "premature-multi-instance-output-read",
           `Read ${field} behind the completed ${review.id} activity`,
-          id,
+          access.id,
         );
     }
   }
   const alreadyReported = new Set<string>();
   return (regions) => {
     for (const review of reviews) {
-      const region = regions.find((branch) => branch.has(review.id));
+      const region = regions.find((branch) => branch.has(review.position));
       if (region === undefined) continue;
-      const fieldsInUse = new Set(review.inputs.map(({ source }) => source));
-      for (const task of tasks) {
+      const fieldsInUse = new Set(review.reads);
+      for (const access of accesses) {
         if (
-          regions.some((branch) => branch !== region && branch.has(task.id)) &&
-          task.outputs.some(({ target }) => fieldsInUse.has(target))
+          regions.some(
+            (branch) => branch !== region && branch.has(access.position),
+          ) &&
+          access.writes.some((field) => fieldsInUse.has(field))
         ) {
-          const key = `${review.id}/${task.id}`;
+          const key = `${review.id}/${access.id}`;
           if (alreadyReported.has(key)) continue;
           alreadyReported.add(key);
           issue(
             "concurrent-multi-instance-input-write",
             `A parallel activity can change inputs while ${review.id} is open`,
-            task.id,
+            access.id,
           );
         }
       }

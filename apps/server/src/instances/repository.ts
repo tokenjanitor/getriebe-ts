@@ -7,6 +7,11 @@ const namespace = "process-instances";
 export type InstanceStatus = "active" | "completed";
 export type InstanceData = Readonly<Record<string, EncodedProcessValue>>;
 
+export type SubProcessPath = readonly {
+  readonly id: string;
+  readonly bpmnElementId: string;
+}[];
+
 export interface InstanceIssue {
   readonly type: string;
   readonly title: string;
@@ -29,6 +34,7 @@ export interface ProcessInstance {
   readonly workflowSnapshot: string;
   readonly data: InstanceData;
   readonly dataVersion: number;
+  readonly fieldVersions?: Readonly<Record<string, number>>;
   readonly issues: readonly InstanceIssue[];
 }
 
@@ -93,6 +99,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     workflowSnapshot,
     data,
     dataVersion = 0,
+    fieldVersions,
     issues,
   } = value;
   if (
@@ -120,6 +127,19 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     fields.push([key, field]);
   }
 
+  if (
+    fieldVersions !== undefined &&
+    (!isRecord(fieldVersions) ||
+      Object.values(fieldVersions).some(
+        (version) =>
+          typeof version !== "number" ||
+          !Number.isSafeInteger(version) ||
+          version < 0 ||
+          version > dataVersion,
+      ))
+  )
+    throw new TypeError("Invalid stored field versions");
+
   return {
     id,
     modelId,
@@ -131,6 +151,9 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     workflowSnapshot,
     data: Object.fromEntries(fields),
     dataVersion,
+    ...(fieldVersions === undefined
+      ? {}
+      : { fieldVersions: fieldVersions as Readonly<Record<string, number>> }),
     issues: issues.map(readIssue),
   };
 }

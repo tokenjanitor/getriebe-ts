@@ -8,7 +8,7 @@ import {
   retainRoleReference,
   retainUserReference,
 } from "../auth/references.ts";
-import type { InstanceData } from "../instances/repository.ts";
+import type { InstanceData, SubProcessPath } from "../instances/repository.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 
 export type WireData = InstanceData;
@@ -48,6 +48,7 @@ type EventContent = EventOrigin & {
   readonly activityId?: string;
   readonly taskId?: string;
   readonly boundaryEventId?: string;
+  readonly scopePath?: SubProcessPath;
 };
 
 export type TaskEvent = EventContent & {
@@ -63,6 +64,7 @@ export interface UserTask extends TaskAssignment {
   readonly versionId: string;
   readonly activityId: string;
   readonly bpmnElementId: string;
+  readonly scopePath?: SubProcessPath;
   readonly role?: RoleSnapshot;
   readonly createdAt: string;
   readonly dueAt?: string;
@@ -202,7 +204,12 @@ export const recordEvent = Effect.fn("Worklist.recordEvent")(function* (
     ...task,
     history: [
       ...task.history,
-      { ...event, at, sequence: task.history.length + 1 },
+      {
+        ...event,
+        at,
+        sequence: task.history.length + 1,
+        ...(task.scopePath === undefined ? {} : { scopePath: task.scopePath }),
+      },
     ],
   };
   if (event.origin === "user") {

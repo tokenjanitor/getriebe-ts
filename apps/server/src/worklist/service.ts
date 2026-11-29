@@ -9,7 +9,12 @@ import {
 import { Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
-import { captureDataVersion, frozenInputs } from "../instances/data.ts";
+import {
+  activityData,
+  captureDataVersion,
+  frozenInputs,
+} from "../instances/data.ts";
+import { compileVersion } from "../instances/execution.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
@@ -126,14 +131,18 @@ export const startTaskAttempt = Effect.fn("Worklist.startAttempt")(function* (
     return yield* Effect.die(
       new TypeError("Task does not refer to a User Task"),
     );
+  const workflow = compileVersion(version).restore(instance.workflowSnapshot);
+  const active = workflow.activities.find(({ id }) => id === task.activityId);
+  if (!active) return yield* new TaskInputsMissing();
+  const data = activityData(instance, workflow, active.scopeExecutionId);
   if (
     node.multiInstance !== undefined &&
-    !matchesRoundInputs(node, task, previous, instance.data)
+    !matchesRoundInputs(node, task, previous, data)
   )
     return yield* new TaskInputsChanged();
   const inputs =
     node.multiInstance === undefined
-      ? frozenInputs(instance.data, node.inputs)
+      ? frozenInputs(data, node.inputs)
       : previous.inputs;
   if (inputs === undefined) return yield* new TaskInputsMissing();
   const datasetVersion = captureDataVersion(

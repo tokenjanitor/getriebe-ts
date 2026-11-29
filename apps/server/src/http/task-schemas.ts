@@ -40,12 +40,22 @@ export const TaskAttemptBody = Schema.Struct({
   result: Schema.optionalKey(wireData),
 });
 
+const scopePath = Schema.optionalKey(
+  Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      bpmnElementId: Schema.String,
+    }),
+  ),
+);
+
 const taskSummaryFields = {
   id: Schema.String,
   instanceId: Schema.String,
   modelId: Schema.String,
   versionId: Schema.String,
   bpmnElementId: Schema.String,
+  scopePath,
   state: Schema.Literals(["open", "completed", "withdrawn"]),
   createdAt: Schema.String,
   dueAt: Schema.optionalKey(Schema.String),
@@ -97,6 +107,7 @@ const taskEventFields = {
   activityId: Schema.optionalKey(Schema.String),
   taskId: Schema.optionalKey(Schema.String),
   boundaryEventId: Schema.optionalKey(Schema.String),
+  scopePath,
   result: Schema.optionalKey(wireData),
 };
 
@@ -133,6 +144,7 @@ export const ServiceExecutionBody = Schema.Struct({
   instanceId: Schema.String,
   versionId: Schema.String,
   bpmnElementId: Schema.String,
+  scopePath,
   handler: Schema.String,
   state: Schema.Literals([
     "waiting",

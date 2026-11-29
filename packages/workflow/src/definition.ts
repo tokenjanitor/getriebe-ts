@@ -68,11 +68,11 @@ export interface SequenceFlow {
 export interface WorkflowScope {
   readonly nodes: readonly WorkflowNode[];
   readonly flows: readonly SequenceFlow[];
+  readonly fields?: Readonly<Record<string, ValueKind>>;
 }
 
 export interface WorkflowDefinition extends WorkflowScope {
   readonly id: string;
-  readonly fields?: Readonly<Record<string, ValueKind>>;
 }
 
 export type WorkflowDefinitionErrorCode =
@@ -171,7 +171,17 @@ type Step =
       readonly maximum?: number;
     };
 
+export interface ScopePlan {
+  readonly nodeId: string;
+  readonly parentNodeId?: string;
+  readonly waiting: string;
+  readonly childPlaces: readonly string[];
+  readonly fields: NonNullable<WorkflowScope["fields"]>;
+}
+
 interface CompiledDefinition {
+  readonly scopes: ReadonlyMap<string, ScopePlan>;
+  readonly scopeByNode: ReadonlyMap<string, string>;
   readonly net: NetDefinition;
   readonly key: string;
   readonly endIds: ReadonlySet<string>;
@@ -199,6 +209,9 @@ export function compileDefinition(
   validateId(definition.id);
   const endIds = new Set<string>();
   const elementIds = new Set<string>();
+  const fieldIds = new Set<string>();
+  const scopes = new Map<string, ScopePlan>();
+  const scopeByNode = new Map<string, string>();
   const transitions: TransitionDefinition[] = [];
   const steps: Step[] = [];
   const loops = new Map<string, string>();
@@ -229,7 +242,9 @@ export function compileDefinition(
   const places = compileScope(
     definition,
     {
-      fields: definition.fields,
+      fieldIds,
+      scopes,
+      scopeByNode,
       addElement,
       addTransition,
       endIds,
@@ -250,6 +265,8 @@ export function compileDefinition(
     loops,
     activities,
     steps,
+    scopes,
+    scopeByNode,
     net: {
       places,
       transitions,
@@ -258,7 +275,9 @@ export function compileDefinition(
 }
 
 interface Compilation {
-  readonly fields: WorkflowDefinition["fields"];
+  readonly fieldIds: Set<string>;
+  readonly scopes: Map<string, ScopePlan>;
+  readonly scopeByNode: Map<string, string>;
   readonly addElement: (id: string) => void;
   readonly addTransition: (
     inputs: readonly string[],
@@ -275,9 +294,12 @@ function compileScope(
   compilation: Compilation,
   entryPlace: string,
   owner?: string,
+  inheritedFields: NonNullable<WorkflowScope["fields"]> = {},
 ): string[] {
   const {
-    fields,
+    fieldIds,
+    scopes,
+    scopeByNode,
     addElement,
     addTransition,
     endIds,
@@ -285,6 +307,17 @@ function compileScope(
     loops,
     activities,
   } = compilation;
+  const ownFields = Object.freeze({ ...scope.fields });
+  for (const field of Object.keys(ownFields)) {
+    if (fieldIds.has(field))
+      throw new WorkflowDefinitionError(
+        "duplicate-id",
+        `Duplicate workflow field ${field}`,
+        field,
+      );
+    fieldIds.add(field);
+  }
+  const fields = { ...inheritedFields, ...ownFields };
   const nodes = new Map<string, NodeConnections>();
   const places = [entryPlace];
   let startId: string | undefined;
@@ -292,6 +325,7 @@ function compileScope(
   for (const node of scope.nodes) {
     const { id, kind, loop, multiInstance } = node;
     addElement(id);
+    if (owner !== undefined) scopeByNode.set(id, owner);
     if (
       kind !== "start" &&
       kind !== "step" &&
@@ -318,9 +352,7 @@ function compileScope(
     if (
       node.requiredInputs !== undefined &&
       (!isActivityKind(kind) ||
-        node.requiredInputs.some(
-          (input) => fields === undefined || !Object.hasOwn(fields, input),
-        ))
+        node.requiredInputs.some((input) => !Object.hasOwn(fields, input)))
     ) {
       throw new WorkflowDefinitionError(
         "invalid-activity",
@@ -345,7 +377,6 @@ function compileScope(
       multiInstance !== undefined &&
       (kind !== "userTask" ||
         loop !== undefined ||
-        !fields ||
         !Object.hasOwn(fields, multiInstance.inputField) ||
         fields[multiInstance.inputField] !== "string-list" ||
         !Object.hasOwn(fields, multiInstance.outputField) ||
@@ -563,7 +594,7 @@ function compileScope(
     try {
       return compileExpression({
         ...expression,
-        fields: fields ?? {},
+        fields,
         expectedKind: "boolean",
       });
     } catch (cause) {
@@ -598,7 +629,15 @@ function compileScope(
         compilation,
         childEntry,
         nodeId,
+        fields,
       );
+      scopes.set(nodeId, {
+        nodeId,
+        ...(owner === undefined ? {} : { parentNodeId: owner }),
+        waiting,
+        childPlaces,
+        fields: Object.freeze({ ...node.scope.fields }),
+      });
       places.push(waiting, ...childPlaces);
       steps.push({
         kind: "scope",

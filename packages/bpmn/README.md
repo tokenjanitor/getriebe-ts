@@ -84,8 +84,10 @@ Required capabilities include `embedded-subprocess` plus the capabilities
 of the enclosed graphs, including their tasks and expressions. The Effect
 runtime supports the control-flow profile demonstrated by
 [`embedded-parallel-ends.bpmn`](fixtures/embedded-parallel-ends.bpmn).
-Deployments with local Sub-Process data or a combination of Sub-Processes
-and parallel Multi-Instance require additional runtime support.
+The scope's ordinary activities can combine typed bindings, supported
+parallel Multi-Instance User Tasks and interrupting timers on individual
+eligible User Tasks. Publication and input-write checks follow shared
+fields through nested branches.
 
 The fixture can be validated with
 `xmllint --nonet --noout --schema "$schema_dir/BPMN20.xsd" packages/bpmn/fixtures/embedded-parallel-ends.bpmn`.

@@ -168,9 +168,12 @@ export function parseDocument(
   }
 }
 
-export function checkIds(root: Element, issues: BpmnDiagnostic[]): void {
+export function checkIds(
+  root: Element,
+  issues: BpmnDiagnostic[],
+): ReadonlyMap<string, Element> {
   const pending = [root];
-  const ids = new Set<string>();
+  const ids = new Map<string, Element>();
   for (let current = 0; current < pending.length; current++) {
     const element = pending[current];
     if (!element) continue;
@@ -180,14 +183,15 @@ export function checkIds(root: Element, issues: BpmnDiagnostic[]): void {
         error(issues, "invalid-id", `Invalid XML ID: ${id}`, element);
       if (ids.has(id))
         error(issues, "duplicate-id", `Duplicate XML ID: ${id}`, element);
-      ids.add(id);
+      ids.set(id, element);
     }
     pending.push(...children(element));
     if (pending.length > MAX_ELEMENTS) {
       error(issues, "xml-limit", `BPMN XML exceeds ${MAX_ELEMENTS} elements`);
-      return;
+      break;
     }
   }
+  return ids;
 }
 
 export type { Element } from "@xmldom/xmldom";

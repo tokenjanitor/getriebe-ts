@@ -6,13 +6,18 @@ import {
   type TokenId,
 } from "@getriebe/petri";
 import {
+  decodeProcessData,
+  type EncodedProcessValue,
+  encodeProcessValue,
   MAX_UTC_TIMESTAMP_MS,
   MIN_UTC_TIMESTAMP_MS,
   type ProcessData,
+  type ValueKind,
 } from "@getriebe/process-values";
 import {
   compileDefinition,
   initialPlace,
+  type ScopePlan,
   type WorkflowActivityKind,
   type WorkflowDefinition,
 } from "./definition.js";
@@ -55,12 +60,21 @@ export interface WorkflowActivity {
   readonly kind: WorkflowActivityKind;
   readonly iteration: number;
   readonly dueAt?: number;
+  readonly scopeExecutionId?: string;
   readonly multiInstance?: {
     readonly roundId: string;
     readonly index: number;
     readonly item: string;
     readonly resourceId: string;
   };
+}
+
+export interface WorkflowScopeExecution {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly parentId?: string;
+  readonly fields: Readonly<Record<string, ValueKind>>;
+  readonly data: ProcessData;
 }
 
 export interface WorkflowTimer {
@@ -119,6 +133,7 @@ interface State {
   readonly loopIterations: ReadonlyMap<string, number>;
   readonly deadlines: ReadonlyMap<string, number>;
   readonly rounds: ReadonlyMap<string, MultiInstanceRound>;
+  readonly scopeData: ReadonlyMap<string, ProcessData>;
 }
 
 class WorkflowInstance {
@@ -126,15 +141,18 @@ class WorkflowInstance {
   readonly #definitionKey: string;
 
   readonly activities: readonly WorkflowActivity[];
+  readonly scopeExecutions: readonly WorkflowScopeExecution[];
 
   constructor(
     state: State,
     definitionKey: string,
     activities: readonly WorkflowActivity[],
+    scopeExecutions: readonly WorkflowScopeExecution[],
   ) {
     this.#state = state;
     this.#definitionKey = definitionKey;
     this.activities = activities;
+    this.scopeExecutions = scopeExecutions;
     Object.freeze(this);
   }
 
@@ -177,6 +195,16 @@ class WorkflowInstance {
       ...(this.#state.rounds.size === 0
         ? {}
         : { rounds: Object.fromEntries(this.#state.rounds) }),
+      ...(this.#state.scopeData.size === 0
+        ? {}
+        : {
+            scopeData: Object.fromEntries(
+              [...this.#state.scopeData].map(([id, data]) => [
+                id,
+                encodeScopeData(data),
+              ]),
+            ),
+          }),
     });
   }
 }
@@ -203,6 +231,30 @@ export type WorkflowTimerResult =
       readonly timer: WorkflowTimer;
       readonly executedNodeId: string;
     };
+
+function encodeScopeData(
+  data: ProcessData,
+): Record<string, EncodedProcessValue> {
+  return Object.fromEntries(
+    Object.entries(data).flatMap(([field, value]) =>
+      value === undefined ? [] : [[field, encodeProcessValue(value)]],
+    ),
+  );
+}
+
+function decodeScopeData(
+  fields: Readonly<Record<string, ValueKind>>,
+  data: unknown,
+): ProcessData {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(decodeProcessData(fields, data)).flatMap(
+        ([field, value]) =>
+          value === undefined ? [] : [[field, Object.freeze(value)]],
+      ),
+    ),
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -277,6 +329,9 @@ export class Workflow {
   readonly #steps: CompiledDefinition["steps"];
   readonly #loops: CompiledDefinition["loops"];
   readonly #activities: CompiledDefinition["activities"];
+  readonly #scopes: CompiledDefinition["scopes"];
+  readonly #scopeByNode: CompiledDefinition["scopeByNode"];
+  readonly #rootFields: Readonly<Record<string, ValueKind>>;
   readonly #states = new WeakMap<WorkflowInstance, State>();
 
   constructor(definition: WorkflowDefinition) {
@@ -287,6 +342,9 @@ export class Workflow {
     this.#steps = compiled.steps;
     this.#loops = compiled.loops;
     this.#activities = compiled.activities;
+    this.#scopes = compiled.scopes;
+    this.#scopeByNode = compiled.scopeByNode;
+    this.#rootFields = Object.freeze({ ...definition.fields });
   }
 
   start(): WorkflowInstance {
@@ -297,12 +355,13 @@ export class Workflow {
       loopIterations: new Map(),
       deadlines: new Map(),
       rounds: new Map(),
+      scopeData: new Map(),
     });
   }
 
   advance(
     instance: WorkflowInstance,
-    data: ProcessData = {},
+    rootData: ProcessData = {},
     options: { readonly now?: number } = {},
   ): WorkflowAdvance {
     const state = this.#states.get(instance);
@@ -312,6 +371,7 @@ export class Workflow {
 
     const enabled = new Set(this.#net.enabledTransitions(state.marking));
     let waitingForInput = false;
+    const scopedInputs = new Map<string, ProcessData>();
     for (const step of this.#steps) {
       if (step.kind === "scope") {
         if (
@@ -326,6 +386,20 @@ export class Workflow {
           state.loopIterations,
           step.stage === "leave",
         );
+      }
+      const scopeNodeId = this.#scopeByNode.get(step.nodeId);
+      let data = rootData;
+      if (scopeNodeId !== undefined) {
+        const scope = instance.scopeExecutions.find(
+          ({ nodeId }) => nodeId === scopeNodeId,
+        );
+        if (scope === undefined) continue;
+        const present = scopedInputs.get(scope.id);
+        if (present !== undefined) data = present;
+        else {
+          data = this.#visibleScopeData(instance, scope, rootData);
+          scopedInputs.set(scope.id, data);
+        }
       }
       if (step.kind === "fire") {
         if (!enabled.has(step.transitionId)) continue;
@@ -432,6 +506,51 @@ export class Workflow {
     }
     if (waitingForInput || instance.activities.length > 0) return { instance };
     return this.#fail(state, { code: "deadlock" });
+  }
+
+  #visibleScopeData(
+    instance: WorkflowInstance,
+    scope: WorkflowScopeExecution,
+    rootData: ProcessData,
+  ): ProcessData {
+    const visible = Object.entries(rootData).filter(([id]) =>
+      Object.hasOwn(this.#rootFields, id),
+    );
+    for (
+      let execution: WorkflowScopeExecution | undefined = scope;
+      execution !== undefined;
+    ) {
+      visible.push(...Object.entries(execution.data));
+      const parentId: string | undefined = execution.parentId;
+      execution = instance.scopeExecutions.find(({ id }) => id === parentId);
+    }
+    return Object.fromEntries(visible);
+  }
+
+  writeScopeData(
+    instance: WorkflowInstance,
+    executionId: string,
+    updates: ProcessData,
+  ): WorkflowInstance {
+    const state = this.#states.get(instance);
+    const scope = instance.scopeExecutions.find(({ id }) => id === executionId);
+    if (
+      state === undefined ||
+      state.progress.status !== "running" ||
+      scope === undefined
+    )
+      throw new TypeError("Scope execution is not active in this workflow");
+    for (const [name, value] of Object.entries(updates))
+      if (
+        value !== undefined &&
+        (!Object.hasOwn(scope.fields, name) ||
+          scope.fields[name] !== value.kind)
+      )
+        throw new TypeError(`Invalid Sub-Process field or value kind: ${name}`);
+    const validated = decodeScopeData(scope.fields, encodeScopeData(updates));
+    const data = Object.freeze({ ...scope.data, ...validated });
+    const scopeData = new Map(state.scopeData).set(executionId, data);
+    return this.#newInstance({ ...state, scopeData });
   }
 
   completeActivity(
@@ -659,6 +778,7 @@ export class Workflow {
         loopIterations,
         deadlines,
         rounds,
+        scopeData: state.scopeData,
       }),
     };
   }
@@ -761,6 +881,24 @@ export class Workflow {
       throw new TypeError(
         "Multi-Instance round state does not match its marking",
       );
+    const rawScopeData = Object.hasOwn(value, "scopeData")
+      ? value.scopeData
+      : {};
+    if (!isRecord(rawScopeData))
+      throw new TypeError("Invalid workflow scope data snapshot");
+    const byId = new Map(
+      [...this.#activeScopes(marking).values()].map(({ id, plan }) => [
+        id,
+        plan.fields,
+      ]),
+    );
+    const scopeData = new Map<string, ProcessData>();
+    for (const [id, data] of Object.entries(rawScopeData)) {
+      const fields = byId.get(id);
+      if (fields === undefined)
+        throw new TypeError("Stored scope data has no active execution");
+      scopeData.set(id, decodeScopeData(fields, data));
+    }
     return this.#newInstance({
       progress,
       marking,
@@ -768,17 +906,64 @@ export class Workflow {
       loopIterations,
       deadlines,
       rounds,
+      scopeData,
     });
   }
 
+  #activeScopes(
+    marking: Marking,
+  ): Map<string, { id: string; plan: ScopePlan }> {
+    const active = new Map<string, { id: string; plan: ScopePlan }>();
+    for (const plan of this.#scopes.values()) {
+      const tokens = marking.tokens(plan.waiting);
+      const token = tokens[0];
+      if (
+        tokens.length > 1 ||
+        (token === undefined &&
+          plan.childPlaces.some((place) => marking.count(place) > 0))
+      )
+        throw new TypeError(
+          "Invalid Sub-Process executions in the workflow marking",
+        );
+      if (token !== undefined)
+        active.set(plan.nodeId, { id: `scope:${token}`, plan });
+    }
+    return active;
+  }
+
   #newInstance(state: State): WorkflowInstance {
+    const active = this.#activeScopes(state.marking);
+    const scopeData = new Map<string, ProcessData>();
+    const scopeExecutions: WorkflowScopeExecution[] = [];
+    for (const { id, plan } of active.values()) {
+      const data = state.scopeData.get(id);
+      if (data !== undefined) scopeData.set(id, data);
+      const parent =
+        plan.parentNodeId === undefined
+          ? undefined
+          : active.get(plan.parentNodeId);
+      scopeExecutions.push(
+        Object.freeze({
+          id,
+          nodeId: plan.nodeId,
+          fields: plan.fields,
+          data: data ?? Object.freeze({}),
+          ...(parent === undefined ? {} : { parentId: parent.id }),
+        }),
+      );
+    }
     const immutable = {
       ...state,
+      scopeData,
       reachedEnds: Object.freeze([...state.reachedEnds]),
     };
     const activities: WorkflowActivity[] = [];
     for (const plan of this.#activities.values()) {
       const iteration = state.loopIterations.get(plan.nodeId) ?? 1;
+      const scopeNodeId = this.#scopeByNode.get(plan.nodeId);
+      const scopeExecutionId =
+        scopeNodeId === undefined ? undefined : active.get(scopeNodeId)?.id;
+      const scope = scopeExecutionId === undefined ? {} : { scopeExecutionId };
       for (const token of state.marking.tokens(plan.place)) {
         const id = activityId(token);
         if (plan.multiInstance !== undefined) {
@@ -797,6 +982,7 @@ export class Workflow {
                 nodeId: plan.nodeId,
                 kind: plan.kind,
                 iteration,
+                ...scope,
                 multiInstance: Object.freeze({
                   roundId: id,
                   index,
@@ -815,6 +1001,7 @@ export class Workflow {
             nodeId: plan.nodeId,
             kind: plan.kind,
             iteration,
+            ...scope,
             ...(dueAt === undefined ? {} : { dueAt }),
           }),
         );
@@ -824,6 +1011,7 @@ export class Workflow {
       immutable,
       this.#definitionKey,
       Object.freeze(activities),
+      Object.freeze(scopeExecutions),
     );
     this.#states.set(instance, immutable);
     return instance;

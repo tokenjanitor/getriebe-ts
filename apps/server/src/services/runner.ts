@@ -18,7 +18,11 @@ import {
   clearAssignmentIssue,
   recordAssignmentIssue,
 } from "../instances/assignment-issues.ts";
-import { applyResult, validateResult } from "../instances/data.ts";
+import {
+  applyResult,
+  captureDataVersion,
+  validateResult,
+} from "../instances/data.ts";
 import { compileVersion, driveInstance } from "../instances/execution.ts";
 import {
   getProcessInstance,
@@ -197,7 +201,8 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             }
             if (
               attempt.capturedVersion !== undefined &&
-              attempt.capturedVersion !== process.dataVersion
+              attempt.capturedVersion !==
+                captureDataVersion(process, execution.inputs, execution.outputs)
             ) {
               yield* endAttempt(tx, execution, attempt, "conflict", conflict);
               continue;
@@ -348,16 +353,28 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             }
             if (
               attempt.capturedVersion !== undefined &&
-              attempt.capturedVersion !== process.dataVersion
+              attempt.capturedVersion !==
+                captureDataVersion(process, execution.inputs, execution.outputs)
             ) {
               yield* endAttempt(tx, execution, attempt, "conflict", conflict);
               return;
             }
             const workflow = compileVersion(version);
-            const next = workflow.completeActivity(
-              workflow.restore(process.workflowSnapshot),
-              execution.activityId,
+            const before = workflow.restore(process.workflowSnapshot);
+            const active = before.activities.find(
+              ({ id }) => id === execution.activityId,
             );
+            if (!active) {
+              yield* endAttempt(
+                tx,
+                execution,
+                attempt,
+                "failed",
+                inactiveActivity,
+              );
+              return;
+            }
+            const next = workflow.completeActivity(before, active.id);
             if (next.executedNodeId !== execution.bpmnElementId)
               return yield* Effect.die(
                 new Error("Workflow did not accept the service result"),
@@ -365,10 +382,14 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
 
             const progressed = yield* driveInstance(
               tx,
-              {
-                ...applyResult(process, execution.outputs, outcome.result),
-                workflowSnapshot: next.instance.snapshot(),
-              },
+              applyResult(
+                process,
+                execution.outputs,
+                outcome.result,
+                workflow,
+                next.instance,
+                active.scopeExecutionId,
+              ),
               version,
             ).pipe(
               Effect.catchIf(

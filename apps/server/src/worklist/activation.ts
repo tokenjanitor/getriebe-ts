@@ -1,9 +1,14 @@
 import { findBpmnNode } from "@getriebe/bpmn";
 import { decodeProcessValue } from "@getriebe/process-values";
-import type { WorkflowActivity } from "@getriebe/workflow";
+import type { WorkflowActivity, WorkflowInstance } from "@getriebe/workflow";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
-import { captureDataVersion, frozenInputs } from "../instances/data.ts";
+import {
+  activityData,
+  captureDataVersion,
+  frozenInputs,
+  subProcessPath,
+} from "../instances/data.ts";
 import type { ProcessInstance } from "../instances/repository.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
@@ -15,6 +20,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
     tx: StorageTransaction,
     process: ProcessInstance,
     version: StoredModelVersion,
+    instance: WorkflowInstance,
     activity: WorkflowActivity,
   ) {
     const existing = yield* tx.get(
@@ -51,17 +57,15 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
     const sharedInputs = node.inputs.filter(
       ({ name }) => name !== multiInstance?.inputCollection.name,
     );
-    const inputs = frozenInputs(process.data, sharedInputs);
+    const data = activityData(process, instance, activity.scopeExecutionId);
+    const scopePath = subProcessPath(instance, activity.scopeExecutionId);
+    const inputs = frozenInputs(data, sharedInputs);
     if (inputs === undefined)
       throw new TypeError("Activated user task lacks a required input");
     const recipient =
       node.recipientField === undefined
         ? undefined
-        : yield* resolveRecipient(
-            tx,
-            process.data[node.recipientField],
-            node.id,
-          );
+        : yield* resolveRecipient(tx, data[node.recipientField], node.id);
     return ensureUserTask(
       tx,
       {
@@ -70,6 +74,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
         versionId: version.id,
         activityId: activity.id,
         bpmnElementId: node.id,
+        ...(scopePath === undefined ? {} : { scopePath }),
         ...(activity.dueAt === undefined
           ? {}
           : { dueAt: new Date(activity.dueAt).toISOString() }),
@@ -88,7 +93,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
           : {
               roundInput: decodeProcessValue(
                 "string-list",
-                process.data[multiInstance.inputCollection.source],
+                data[multiInstance.inputCollection.source],
               ).value,
             }),
         outputs:

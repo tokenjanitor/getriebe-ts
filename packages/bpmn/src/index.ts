@@ -77,6 +77,7 @@ const taskElements = [
 ];
 
 interface ReadNodeContext extends ReadContext {
+  readonly locations: ReadonlyMap<string, Element>;
   readonly capabilities: Set<BpmnCapability>;
 }
 
@@ -469,7 +470,7 @@ function inspectGraph(
   process: Element,
   nodes: readonly LocatedNode[],
   flows: readonly LocatedFlow[],
-  context: ReadContext,
+  context: ReadNodeContext,
 ): boolean {
   const { issues } = context;
   const ids = new Map(nodes.map((entry) => [entry.node.id, entry]));
@@ -572,7 +573,7 @@ function inspectGraph(
         issues,
         code,
         message,
-        id ? (ids.get(id)?.element ?? process) : process,
+        id === undefined ? process : (context.locations.get(id) ?? process),
       ),
   );
 }
@@ -794,7 +795,7 @@ export function importBpmn(
   const issues: BpmnDiagnostic[] = [];
   const root = parseDocument(xml, issues);
   if (!root) return { status: "invalid", diagnostics: issues };
-  checkIds(root, issues);
+  const locations = checkIds(root, issues);
   const definition = readDefinition(root, issues);
   if (!definition || issues.length > 0)
     return { status: "invalid", diagnostics: issues };
@@ -807,6 +808,7 @@ export function importBpmn(
   const scope = readScope(process, {
     ...contextBase,
     fields: {},
+    locations,
     capabilities: required,
     resourceIds: new Set(resources.map(({ id }) => id)),
     resourceParameters,

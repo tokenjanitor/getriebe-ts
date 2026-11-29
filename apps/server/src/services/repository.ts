@@ -2,12 +2,21 @@ import { randomUUID } from "node:crypto";
 import type { BpmnDataInput, BpmnDataOutput } from "@getriebe/bpmn";
 import { findBpmnNode } from "@getriebe/bpmn";
 import type { JsonValue } from "@getriebe/persistence";
-import type { WorkflowActivity } from "@getriebe/workflow";
+import type { WorkflowActivity, WorkflowInstance } from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { retainUserReference } from "../auth/references.ts";
-import { captureDataVersion, frozenInputs } from "../instances/data.ts";
-import type { InstanceData, ProcessInstance } from "../instances/repository.ts";
+import {
+  activityData,
+  captureDataVersion,
+  frozenInputs,
+  subProcessPath,
+} from "../instances/data.ts";
+import type {
+  InstanceData,
+  ProcessInstance,
+  SubProcessPath,
+} from "../instances/repository.ts";
 import type { StoredModelVersion } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 
@@ -46,6 +55,7 @@ export interface ServiceExecution {
   readonly versionId: string;
   readonly activityId: string;
   readonly bpmnElementId: string;
+  readonly scopePath?: SubProcessPath;
   readonly handler: string;
   readonly inputs: readonly BpmnDataInput[];
   readonly outputs: readonly BpmnDataOutput[];
@@ -134,10 +144,11 @@ const retryCaution = {
 function prepareAttempt(
   execution: Pick<ServiceExecution, "id" | "versionId" | "inputs" | "outputs">,
   instance: ProcessInstance,
+  data: InstanceData,
   createdAt: string,
   actor?: Pick<Account, "id" | "displayName">,
 ): ServiceAttempt | undefined {
-  const inputs = frozenInputs(instance.data, execution.inputs);
+  const inputs = frozenInputs(data, execution.inputs);
   if (!inputs) return undefined;
   const capturedVersion = captureDataVersion(
     instance,
@@ -163,6 +174,7 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
   tx: StorageTransaction,
   process: ProcessInstance,
   version: StoredModelVersion,
+  instance: WorkflowInstance,
   activity: WorkflowActivity,
 ) {
   const key = [process.id, activity.id].join(":");
@@ -170,18 +182,21 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
   const node = findBpmnNode(version.definition, activity.nodeId);
   if (node?.kind !== "serviceTask")
     throw new TypeError("Active service task has no model binding");
+  const scopePath = subProcessPath(instance, activity.scopeExecutionId);
+  const data = activityData(process, instance, activity.scopeExecutionId);
   const spec = {
     id: randomUUID(),
     instanceId: process.id,
     versionId: version.id,
     activityId: activity.id,
     bpmnElementId: node.id,
+    ...(scopePath === undefined ? {} : { scopePath }),
     handler: node.handler,
     inputs: node.inputs,
     outputs: node.outputs,
   };
   const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
-  const attempt = prepareAttempt(spec, process, createdAt);
+  const attempt = prepareAttempt(spec, process, data, createdAt);
   if (!attempt) throw new TypeError("Active service task lacks input values");
   yield* tx.put(activationIndex, key, spec.id);
   yield* saveServiceExecution(tx, { ...spec, attempts: [attempt] });
@@ -203,6 +218,7 @@ export const retryServiceTask = Effect.fn("ServiceTask.retryAttempt")(
     execution: ServiceExecution,
     actor: Account,
     instance: ProcessInstance,
+    data: InstanceData,
   ) {
     const latest = currentAttempt(execution);
     if (latest.state === "running" || latest.state === "pending")
@@ -219,7 +235,7 @@ export const retryServiceTask = Effect.fn("ServiceTask.retryAttempt")(
     )
       return yield* new ServiceRetryRejected({ reason: "service-not-active" });
     const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
-    const attempt = prepareAttempt(execution, instance, createdAt, actor);
+    const attempt = prepareAttempt(execution, instance, data, createdAt, actor);
     if (!attempt)
       return yield* new ServiceRetryRejected({
         reason: "service-awaiting-inputs",

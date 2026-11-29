@@ -4,6 +4,7 @@ import { importBpmn } from "@getriebe/bpmn";
 import {
   checkModelBehavior,
   defaultBehaviorLimits,
+  deploymentDecision,
 } from "@getriebe/model-check";
 import { test } from "vitest";
 import { compile } from "../src/compile.js";
@@ -61,4 +62,33 @@ test("explores both internal end orders before the outer continuation", () => {
       true,
     );
   }
+});
+
+test("locates an internal route that prevents the parent from completing", () => {
+  const xml = readFileSync(
+    new URL("../../bpmn/fixtures/embedded-parallel-ends.bpmn", import.meta.url),
+    "utf8",
+  );
+  const changed = xml
+    .replace(
+      "targetNamespace=",
+      'expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1" targetNamespace=',
+    )
+    .replace(
+      "</bpmn:potentialOwner>\n      </bpmn:userTask>",
+      "</bpmn:potentialOwner><bpmn:standardLoopCharacteristics><bpmn:loopCondition>true</bpmn:loopCondition></bpmn:standardLoopCharacteristics>\n      </bpmn:userTask>",
+    );
+  const result = importBpmn(changed);
+  assert.equal(result.status, "valid", JSON.stringify(result));
+  const report = checkModelBehavior(result.model);
+  const blocked = report.behavioralChecks.find(
+    ({ property }) => property === "option-to-complete",
+  );
+  assert.equal(blocked?.result, "violated");
+  assert.equal(blocked.counterexample?.scopeId, "reviewRound");
+  assert.ok(
+    deploymentDecision("valid", report).diagnostics.some(
+      ({ scopeId }) => scopeId === "reviewRound",
+    ),
+  );
 });

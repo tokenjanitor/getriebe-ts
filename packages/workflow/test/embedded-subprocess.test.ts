@@ -58,10 +58,14 @@ const definition = {
   ],
 } satisfies WorkflowDefinition;
 
-function advanceUntilStable(workflow: Workflow, instance: WorkflowInstance) {
+function advanceUntilStable(
+  workflow: Workflow,
+  instance: WorkflowInstance,
+  data?: Parameters<Workflow["advance"]>[1],
+) {
   const executed: string[] = [];
   for (;;) {
-    const next = workflow.advance(instance);
+    const next = workflow.advance(instance, data);
     if (next.executedNodeId !== undefined) executed.push(next.executedNodeId);
     if (next.instance === instance) return { instance, executed };
     instance = next.instance;
@@ -116,3 +120,119 @@ for (const [first, second, firstEnd, secondEnd] of [
     assert.deepEqual(completed.instance.activities, []);
   });
 }
+
+test("holds independent sibling scope data across snapshot restore", () => {
+  function child(id: string) {
+    const field = `note${id}`;
+    return {
+      id,
+      kind: "subProcess",
+      scope: {
+        fields: { [field]: "string" },
+        nodes: [
+          { id: `start${id}`, kind: "start" },
+          {
+            id: `task${id}`,
+            kind: "userTask",
+            requiredInputs: ["shared", field],
+          },
+          { id: `end${id}`, kind: "end" },
+        ],
+        flows: [
+          { id: `startTask${id}`, source: `start${id}`, target: `task${id}` },
+          { id: `endTask${id}`, source: `task${id}`, target: `end${id}` },
+        ],
+      },
+    } satisfies WorkflowDefinition["nodes"][number];
+  }
+  const definition = {
+    id: "siblings",
+    fields: { shared: "string" },
+    nodes: [
+      { id: "start", kind: "start" },
+      { id: "split", kind: "and" },
+      child("A"),
+      child("B"),
+      { id: "join", kind: "and" },
+      { id: "end", kind: "end" },
+    ],
+    flows: [
+      { id: "begin", source: "start", target: "split" },
+      { id: "enterA", source: "split", target: "A" },
+      { id: "enterB", source: "split", target: "B" },
+      { id: "closeA", source: "A", target: "join" },
+      { id: "closeB", source: "B", target: "join" },
+      { id: "finish", source: "join", target: "end" },
+    ],
+  } satisfies WorkflowDefinition;
+  const text = (value: string) => ({ kind: "string", value }) as const;
+  const supplied = { shared: text("root"), noteB: text("foreign") };
+  const workflow = new Workflow(definition);
+  const waiting = advanceUntilStable(
+    workflow,
+    workflow.start(),
+    supplied,
+  ).instance;
+  assert.deepEqual(waiting.activities, []);
+  const a = waiting.scopeExecutions.find(({ nodeId }) => nodeId === "A");
+  const b = waiting.scopeExecutions.find(({ nodeId }) => nodeId === "B");
+  assert.ok(a);
+  assert.ok(b);
+  assert.throws(
+    () =>
+      workflow.writeScopeData(waiting, a.id, { noteB: text("wrong scope") }),
+    /Invalid Sub-Process field/,
+  );
+  assert.throws(
+    () =>
+      workflow.writeScopeData(waiting, a.id, {
+        noteA: { kind: "boolean", value: true },
+      }),
+    /Invalid Sub-Process field/,
+  );
+  const withA = workflow.writeScopeData(waiting, a.id, { noteA: text("A") });
+  const opening = advanceUntilStable(workflow, withA, supplied).instance;
+  assert.deepEqual(
+    opening.activities.map(({ scopeExecutionId }) => scopeExecutionId),
+    [a.id],
+  );
+  const both = workflow.writeScopeData(opening, b.id, { noteB: text("B") });
+  const restarted = new Workflow(definition);
+  const restored = advanceUntilStable(
+    restarted,
+    restarted.restore(both.snapshot()),
+    supplied,
+  ).instance;
+  assert.deepEqual(
+    restored.scopeExecutions.map(({ id, data }) => [id, data]),
+    [
+      [a.id, { noteA: text("A") }],
+      [b.id, { noteB: text("B") }],
+    ],
+  );
+  const taskA = restored.activities.find(
+    ({ scopeExecutionId }) => scopeExecutionId === a.id,
+  );
+  const taskB = restored.activities.find(
+    ({ scopeExecutionId }) => scopeExecutionId === b.id,
+  );
+  assert.ok(taskA);
+  assert.ok(taskB);
+  const partial = advanceUntilStable(
+    restarted,
+    restarted.completeActivity(restored, taskA.id).instance,
+    supplied,
+  ).instance;
+  assert.deepEqual(
+    partial.scopeExecutions.map(({ id }) => id),
+    [b.id],
+  );
+  assert.deepEqual(partial.activities, [taskB]);
+  const finished = advanceUntilStable(
+    restarted,
+    restarted.completeActivity(partial, taskB.id).instance,
+    supplied,
+  ).instance;
+  assert.equal(finished.status, "completed");
+  assert.deepEqual(finished.scopeExecutions, []);
+});

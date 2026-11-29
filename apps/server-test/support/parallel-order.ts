@@ -18,11 +18,15 @@ const reviewRoles = {
 
 export type ReviewKind = keyof typeof reviewRoles;
 
+type ScopePath = readonly { id: string; bpmnElementId: string }[];
+
 interface WorkItem {
   readonly id: string;
   readonly bpmnElementId: string;
   readonly state: string;
   readonly role: { readonly key: string };
+  readonly dueAt?: string;
+  readonly scopePath?: ScopePath;
   readonly multiInstance?: {
     readonly item: string;
     readonly index: number;
@@ -76,6 +80,7 @@ export async function openParallelOrder(origin: string, id: string) {
     json<{
       data: Record<string, unknown>;
       userTasks: WorkItem[];
+      serviceTasks: { state: string; scopePath?: ScopePath }[];
       status: string;
     }>(await admin("GET", `/instances/${id}`));
   const member = async (kind: ReviewKind) => {
@@ -107,6 +112,7 @@ export async function openParallelOrder(origin: string, id: string) {
           reason?: string;
           result?: object;
           attemptId?: string;
+          scopePath?: ScopePath;
         }[];
       }>(await admin("GET", `/tasks/${taskId}/history`))
     ).items;

@@ -2,8 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { BpmnScope } from "@getriebe/bpmn";
 import {
   decodeProcessData,
-  type EncodedProcessValue,
-  encodeProcessValue,
   type ProcessData,
   ValueError,
 } from "@getriebe/process-values";
@@ -19,11 +17,8 @@ import { type StoredModelVersion, startFields } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import { openServiceTask } from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
-import type {
-  InstanceData,
-  InstanceIssue,
-  ProcessInstance,
-} from "./repository.ts";
+import { canonicalData } from "./data.ts";
+import type { InstanceIssue, ProcessInstance } from "./repository.ts";
 
 function compileScope(scope: BpmnScope): WorkflowScope {
   const nodes = scope.nodes.map((node): WorkflowNode => {
@@ -48,7 +43,11 @@ function compileScope(scope: BpmnScope): WorkflowScope {
     }
     return node;
   });
-  return { nodes, flows: scope.flows };
+  return {
+    nodes,
+    flows: scope.flows,
+    ...(Object.keys(scope.fields).length === 0 ? {} : { fields: scope.fields }),
+  };
 }
 
 export function compileVersion(version: StoredModelVersion): Workflow {
@@ -78,14 +77,6 @@ function dataFor(version: StoredModelVersion, values: unknown): ProcessData {
   }
 }
 
-function canonicalData(data: ProcessData): InstanceData {
-  const fields: [string, EncodedProcessValue][] = [];
-  for (const [key, value] of Object.entries(data)) {
-    if (value !== undefined) fields.push([key, encodeProcessValue(value)]);
-  }
-  return Object.fromEntries(fields);
-}
-
 export function initializeInstance(
   version: StoredModelVersion,
   startedBy: string,
@@ -102,6 +93,9 @@ export function initializeInstance(
     updatedAt: createdAt,
     data,
     dataVersion: 0,
+    ...(version.definition.requiredCapabilities.includes("embedded-subprocess")
+      ? { fieldVersions: {} }
+      : {}),
     issues: [],
     status: "active",
     workflowSnapshot: compileVersion(version).start().snapshot(),
@@ -180,7 +174,13 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   >();
   for (const activity of instance.activities) {
     if (activity.kind === "userTask") {
-      const activate = yield* prepareUserTask(tx, record, version, activity);
+      const activate = yield* prepareUserTask(
+        tx,
+        record,
+        version,
+        instance,
+        activity,
+      );
       userTasks.set(activity.id, activate);
     }
   }
@@ -189,7 +189,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       const activate = userTasks.get(activity.id);
       if (activate !== undefined) yield* activate;
     } else if (activity.kind === "serviceTask")
-      yield* openServiceTask(tx, record, version, activity);
+      yield* openServiceTask(tx, record, version, instance, activity);
   }
 
   const updatedAt = new Date(yield* Clock.currentTimeMillis).toISOString();

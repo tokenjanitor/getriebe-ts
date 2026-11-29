@@ -26,6 +26,18 @@ export const demoServiceHandlers = new Map([
       }),
     ),
   ],
+  [
+    "all-reviews-approved",
+    defineServiceHandler(
+      { inputs: { votes: "boolean-list" }, outputs: { approved: "boolean" } },
+      ({ votes }) => ({
+        approved: {
+          kind: "boolean",
+          value: votes.value.length > 0 && votes.value.every((vote) => vote),
+        },
+      }),
+    ),
+  ],
 ]);
 
 const examples = ["order-approval.bpmn", "parallel-review.bpmn"] as const;

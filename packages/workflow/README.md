@@ -65,9 +65,19 @@ end consumes only its own path. When the internal marking is empty, the
 Sub-Process completes and emits its outgoing flow exactly once. The
 process's `reachedEnds` lists only process-level ends.
 
-The library retains the scope's waiting token and its internal tokens in the
-workflow snapshot. Internal tasks use the existing activity API and the
-embedding supplies the process data used by those activities.
+The workflow snapshot retains active scope tokens and local data.
+`instance.scopeExecutions` identifies each active execution, its BPMN
+node, its enclosing execution, and its own fields and values. Activities
+expose their optional `scopeExecutionId`. Each entry has a fresh opaque
+ID that survives snapshot restore. The structured BPMN graph allows at
+most one active entry per Sub-Process node in a given process instance.
+
+Declare local field kinds on the child scope. Read the active execution's
+`data` and use `workflow.writeScopeData(instance, executionId, updates)`
+to write its declared values. Tasks and conditions can access local and
+ancestor data. The embedding supplies process-level data to `advance`.
+On exit, the execution and its local values are removed. The embedding can
+retain any needed task results in its own history.
 
 ## Activity boundary
 

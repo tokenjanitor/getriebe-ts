@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { BpmnCapability, BpmnModel } from "@getriebe/bpmn";
+import { type BpmnCapability, type BpmnModel, bpmnNodes } from "@getriebe/bpmn";
 import type { JsonValue } from "@getriebe/persistence";
 import { Clock, Data, Effect } from "effect";
 import { retainRoleReference } from "../auth/references.ts";
@@ -398,7 +398,7 @@ export const setArchived = Effect.fn("Models.setArchived")(function* (
 
 export function startFields(version: StoredModelVersion): BpmnModel["fields"] {
   const exclusiveOutputs = new Set(
-    version.definition.nodes.flatMap((node) =>
+    [...bpmnNodes(version.definition)].flatMap((node) =>
       node.kind === "userTask" && node.multiInstance !== undefined
         ? [node.multiInstance.outputCollection.target]
         : [],

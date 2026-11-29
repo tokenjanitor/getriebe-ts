@@ -35,6 +35,11 @@ export interface Program {
   readonly places: readonly string[];
   readonly actions: ReadonlyMap<string, Action>;
   readonly domainComplete: boolean;
+  readonly scopePlaces: ReadonlyMap<
+    string,
+    { readonly scopeId: string; readonly depth: number }
+  >;
+  readonly nodeScopes: ReadonlyMap<string, string>;
 }
 
 export const initialPlace = "initial";
@@ -73,9 +78,11 @@ export function compile(model: BpmnModel, liveTokenLimit: number): Program {
   const places: string[] = [];
   const actions = new Map<string, Action>();
   const transitions: TransitionDefinition[] = [];
+  const scopePlaces = new Map<string, { scopeId: string; depth: number }>();
+  const nodeScopes = new Map<string, string>();
   const domainComplete = compileScope(
     model,
-    { places, actions, transitions, liveTokenLimit },
+    { places, actions, transitions, liveTokenLimit, scopePlaces, nodeScopes },
     initialPlace,
   );
   return {
@@ -83,6 +90,8 @@ export function compile(model: BpmnModel, liveTokenLimit: number): Program {
     places,
     actions,
     domainComplete,
+    scopePlaces,
+    nodeScopes,
   };
 }
 
@@ -91,6 +100,8 @@ interface Compilation {
   readonly actions: Map<string, Action>;
   readonly transitions: TransitionDefinition[];
   readonly liveTokenLimit: number;
+  readonly scopePlaces: Map<string, { scopeId: string; depth: number }>;
+  readonly nodeScopes: Map<string, string>;
 }
 
 function compileScope(
@@ -98,6 +109,7 @@ function compileScope(
   compilation: Compilation,
   entry: string,
   scopeId?: string,
+  depth = 0,
 ): boolean {
   const { places, actions, transitions, liveTokenLimit } = compilation;
   let domainComplete = true;
@@ -135,6 +147,7 @@ function compileScope(
 
   function compileNode(node: BpmnNode): void {
     const elementId = node.id;
+    if (scopeId !== undefined) compilation.nodeScopes.set(elementId, scopeId);
     const flows = outgoing.get(elementId) ?? [];
     const inputs =
       node.kind === "start"
@@ -177,6 +190,10 @@ function compileScope(
       const waiting = `scope:${node.id}`;
       const childEntry = `scope-start:${node.id}`;
       places.push(waiting);
+      compilation.scopePlaces.set(waiting, {
+        scopeId: elementId,
+        depth: depth + 1,
+      });
       add(
         inputs,
         [waiting, childEntry],
@@ -187,7 +204,7 @@ function compileScope(
       );
       const firstChildPlace = places.length;
       domainComplete =
-        compileScope(node.scope, compilation, childEntry, node.id) &&
+        compileScope(node.scope, compilation, childEntry, node.id, depth + 1) &&
         domainComplete;
       add(
         [waiting],
