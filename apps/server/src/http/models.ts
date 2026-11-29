@@ -408,6 +408,7 @@ export function modelHandlers(
           inspection.model,
           roleValidation,
           availableCapabilities,
+          behaviorLimits,
         );
         const version =
           deploy && validation.deployable

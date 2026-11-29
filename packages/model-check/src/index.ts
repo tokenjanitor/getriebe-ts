@@ -1,4 +1,5 @@
 import { type BpmnModel, bpmnNodes } from "@getriebe/bpmn";
+import { expandCalls, type ResolveBehaviorCall } from "./calls.js";
 import { type CheckStep, compile, maxReviewItems } from "./compile.js";
 import {
   type BehaviorLimits,
@@ -7,10 +8,11 @@ import {
   type State,
 } from "./explore.js";
 
+export type { BehaviorCallTarget, ResolveBehaviorCall } from "./calls.js";
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v5";
+export const checkerVersion = "marking-search/v6";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -32,6 +34,8 @@ export interface Counterexample {
   readonly steps: readonly CheckStep[];
   readonly elementId?: string;
   readonly scopeId?: string;
+  readonly modelVersionId?: string;
+  readonly scopeVersionId?: string;
 }
 
 export interface BehavioralCheck {
@@ -49,6 +53,7 @@ export interface BehaviorReport {
   readonly exploredStates: number;
   readonly exploredTransitions: number;
   readonly closed: boolean;
+  readonly targetVersionIds?: readonly string[];
 }
 
 export interface BehaviorDiagnostic {
@@ -57,6 +62,8 @@ export interface BehaviorDiagnostic {
   readonly message: string;
   readonly elementId?: string;
   readonly scopeId?: string;
+  readonly modelVersionId?: string;
+  readonly scopeVersionId?: string;
 }
 
 const assumptions = Object.freeze([
@@ -147,13 +154,19 @@ function validateLimits(options: Partial<BehaviorLimits>): BehaviorLimits {
 export function checkModelBehavior(
   model: BpmnModel,
   options: Partial<BehaviorLimits> = {},
+  resolveCall?: ResolveBehaviorCall,
 ): BehaviorReport {
   const limits = validateLimits(options);
-  const nodes = [...bpmnNodes(model)];
+  const calls = expandCalls(model, resolveCall);
+  const nodes = [...bpmnNodes(calls.model)];
   const usesParallelReview = nodes.some(
     (node) => node.kind === "userTask" && node.multiInstance !== undefined,
   );
   const modelAssumptions = [...assumptions];
+  if (calls.targetVersionIds.length > 0)
+    modelAssumptions.push(
+      "Call Activities keep a waiting token until their bound target scope finishes. The check abstracts data exchange and models withdrawal as scope interruption.",
+    );
   if (nodes.some(({ kind }) => kind === "businessRuleTask"))
     modelAssumptions.push(
       "A Business Rule Task is one successful automatic transition. The checker does not evaluate decision rules or their concrete outputs.",
@@ -191,18 +204,29 @@ export function checkModelBehavior(
       ...(counterexample === undefined ? {} : { counterexample }),
     };
   }
-  if (limits.maxStates === 0) {
+  const checkedTargets =
+    calls.targetVersionIds.length === 0
+      ? {}
+      : { targetVersionIds: calls.targetVersionIds };
+  if (limits.maxStates === 0 || calls.unresolved) {
     return {
       checkerVersion,
       behavioralChecks: properties.map((property) =>
-        check(property, "not_checked", "Behavior check was disabled"),
+        check(
+          property,
+          "not_checked",
+          calls.unresolved
+            ? "The Call Activity chain requires bound target versions"
+            : "Behavior check was disabled",
+        ),
       ),
       exploredStates: 0,
       exploredTransitions: 0,
       closed: false,
+      ...checkedTargets,
     };
   }
-  const program = compile(model, limits.maxLiveTokens);
+  const program = compile(calls.model, limits.maxLiveTokens);
   const search = explore(program, limits);
   const scopePlaces = [...program.scopePlaces].sort(
     ([, one], [, other]) => other.depth - one.depth,
@@ -229,9 +253,10 @@ export function checkModelBehavior(
   function example(witness: Witness): Counterexample {
     const { state, step } = witness;
     const concrete = isConcrete(witness);
-    const steps = trace(concrete ? exact : all, state);
-    if (step !== undefined) steps.push(step);
-    const last = steps.at(-1);
+    const internalSteps = trace(concrete ? exact : all, state);
+    if (step !== undefined) internalSteps.push(step);
+    const steps = internalSteps.map(calls.publicStep);
+    const last = internalSteps.at(-1);
     const blockedScope =
       step === undefined ? activeScope(state)?.scopeId : undefined;
     const elementId = blockedScope ?? last?.elementId;
@@ -239,8 +264,7 @@ export function checkModelBehavior(
     return {
       kind: concrete ? "concrete" : "abstract",
       steps,
-      ...(elementId === undefined ? {} : { elementId }),
-      ...(scopeId === undefined ? {} : { scopeId }),
+      ...calls.location(elementId, scopeId),
     };
   }
 
@@ -335,17 +359,14 @@ export function checkModelBehavior(
           {
             kind: "concrete",
             steps: [],
-            elementId: unreachable.id,
-            ...(unreachableScopeId === undefined
-              ? {}
-              : { scopeId: unreachableScopeId }),
+            ...calls.location(unreachable.id, unreachableScopeId),
           },
         )
       : missingExample !== undefined
         ? check(
             "element-executability",
             "unknown",
-            `Element ${missingExample.id} lacks a concrete execution witness`,
+            `Element ${calls.location(missingExample.id).elementId} lacks a concrete execution witness`,
           )
         : check(
             "element-executability",
@@ -380,6 +401,7 @@ export function checkModelBehavior(
     exploredStates: search.states.length,
     exploredTransitions: search.transitions,
     closed: search.closed,
+    ...checkedTargets,
   };
 }
 
@@ -413,6 +435,8 @@ export function deploymentDecision(
     if (check.result === "proven") continue;
     const elementId = check.counterexample?.elementId;
     const scopeId = check.counterexample?.scopeId;
+    const modelVersionId = check.counterexample?.modelVersionId;
+    const scopeVersionId = check.counterexample?.scopeVersionId;
     diagnostics.push({
       severity:
         check.result === "violated" && check.counterexample?.kind === "concrete"
@@ -422,6 +446,8 @@ export function deploymentDecision(
       message: check.message,
       ...(elementId === undefined ? {} : { elementId }),
       ...(scopeId === undefined ? {} : { scopeId }),
+      ...(modelVersionId === undefined ? {} : { modelVersionId }),
+      ...(scopeVersionId === undefined ? {} : { scopeVersionId }),
     });
   }
   return {

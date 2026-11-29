@@ -5,6 +5,11 @@ import {
   bpmnNodes,
   findBpmnNode,
 } from "@getriebe/bpmn";
+import {
+  type BehaviorLimits,
+  checkModelBehavior,
+  deploymentDecision,
+} from "@getriebe/model-check";
 import { splitCalledElementId } from "@getriebe/workflow";
 import { Effect } from "effect";
 import type { StorageTransaction } from "../persistence/transactions.ts";
@@ -28,8 +33,10 @@ export const bindModelCalls = Effect.fn("Models.bindCalls")(function* (
   caller: BpmnModel,
   report: ModelValidationReport,
   availableCapabilities: ReadonlySet<BpmnCapability>,
+  behaviorLimits?: Partial<BehaviorLimits>,
 ) {
   const callBindings: ModelCallBinding[] = [];
+  const directTargets = new Map<string, StoredModelVersion>();
   const diagnostics = [...report.diagnostics];
   const effectiveCapabilities = new Set(caller.requiredCapabilities);
   for (const node of bpmnNodes(caller)) {
@@ -73,6 +80,7 @@ export const bindModelCalls = Effect.fn("Models.bindCalls")(function* (
       version.definition.requiredCapabilities)
       effectiveCapabilities.add(capability);
     callBindings.push({ callActivityId: node.id, targetVersionId: version.id });
+    directTargets.set(node.id, version);
   }
   const boundCalls: BoundModelCalls | undefined =
     callBindings.length === 0
@@ -81,9 +89,42 @@ export const bindModelCalls = Effect.fn("Models.bindCalls")(function* (
           callBindings,
           effectiveCapabilities: [...effectiveCapabilities].sort(),
         };
+  let behavior: ReturnType<typeof checkModelBehavior> | undefined;
+  if (
+    boundCalls !== undefined &&
+    diagnostics.every(({ severity }) => severity !== "error")
+  ) {
+    const versions = yield* loadBoundVersions(tx, [...directTargets.values()]);
+    behavior = checkModelBehavior(
+      caller,
+      behaviorLimits,
+      (call, callerVersionId) => {
+        const owningVersion =
+          callerVersionId === undefined
+            ? undefined
+            : versions.get(callerVersionId);
+        const version =
+          owningVersion === undefined
+            ? directTargets.get(call.id)
+            : boundVersion(versions, owningVersion, call.id);
+        return version === undefined
+          ? undefined
+          : { versionId: version.id, model: version.definition };
+      },
+    );
+    diagnostics.push(...deploymentDecision("valid", behavior).diagnostics);
+  }
   return {
     validation: {
       ...report,
+      ...(behavior === undefined
+        ? {}
+        : {
+            behavioralChecks: behavior.behavioralChecks,
+            ...(behavior.targetVersionIds === undefined
+              ? {}
+              : { behaviorTargetVersionIds: behavior.targetVersionIds }),
+          }),
       diagnostics,
       deployable:
         report.deployable &&
@@ -134,9 +175,9 @@ export function executionElement(
 }
 
 export const loadBoundVersions = Effect.fn("Models.loadBoundVersions")(
-  function* (tx: StorageTransaction, root: StoredModelVersion) {
-    const versions = new Map([[root.id, root]]);
-    const pending = [root];
+  function* (tx: StorageTransaction, roots: readonly StoredModelVersion[]) {
+    const versions = new Map(roots.map((root) => [root.id, root]));
+    const pending = [...versions.values()];
     for (const version of pending) {
       for (const { targetVersionId } of version.boundCalls?.callBindings ??
         []) {

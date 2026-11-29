@@ -283,6 +283,9 @@ export function instanceHandlers(
               return {
                 ...viewOf(record),
                 data: record.data,
+                ...(record.callHistory === undefined
+                  ? {}
+                  : { callHistory: record.callHistory }),
                 ...(record.decisionHistory === undefined
                   ? {}
                   : { decisionHistory: record.decisionHistory }),

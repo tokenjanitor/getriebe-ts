@@ -10,6 +10,8 @@ import { type Arc, PetriNet, type TransitionDefinition } from "@getriebe/petri";
 export interface CheckStep {
   readonly elementId: string;
   readonly scopeId?: string;
+  readonly modelVersionId?: string;
+  readonly scopeVersionId?: string;
   readonly flowId?: string;
   readonly outcome?:
     | "repeat"

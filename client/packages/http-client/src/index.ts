@@ -1,6 +1,7 @@
 export interface SubProcessExecution {
   readonly id: string;
   readonly bpmnElementId: string;
+  readonly targetVersionId?: string;
 }
 
 export interface TaskSummary {
@@ -79,13 +80,22 @@ export function readScopePath(
       typeof entry.id !== "string" ||
       entry.id.length === 0 ||
       typeof entry.bpmnElementId !== "string" ||
-      entry.bpmnElementId.length === 0
+      entry.bpmnElementId.length === 0 ||
+      (entry.targetVersionId !== undefined &&
+        (typeof entry.targetVersionId !== "string" ||
+          entry.targetVersionId.length === 0))
     )
       throw new GetriebeError(
         "invalid-response",
         "Invalid Sub-Process execution path",
       );
-    return { id: entry.id, bpmnElementId: entry.bpmnElementId };
+    return {
+      id: entry.id,
+      bpmnElementId: entry.bpmnElementId,
+      ...(entry.targetVersionId === undefined
+        ? {}
+        : { targetVersionId: entry.targetVersionId }),
+    };
   });
 }
 

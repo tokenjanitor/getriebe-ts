@@ -616,7 +616,8 @@ function compileScope(
     const flow = outgoing[0];
     if (
       (attached?.node.kind !== "userTask" &&
-        attached?.node.kind !== "subProcess") ||
+        attached?.node.kind !== "subProcess" &&
+        attached?.node.kind !== "callActivity") ||
       attached.node.loop !== undefined ||
       attached.node.multiInstance !== undefined ||
       timers.has(node.attachedTo) ||
@@ -627,7 +628,7 @@ function compileScope(
     ) {
       throw new WorkflowDefinitionError(
         "invalid-timer",
-        "Expected one positive fixed-duration timer on an eligible User Task or embedded Sub-Process",
+        "Expected one positive fixed-duration timer on an eligible User Task, embedded Sub-Process or Call Activity",
         node.id,
       );
     }

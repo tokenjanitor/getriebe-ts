@@ -26,6 +26,8 @@ type Diagnostic = {
   readonly message: string;
   readonly elementId?: string;
   readonly scopeId?: string;
+  readonly modelVersionId?: string;
+  readonly scopeVersionId?: string;
   readonly line?: number;
   readonly column?: number;
 };
@@ -36,6 +38,7 @@ export interface ModelValidationReport {
   readonly structure: "valid" | "invalid" | "unknown";
   readonly diagnostics: readonly Diagnostic[];
   readonly behavioralChecks: readonly BehavioralCheck[];
+  readonly behaviorTargetVersionIds?: readonly string[];
 }
 
 export interface ModelRoleBinding {
@@ -93,7 +96,8 @@ export async function inspectModel(
   const behavior = imported.model.requiredCapabilities.includes("call-activity")
     ? undefined
     : checkModelBehavior(imported.model, limits);
-  const policy = deploymentDecision("valid", behavior);
+  const policy =
+    behavior === undefined ? undefined : deploymentDecision("valid", behavior);
   const unavailable: Diagnostic[] = imported.model.requiredCapabilities
     .filter((capability) => !availableCapabilities.has(capability))
     .flatMap((capability): Diagnostic[] => {
@@ -121,10 +125,14 @@ export async function inspectModel(
     model: imported.model,
     report: {
       deployable:
-        policy.deployable &&
+        (policy?.deployable ?? true) &&
         unavailable.length === 0 &&
         interchange.length === 0,
-      diagnostics: [...unavailable, ...interchange, ...policy.diagnostics],
+      diagnostics: [
+        ...unavailable,
+        ...interchange,
+        ...(policy?.diagnostics ?? []),
+      ],
       checkerVersion,
       structure: "valid",
       behavioralChecks: behavior?.behavioralChecks ?? [],

@@ -70,7 +70,11 @@ The server advertises `call-activity`. Preflight and deployment report
 applicable. Deployment pins the newest startable target before checking the
 interface. Model version details expose `processInterface` for the target and
 `callBindings` for the caller. Redeploying the caller creates a new version
-and selects the target again.
+and selects the target again. Existing bindings remain available after
+the target is archived. A called task reports its target model version,
+and the instance exposes a `callHistory` with start, return and withdrawal
+events under the caller's public instance ID. Validation includes
+`behaviorTargetVersionIds` and the check limits used to explore the bound chain.
 
 ## Develop locally
 

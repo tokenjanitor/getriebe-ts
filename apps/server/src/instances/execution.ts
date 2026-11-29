@@ -12,6 +12,7 @@ import {
   splitCalledElementId,
   Workflow,
   type WorkflowAdvance,
+  type WorkflowCallExecution,
   type WorkflowFailure,
   type WorkflowNode,
   type WorkflowScope,
@@ -33,7 +34,11 @@ import { prepareUserTask } from "../worklist/activation.ts";
 import { getTask, recordEvent } from "../worklist/repository.ts";
 import { clearAssignmentIssue } from "./assignment-issues.ts";
 import { applyResult, canonicalData, subProcessPath } from "./data.ts";
-import type { InstanceIssue, ProcessInstance } from "./repository.ts";
+import type {
+  CallEvent,
+  InstanceIssue,
+  ProcessInstance,
+} from "./repository.ts";
 
 function compileScope(
   version: StoredModelVersion,
@@ -158,7 +163,7 @@ export function compileVersion(
 
 export const loadModelExecution = Effect.fn("Instances.loadModelExecution")(
   function* (tx: StorageTransaction, version: StoredModelVersion) {
-    const versions = yield* loadBoundVersions(tx, version);
+    const versions = yield* loadBoundVersions(tx, [version]);
     const workflow = compileVersion(
       version,
       yield* ScriptTaskEvaluators,
@@ -299,11 +304,12 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
     withdrawnScopeTimers,
     withdrawnActivities,
   } = termination;
+  const bpmnEventId = splitCalledElementId(eventId)?.elementId ?? eventId;
   const cause =
     boundaryDueAt === undefined
-      ? { terminateEventId: eventId }
+      ? { terminateEventId: bpmnEventId }
       : {
-          boundaryEventId: eventId,
+          boundaryEventId: bpmnEventId,
           dueAt: new Date(boundaryDueAt).toISOString(),
         };
   for (const timer of [...withdrawnTimers, ...withdrawnScopeTimers]) {
@@ -391,6 +397,26 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   const initialScopeTimers = instance.scopeTimers;
   const terminations =
     initialTermination === undefined ? [] : [initialTermination];
+  const callHistory = [...(record.callHistory ?? [])];
+  const at = new Date(now).toISOString();
+  function recordCall(event: CallEvent["event"], call: WorkflowCallExecution) {
+    const { node, version: caller } = findElement(call.nodeId);
+    if (node?.kind !== "callActivity")
+      throw new TypeError("Missing Call Activity for history");
+    callHistory.push({
+      event,
+      at,
+      executionId: call.executionId,
+      bpmnElementId: node.id,
+      callerVersionId: caller.id,
+      targetVersionId: call.targetVersionId,
+      ...(call.scopeExecutionId === undefined
+        ? {}
+        : { parentExecutionId: call.scopeExecutionId }),
+    });
+  }
+  for (const call of initialTermination?.withdrawnCalls ?? [])
+    recordCall("withdrawn", call);
   while (instance.status === "running") {
     const next = yield* Effect.try({
       try: () => workflow.advance(instance, data, { now }),
@@ -401,7 +427,12 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     });
     if (next.instance === instance) break;
     instance = next.instance;
-    if (next.termination !== undefined) terminations.push(next.termination);
+    if (next.termination !== undefined) {
+      terminations.push(next.termination);
+      for (const call of next.termination.withdrawnCalls ?? [])
+        recordCall("withdrawn", call);
+    }
+    if (next.callStarted !== undefined) recordCall("started", next.callStarted);
     const automatic = next.script ?? next.decision;
     if (automatic !== undefined) {
       const { nodeId, scopeExecutionId } = automatic;
@@ -428,6 +459,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       data = decodeProcessData(version.definition.fields, current.data);
     }
     if (next.callReturn !== undefined) {
+      recordCall("returned", next.callReturn);
       const { node } = findElement(next.callReturn.nodeId);
       if (node?.kind !== "callActivity")
         throw new TypeError("Missing Call Activity for return");
@@ -540,6 +572,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   return {
     ...current,
     updatedAt,
+    ...(callHistory.length === 0 ? {} : { callHistory }),
     ...(fieldVersions === undefined
       ? {}
       : {

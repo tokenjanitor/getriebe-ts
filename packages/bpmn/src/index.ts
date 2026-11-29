@@ -767,11 +767,15 @@ function inspectGraph(
     const { id } = entry.node;
     if (entry.node.kind === "boundaryTimer") {
       const task = ids.get(entry.node.attachedTo)?.node;
-      if (task?.kind !== "userTask" && task?.kind !== "subProcess")
+      if (
+        task?.kind !== "userTask" &&
+        task?.kind !== "subProcess" &&
+        task?.kind !== "callActivity"
+      )
         error(
           issues,
           "invalid-timer-attachment",
-          "A Boundary Timer must attach to a User Task or embedded Sub-Process within the same scope",
+          "A Boundary Timer must attach to a User Task, embedded Sub-Process or Call Activity within the same scope",
           entry.element,
         );
       else if (task.kind === "userTask" && task.loop !== undefined)
@@ -852,7 +856,9 @@ function collectCapabilities(
         node.kind === "boundaryTimer" &&
         nodes.some(
           (attached) =>
-            attached.id === node.attachedTo && attached.kind === "subProcess",
+            attached.id === node.attachedTo &&
+            (attached.kind === "subProcess" ||
+              attached.kind === "callActivity"),
         )
       )
         required.add("subprocess-boundary-timer");

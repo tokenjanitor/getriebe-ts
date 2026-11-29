@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "vitest";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
+import { test, vi } from "vitest";
 import {
   type HttpClient,
   json,
@@ -8,7 +10,10 @@ import {
   signIn,
 } from "../../server-test/support/http-client.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
-import { listen } from "./fixture.ts";
+import type { CallEvent } from "../src/instances/repository.ts";
+import { processTimer } from "../src/instances/timer-worker.ts";
+import { defineEffectServiceHandler } from "../src/services/handlers.ts";
+import { createServer, listen, openStorage } from "./fixture.ts";
 
 const caller = readFileSync(
   new URL("../examples/call-request.bpmn", import.meta.url),
@@ -20,6 +25,124 @@ const target = readFileSync(
 );
 const namespace = "urn:getriebe:call-example:review";
 
+const middleNamespace = "urn:getriebe:call-example:middle";
+const middleModel = caller
+  .replace("urn:getriebe:call-example:request", middleNamespace)
+  .replace(
+    / {4}<bpmn:property id="requestAmount"[^>]*>\n {4}<bpmn:property id="requestApproved"[^>]*>/,
+    `    <bpmn:ioSpecification>
+      <bpmn:dataInput id="requestAmount" name="amount" itemSubjectRef="AmountType" />
+      <bpmn:dataOutput id="requestApproved" name="approved" itemSubjectRef="ApprovalType" />
+      <bpmn:inputSet><bpmn:dataInputRefs>requestAmount</bpmn:dataInputRefs></bpmn:inputSet>
+      <bpmn:outputSet><bpmn:dataOutputRefs>requestApproved</bpmn:dataOutputRefs></bpmn:outputSet>
+    </bpmn:ioSpecification>`,
+  );
+const nestedCaller = caller
+  .replaceAll(namespace, middleNamespace)
+  .replace("call-review.bpmn", "call-middle.bpmn");
+
+async function finish(actor: HttpClient, taskId: string, result: object) {
+  const attempt = await claim(actor, taskId);
+  return json(
+    await actor("POST", `/tasks/${taskId}/complete`, {
+      attemptId: attempt.id,
+      result,
+    }),
+  );
+}
+
+function withExpressions(xml: string) {
+  return xml.replace(
+    "<bpmn:definitions ",
+    '<bpmn:definitions expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1" ',
+  );
+}
+
+function deadline(xml: string) {
+  return withExpressions(xml).replace(
+    "</bpmn:callActivity>",
+    `</bpmn:callActivity>
+    <bpmn:boundaryEvent id="Cancel" attachedToRef="CallReview">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>"P1D"</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="Cancelled" />
+    <bpmn:sequenceFlow id="Timeout" sourceRef="Cancel" targetRef="Cancelled" />`,
+  );
+}
+
+function addTargetWork(xml: string) {
+  return withExpressions(xml)
+    .replace(
+      '<bpmn:startEvent id="Start" />',
+      `<bpmn:startEvent id="Start" />
+    <bpmn:parallelGateway id="Split" />
+    <bpmn:intermediateCatchEvent id="Pause">
+      <bpmn:timerEventDefinition><bpmn:timeDuration>"P2D"</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1" id="Hold" getriebe:handler="hold-review" />
+    <bpmn:endEvent id="PauseEnd" />
+    <bpmn:endEvent id="ServiceEnd" />
+    <bpmn:sequenceFlow id="ToCheck" sourceRef="Split" targetRef="Check" />
+    <bpmn:sequenceFlow id="ToPause" sourceRef="Split" targetRef="Pause" />
+    <bpmn:sequenceFlow id="ToService" sourceRef="Split" targetRef="Hold" />
+    <bpmn:sequenceFlow id="FinishPause" sourceRef="Pause" targetRef="PauseEnd" />
+    <bpmn:sequenceFlow id="FinishService" sourceRef="Hold" targetRef="ServiceEnd" />`,
+    )
+    .replace(
+      'sourceRef="Start" targetRef="Check"',
+      'sourceRef="Start" targetRef="Split"',
+    );
+}
+
+function parallelCaller() {
+  const call = / {4}<bpmn:callActivity[\s\S]+?<\/bpmn:callActivity>/.exec(
+    caller,
+  )?.[0];
+  assert.ok(call);
+  const second = call
+    .replaceAll("CallReview", "CallSecond")
+    .replaceAll("CallAmount", "SecondAmount")
+    .replaceAll("CallApproved", "SecondApproved")
+    .replaceAll("requestAmount", "secondAmount")
+    .replaceAll("requestApproved", "secondApproved");
+  return caller
+    .replace(
+      '<bpmn:startEvent id="Start" />',
+      `
+    <bpmn:property id="secondAmount" itemSubjectRef="AmountType" />
+    <bpmn:property id="secondApproved" itemSubjectRef="ApprovalType" />
+    <bpmn:startEvent id="Start" />
+    <bpmn:parallelGateway id="Split" />
+    <bpmn:parallelGateway id="Join" />`,
+    )
+    .replace(call, `${call}\n${second}`)
+    .replace(
+      'sourceRef="Start" targetRef="CallReview"',
+      'sourceRef="Start" targetRef="Split"',
+    )
+    .replace(
+      'sourceRef="CallReview" targetRef="Check"',
+      'sourceRef="Join" targetRef="Check"',
+    )
+    .replace(
+      "</bpmn:process>",
+      `  <bpmn:sequenceFlow id="StartFirst" sourceRef="Split" targetRef="CallReview" />
+    <bpmn:sequenceFlow id="StartSecond" sourceRef="Split" targetRef="CallSecond" />
+    <bpmn:sequenceFlow id="DoneFirst" sourceRef="CallReview" targetRef="Join" />
+    <bpmn:sequenceFlow id="DoneSecond" sourceRef="CallSecond" targetRef="Join" />
+  </bpmn:process>`,
+    );
+}
+
+function atDue<A, E>(time: number, operation: Effect.Effect<A, E>) {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(time);
+      return yield* operation;
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+}
+
 interface Deployment {
   readonly modelId: string;
   readonly versionId: string;
@@ -28,6 +151,11 @@ interface Deployment {
 
 interface Report {
   readonly deployable: boolean;
+  readonly behaviorTargetVersionIds?: readonly string[];
+  readonly behavioralChecks: readonly {
+    readonly property: string;
+    readonly limits: { readonly maxStates: number };
+  }[];
   readonly diagnostics: readonly {
     readonly code: string;
     readonly elementId?: string;
@@ -73,17 +201,20 @@ const getInstance = async (actor: HttpClient, id: string) =>
     data: object;
     issues: { type: string; bpmnElementId: string }[];
     userTasks: TaskSummary[];
+    serviceTasks: { id: string; state: string }[];
+    callHistory?: CallEvent[];
   }>(await actor("GET", `/instances/${id}`));
 
 const start = async (
   actor: HttpClient,
   deployment: Deployment,
   requestAmount = "9500",
+  extra: Record<string, string> = {},
 ) =>
   json<{ id: string }>(
     await actor("POST", `/models/${deployment.modelId}/instances`, {
       versionId: deployment.versionId,
-      data: { requestAmount },
+      data: { requestAmount, ...extra },
     }),
     201,
   );
@@ -265,12 +396,339 @@ durableStorageSuite("Effect Call Activity", (storage) => {
         result: {},
       }),
     );
-    const blocked = await getInstance(admin, id);
+    const blocked = await getInstance(requester, id);
     assert.equal(blocked.status, "active");
     assert.deepEqual(blocked.data, { requestAmount: "9500" });
     assert.equal(blocked.issues.length, 1);
     assert.equal(blocked.issues[0]?.bpmnElementId, "CallReview");
     assert.ok(blocked.issues[0]?.type.endsWith("/invalid-call-output"));
     assert.deepEqual(await tasks(requester, id), []);
+  });
+
+  test("restores an archived nested binding across restarts on either side of return", async (t) => {
+    const options = { storage: await storage(t) };
+    let app = await createServer(options);
+    t.onTestFinished(() => app.close());
+    const connect = async () => {
+      const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+      const [admin, reviewer, requester] = await Promise.all(
+        ["admin", "reviewer", "requester"].map((username) =>
+          signIn(origin, username),
+        ),
+      );
+      assert.ok(admin && reviewer && requester);
+      return { admin, reviewer, requester };
+    };
+    let clients = await connect();
+    const leaf = await deploy(clients.admin, target);
+    const middle = await deploy(clients.admin, middleModel);
+    const rootReport = await validate(clients.admin, nestedCaller);
+    assert.deepEqual(
+      rootReport.behaviorTargetVersionIds,
+      [leaf.versionId, middle.versionId].sort(),
+    );
+    assert.ok(
+      rootReport.behavioralChecks.every(({ limits }) => limits.maxStates > 0),
+    );
+    const root = await deploy(clients.admin, nestedCaller);
+    await deploy(clients.admin, target);
+    assert.equal(
+      (await clients.admin("POST", `/model-versions/${leaf.versionId}/archive`))
+        .status,
+      204,
+    );
+    const { id } = await start(clients.requester, root);
+    const [before] = await tasks(clients.reviewer, id);
+    assert.ok(before);
+    const attempt = await claim(clients.reviewer, before.id);
+    const path = before.scopePath?.map(({ id, targetVersionId }) => ({
+      id,
+      targetVersionId,
+    }));
+    assert.deepEqual(
+      path?.map(({ targetVersionId }) => targetVersionId),
+      [middle.versionId, leaf.versionId],
+    );
+    assert.equal(new Set(path?.map(({ id }) => id)).size, 2);
+
+    await app.close();
+    app = await createServer(options);
+    clients = await connect();
+    const [restored] = await tasks(clients.reviewer, id);
+    assert.deepEqual(restored, {
+      ...before,
+      ...restored,
+      id: before.id,
+      scopePath: before.scopePath,
+    });
+    await json(
+      await clients.reviewer("POST", `/tasks/${before.id}/complete`, {
+        attemptId: attempt.id,
+        result: { approved: true },
+      }),
+    );
+    const [acknowledge] = await tasks(clients.requester, id);
+    assert.ok(acknowledge);
+    assert.equal(acknowledge.versionId, middle.versionId);
+    await finish(clients.requester, acknowledge.id, {});
+    const afterReturn = await getInstance(clients.requester, id);
+    assert.deepEqual(afterReturn.data, {
+      requestAmount: "9500",
+      requestApproved: true,
+    });
+    assert.deepEqual(
+      afterReturn.callHistory?.map(({ event, targetVersionId }) => [
+        event,
+        targetVersionId,
+      ]),
+      [
+        ["started", middle.versionId],
+        ["started", leaf.versionId],
+        ["returned", leaf.versionId],
+        ["returned", middle.versionId],
+      ],
+    );
+    const [outer] = await tasks(clients.requester, id);
+    assert.ok(outer);
+    assert.equal(outer.versionId, root.versionId);
+
+    await app.close();
+    app = await createServer(options);
+    clients = await connect();
+    assert.deepEqual(
+      (await getInstance(clients.requester, id)).callHistory,
+      afterReturn.callHistory,
+    );
+    assert.deepEqual(
+      (await tasks(clients.requester, id)).map(({ id }) => id),
+      [outer.id],
+    );
+    await finish(clients.requester, outer.id, {});
+    assert.equal(
+      (await getInstance(clients.requester, id)).status,
+      "completed",
+    );
+  });
+
+  test("keeps parallel calls of the same model and their data versions separate", async (t) => {
+    const { origin } = await listen(t, { storage: await storage(t) });
+    const admin = await signIn(origin, "admin");
+    const reviewer = await signIn(origin, "reviewer");
+    const requester = await signIn(origin, "requester");
+    const leaf = await deploy(admin, target);
+    const root = await deploy(admin, parallelCaller());
+    const { id } = await start(requester, root, "9500", {
+      secondAmount: "10000",
+    });
+    const reviews = await tasks(reviewer, id);
+    assert.equal(reviews.length, 2);
+    const [first, second] = reviews;
+    assert.ok(first && second);
+    assert.equal(first.versionId, leaf.versionId);
+    assert.equal(second.versionId, leaf.versionId);
+    assert.notEqual(first.scopePath?.[0]?.id, second.scopePath?.[0]?.id);
+    const rounds = [
+      { review: first, attempt: await claim(reviewer, first.id) },
+      { review: second, attempt: await claim(reviewer, second.id) },
+    ];
+    const nearly = rounds.find(
+      ({ attempt }) => attempt.inputs.amount === "9500",
+    );
+    const next = rounds.find(
+      ({ attempt }) => attempt.inputs.amount === "10000",
+    );
+    assert.ok(nearly && next);
+    await json(
+      await reviewer("POST", `/tasks/${nearly.review.id}/complete`, {
+        attemptId: nearly.attempt.id,
+        result: { approved: true },
+      }),
+    );
+    assert.deepEqual(await tasks(requester, id), []);
+    await json(
+      await reviewer("POST", `/tasks/${next.review.id}/complete`, {
+        attemptId: next.attempt.id,
+        result: { approved: false },
+      }),
+    );
+    const done = await getInstance(requester, id);
+    assert.deepEqual(done.data, {
+      requestAmount: "9500",
+      requestApproved: true,
+      secondAmount: "10000",
+      secondApproved: false,
+    });
+    assert.deepEqual(
+      done.callHistory?.map(({ event }) => event),
+      ["started", "started", "returned", "returned"],
+    );
+    assert.equal((await tasks(requester, id)).length, 1);
+  });
+
+  test("a return committed before its Boundary Timer advances once", async (t) => {
+    const { transactions, close } = await openStorage(await storage(t));
+    t.onTestFinished(close);
+    const { origin } = await listen(t, { transactions });
+    const admin = await signIn(origin, "admin");
+    const reviewer = await signIn(origin, "reviewer");
+    const requester = await signIn(origin, "requester");
+    await deploy(admin, target);
+    const { id } = await start(
+      requester,
+      await deploy(admin, deadline(caller)),
+    );
+    const candidate = (await indexed()).find(
+      ({ instanceId }) => instanceId === id,
+    );
+    assert.ok(candidate);
+    const [review] = await tasks(reviewer, id);
+    assert.ok(review);
+    await finish(reviewer, review.id, { approved: true });
+    assert.equal(
+      await atDue(
+        candidate.dueAt,
+        transactions.run((tx) => processTimer(tx, candidate)),
+      ),
+      "ignored",
+    );
+    const completed = await getInstance(requester, id);
+    assert.deepEqual(completed.data, {
+      requestAmount: "9500",
+      requestApproved: true,
+    });
+    assert.deepEqual(
+      completed.callHistory?.map(({ event }) => event),
+      ["started", "returned"],
+    );
+    assert.equal((await tasks(requester, id)).length, 1);
+
+    function indexed() {
+      return Effect.runPromise(
+        transactions.run((tx) => {
+          assert.ok(tx.timers);
+          return tx.timers.list(Number.MAX_SAFE_INTEGER, 100);
+        }),
+      );
+    }
+  });
+
+  test("a Boundary Timer withdraws the nested call before late task, timer and service results", async (t) => {
+    const { transactions, close } = await openStorage(await storage(t));
+    t.onTestFinished(close);
+    const pending = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    const handler = defineEffectServiceHandler(
+      { inputs: {}, outputs: {} },
+      () =>
+        Effect.promise(async () => {
+          pending.resolve();
+          await reply.promise;
+          delivered.resolve();
+          return {};
+        }),
+    );
+    t.onTestFinished(() => reply.resolve());
+    const { origin } = await listen(t, {
+      transactions,
+      serviceHandlers: new Map([["hold-review", handler]]),
+    });
+    const admin = await signIn(origin, "admin");
+    const reviewer = await signIn(origin, "reviewer");
+    const requester = await signIn(origin, "requester");
+    const leaf = await deploy(admin, addTargetWork(target));
+    const middle = await deploy(admin, middleModel);
+    const root = await deploy(admin, deadline(nestedCaller));
+    await json(
+      await admin("POST", "/users", {
+        username: "unrelated",
+        displayName: "Unrelated",
+        password: "unrelated",
+        roles: ["requester"],
+      }),
+      201,
+    );
+    const unrelated = await signIn(origin, "unrelated");
+    const { id } = await start(requester, root);
+    const [review] = await tasks(reviewer, id);
+    assert.ok(review);
+    assert.deepEqual(await tasks(unrelated, id), []);
+    await problem(
+      await unrelated("GET", `/instances/${id}`),
+      404,
+      "instance-not-found",
+    );
+    const attempt = await claim(reviewer, review.id);
+    await problem(
+      await unrelated("POST", `/tasks/${review.id}/complete`, {
+        attemptId: attempt.id,
+        result: { approved: true },
+      }),
+      404,
+      "task-not-found",
+    );
+    await pending.promise;
+    const timers = (
+      await Effect.runPromise(
+        transactions.run((tx) => {
+          assert.ok(tx.timers);
+          return tx.timers.list(Number.MAX_SAFE_INTEGER, 100);
+        }),
+      )
+    ).filter(({ instanceId }) => instanceId === id);
+    const [boundary, lateTimer] = timers;
+    assert.ok(boundary && lateTimer);
+    assert.equal(
+      await atDue(
+        boundary.dueAt,
+        transactions.run((tx) => processTimer(tx, boundary)),
+      ),
+      "fired",
+    );
+    assert.equal(
+      await atDue(
+        lateTimer.dueAt,
+        transactions.run((tx) => processTimer(tx, lateTimer)),
+      ),
+      "ignored",
+    );
+    assert.equal(
+      (
+        await reviewer("POST", `/tasks/${review.id}/complete`, {
+          attemptId: attempt.id,
+          result: { approved: true },
+        })
+      ).status,
+      409,
+    );
+    reply.resolve();
+    await delivered.promise;
+    await vi.waitFor(async () => {
+      const details = await getInstance(admin, id);
+      assert.equal(details.status, "completed");
+      assert.deepEqual(details.data, { requestAmount: "9500" });
+      assert.deepEqual(details.issues, []);
+      assert.deepEqual(
+        details.serviceTasks.map(({ state }) => state),
+        ["withdrawn"],
+      );
+      const withdrawn = await json<{ state: string }>(
+        await admin("GET", `/tasks/${review.id}`),
+      );
+      assert.equal(withdrawn.state, "withdrawn");
+      const events = details.callHistory ?? [];
+      assert.deepEqual(
+        events.map(({ event }) => event),
+        ["started", "started", "withdrawn", "withdrawn"],
+      );
+      assert.deepEqual(
+        new Set(
+          events
+            .filter(({ event }) => event === "withdrawn")
+            .map(({ targetVersionId }) => targetVersionId),
+        ),
+        new Set([leaf.versionId, middle.versionId]),
+      );
+    });
   });
 });

@@ -7,6 +7,8 @@ const diagnostic = Schema.Struct({
   message: Schema.String,
   elementId: Schema.optionalKey(Schema.String),
   scopeId: Schema.optionalKey(Schema.String),
+  modelVersionId: Schema.optionalKey(Schema.String),
+  scopeVersionId: Schema.optionalKey(Schema.String),
   line: Schema.optionalKey(Schema.Int),
   column: Schema.optionalKey(Schema.Int),
 });
@@ -17,6 +19,8 @@ const counterexample = Schema.Struct({
     Schema.Struct({
       elementId: Schema.String,
       scopeId: Schema.optionalKey(Schema.String),
+      modelVersionId: Schema.optionalKey(Schema.String),
+      scopeVersionId: Schema.optionalKey(Schema.String),
       flowId: Schema.optionalKey(Schema.String),
       outcome: Schema.optionalKey(
         Schema.Literals([
@@ -35,6 +39,8 @@ const counterexample = Schema.Struct({
   ),
   elementId: Schema.optionalKey(Schema.String),
   scopeId: Schema.optionalKey(Schema.String),
+  modelVersionId: Schema.optionalKey(Schema.String),
+  scopeVersionId: Schema.optionalKey(Schema.String),
 });
 
 const behavioralCheck = Schema.Struct({
@@ -62,6 +68,7 @@ export const modelValidationBody = Schema.Struct({
   structure: Schema.Literals(["valid", "invalid", "unknown"]),
   diagnostics: Schema.Array(diagnostic),
   behavioralChecks: Schema.Array(behavioralCheck),
+  behaviorTargetVersionIds: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export const deploymentBody = Schema.Struct({

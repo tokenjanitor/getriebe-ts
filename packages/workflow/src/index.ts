@@ -121,6 +121,7 @@ type ScopeWithdrawal = {
   readonly withdrawnActivities: readonly WorkflowActivity[];
   readonly withdrawnTimers: readonly WorkflowIntermediateTimer[];
   readonly withdrawnScopeTimers: readonly WorkflowScopeTimer[];
+  readonly withdrawnCalls?: readonly WorkflowCallExecution[];
 };
 
 export class WorkflowTimeError extends RangeError {
@@ -309,6 +310,13 @@ export interface WorkflowScriptCompletion {
   readonly scopeExecutionId?: string;
 }
 
+export interface WorkflowCallExecution {
+  readonly nodeId: string;
+  readonly executionId: string;
+  readonly targetVersionId: string;
+  readonly scopeExecutionId?: string;
+}
+
 export interface WorkflowAdvance {
   readonly instance: WorkflowInstance;
   readonly executedNodeId?: string;
@@ -318,12 +326,8 @@ export interface WorkflowAdvance {
   readonly dataUpdates?: ProcessData;
   readonly decision?: WorkflowDecision;
   readonly script?: WorkflowScriptCompletion;
-  readonly callReturn?: {
-    readonly nodeId: string;
-    readonly executionId: string;
-    readonly targetVersionId: string;
-    readonly scopeExecutionId?: string;
-  };
+  readonly callStarted?: WorkflowCallExecution;
+  readonly callReturn?: WorkflowCallExecution;
   readonly termination?: ScopeWithdrawal;
 }
 
@@ -567,22 +571,21 @@ export class Workflow {
           undefined,
           deadlineChange,
         );
-        if (
-          call === undefined ||
-          !leaving ||
-          advance.instance.status === "failed"
-        )
+        if (call === undefined || advance.instance.status === "failed")
           return advance;
-        return {
-          ...advance,
-          dataUpdates: Object.fromEntries(updates),
-          callReturn: {
-            nodeId: step.nodeId,
-            executionId,
-            targetVersionId: call.targetVersionId,
-            ...(parent === undefined ? {} : { scopeExecutionId: parent.id }),
-          },
+        const occurrence: WorkflowCallExecution = {
+          nodeId: step.nodeId,
+          executionId,
+          targetVersionId: call.targetVersionId,
+          ...(parent === undefined ? {} : { scopeExecutionId: parent.id }),
         };
+        return leaving
+          ? {
+              ...advance,
+              dataUpdates: Object.fromEntries(updates),
+              callReturn: occurrence,
+            }
+          : { ...advance, callStarted: occurrence };
       }
       const scopeNodeId = this.#scopeByNode.get(step.nodeId);
       let data = rootData;
@@ -745,6 +748,25 @@ export class Workflow {
       });
 
     const places = new Set(scope.childPlaces);
+    const withdrawnCalls = instance.scopeExecutions.flatMap(
+      ({ id, nodeId, targetVersionId, parentId }) => {
+        const plan = this.#scopes.get(nodeId);
+        if (
+          targetVersionId === undefined ||
+          (id !== execution.id &&
+            (plan === undefined || !places.has(plan.waiting)))
+        )
+          return [];
+        return [
+          {
+            nodeId,
+            executionId: id,
+            targetVersionId,
+            ...(parentId === undefined ? {} : { scopeExecutionId: parentId }),
+          },
+        ];
+      },
+    );
     const deadlines = new Map(state.deadlines);
     const rounds = new Map(state.rounds);
     const loopIterations = new Map(state.loopIterations);
@@ -786,6 +808,7 @@ export class Workflow {
         scopeExecutionId: execution.id,
         ...(boundaryDueAt === undefined ? {} : { boundaryDueAt }),
         withdrawnScopeTimers,
+        ...(withdrawnCalls.length === 0 ? {} : { withdrawnCalls }),
         withdrawnActivities: instance.activities.filter(({ nodeId }) =>
           withdrawnNodes.has(nodeId),
         ),

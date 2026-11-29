@@ -56,4 +56,17 @@ export const instanceDetailBody = Schema.Struct({
   userTasks: Schema.Array(TaskSummaryBody),
   serviceTasks: Schema.Array(ServiceExecutionBody),
   decisionHistory: Schema.optionalKey(Schema.Array(decisionEventBody)),
+  callHistory: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        event: Schema.Literals(["started", "returned", "withdrawn"]),
+        executionId: Schema.String,
+        bpmnElementId: Schema.String,
+        callerVersionId: Schema.String,
+        targetVersionId: Schema.String,
+        parentExecutionId: Schema.optionalKey(Schema.String),
+        at: Schema.String,
+      }),
+    ),
+  ),
 });

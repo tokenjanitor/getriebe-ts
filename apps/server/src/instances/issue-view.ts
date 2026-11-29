@@ -8,6 +8,8 @@ const workflowTitles: Readonly<Record<string, string>> = {
   [`${prefix}condition-error`]: "Condition evaluation failed",
   [`${prefix}invalid-decision-input`]: "Decision evaluation failed",
   [`${prefix}script-task-error`]: "Script evaluation failed",
+  [`${prefix}invalid-call-input`]: "Invalid Call Activity input",
+  [`${prefix}invalid-call-output`]: "Invalid Call Activity output",
   [`${prefix}invalid-multi-instance-input`]:
     "Invalid input for a parallel Multi-Instance User Task",
 };

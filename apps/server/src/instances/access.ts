@@ -31,8 +31,11 @@ export const authorizedProcessVersionIds = Effect.fn(
 )(function* (tx: StorageTransaction, actor: Account) {
   const versions = new Set<string>();
   for (const instance of yield* listProcessInstances(tx)) {
-    if (yield* canReadProcessInstance(tx, actor, instance))
+    if (yield* canReadProcessInstance(tx, actor, instance)) {
       versions.add(instance.versionId);
+      for (const call of instance.callHistory ?? [])
+        versions.add(call.targetVersionId);
+    }
   }
   return versions;
 });
