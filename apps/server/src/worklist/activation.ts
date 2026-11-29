@@ -66,6 +66,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
       node.recipientField === undefined
         ? undefined
         : yield* resolveRecipient(tx, data[node.recipientField], node.id);
+    const dueAt = instance.effectiveDueAt(activity);
     return ensureUserTask(
       tx,
       {
@@ -75,9 +76,9 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
         activityId: activity.id,
         bpmnElementId: node.id,
         ...(scopePath === undefined ? {} : { scopePath }),
-        ...(activity.dueAt === undefined
+        ...(dueAt === undefined
           ? {}
-          : { dueAt: new Date(activity.dueAt).toISOString() }),
+          : { dueAt: new Date(dueAt).toISOString() }),
         ...(role === undefined ? {} : { role }),
         ...(member === undefined
           ? {}

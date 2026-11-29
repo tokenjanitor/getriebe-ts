@@ -59,7 +59,11 @@ export function configureModelRegistry(
   else if (options.availableCapabilities === undefined)
     availableCapabilities.add("script-task-javascript");
   const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
-  for (const capability of ["boundary-timer", "intermediate-timer"] as const) {
+  for (const capability of [
+    "boundary-timer",
+    "intermediate-timer",
+    "subprocess-boundary-timer",
+  ] as const) {
     if (!supportsTimers) availableCapabilities.delete(capability);
     else if (options.availableCapabilities === undefined)
       availableCapabilities.add(capability);

@@ -364,7 +364,10 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             const active = before.activities.find(
               ({ id }) => id === execution.activityId,
             );
-            if (!active) {
+            if (
+              active === undefined ||
+              active.scopeExecutionId !== execution.scopePath?.at(-1)?.id
+            ) {
               yield* endAttempt(
                 tx,
                 execution,

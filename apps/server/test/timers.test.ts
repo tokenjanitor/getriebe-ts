@@ -544,13 +544,13 @@ durableStorageSuite("Interrupting User Task deadlines", (storage) => {
         const [blocked, aborted, applied] = candidates;
         const healthy = candidates.at(-1);
         assert.ok(
-          blocked?.kind !== "intermediate" &&
+          blocked?.kind !== "workflow" &&
             blocked &&
-            aborted?.kind !== "intermediate" &&
+            aborted?.kind !== "workflow" &&
             aborted &&
-            applied?.kind !== "intermediate" &&
+            applied?.kind !== "workflow" &&
             applied &&
-            healthy?.kind !== "intermediate" &&
+            healthy?.kind !== "workflow" &&
             healthy,
         );
         const stuck = faults.arm(blocked, "temporary-unavailable", 100);

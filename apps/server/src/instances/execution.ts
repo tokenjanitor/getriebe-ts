@@ -220,13 +220,26 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
   termination: NonNullable<WorkflowAdvance["termination"]>,
   at: string,
 ) {
-  const { eventId, withdrawnTimers, withdrawnActivities } = termination;
-  for (const timer of withdrawnTimers) {
+  const {
+    eventId,
+    boundaryDueAt,
+    withdrawnTimers,
+    withdrawnScopeTimers,
+    withdrawnActivities,
+  } = termination;
+  const cause =
+    boundaryDueAt === undefined
+      ? { terminateEventId: eventId }
+      : {
+          boundaryEventId: eventId,
+          dueAt: new Date(boundaryDueAt).toISOString(),
+        };
+  for (const timer of [...withdrawnTimers, ...withdrawnScopeTimers]) {
     if (tx.timers === undefined)
-      throw new TypeError("Intermediate Timer requires a timer table");
-    yield* tx.timers.removeIntermediate(instanceId, timer.activityId);
+      throw new TypeError("Workflow timer requires a timer table");
+    yield* tx.timers.removeWorkflow(instanceId, timer.activityId);
     yield* clearAssignmentIssue(tx, instanceId, {
-      kind: "intermediate-timer",
+      kind: "workflow-timer",
       id: timer.activityId,
     });
   }
@@ -236,7 +249,7 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
         tx,
         instanceId,
         activity.id,
-        eventId,
+        cause,
         at,
       );
       if (id !== undefined)
@@ -275,7 +288,7 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
         origin: "system",
         taskId: id,
         activityId: activity.id,
-        terminateEventId: eventId,
+        ...cause,
         ...(attempt === undefined ? {} : { attemptId: attempt.id }),
       },
       at,
@@ -290,6 +303,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   tx: StorageTransaction,
   record: ProcessInstance,
   version: StoredModelVersion,
+  initialTermination?: NonNullable<WorkflowAdvance["termination"]>,
 ) {
   if (record.versionId !== version.id || record.modelId !== version.modelId) {
     throw new TypeError(
@@ -302,7 +316,9 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   let data = decodeProcessData(version.definition.fields, current.data);
   const now = yield* Clock.currentTimeMillis;
   let instance = workflow.restore(record.workflowSnapshot);
-  const terminations: NonNullable<WorkflowAdvance["termination"]>[] = [];
+  const initialScopeTimers = instance.scopeTimers;
+  const terminations =
+    initialTermination === undefined ? [] : [initialTermination];
   while (instance.status === "running") {
     const next = yield* Effect.try({
       try: () => workflow.advance(instance, data, { now }),
@@ -382,13 +398,28 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       termination,
       new Date(now).toISOString(),
     );
-  for (const timer of instance.intermediateTimers) {
+  const activeScopes = new Set(
+    instance.scopeTimers.map(({ activityId }) => activityId),
+  );
+  for (const timer of initialScopeTimers) {
+    if (activeScopes.has(timer.activityId)) continue;
+    yield* tx.timers?.removeWorkflow(current.id, timer.activityId) ??
+      Effect.void;
+    yield* clearAssignmentIssue(tx, current.id, {
+      kind: "workflow-timer",
+      id: timer.activityId,
+    });
+  }
+  for (const timer of [
+    ...instance.intermediateTimers,
+    ...instance.scopeTimers,
+  ]) {
     if (tx.timers === undefined)
-      throw new TypeError("Intermediate Timer requires a timer table");
-    yield* tx.timers.ensureIntermediate({
+      throw new TypeError("Workflow timer requires a timer table");
+    yield* tx.timers.ensureWorkflow({
       ...timer,
       instanceId: current.id,
-      kind: "intermediate",
+      kind: "workflow",
     });
   }
   for (const activity of instance.activities) {

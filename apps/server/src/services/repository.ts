@@ -46,6 +46,7 @@ export interface ServiceAttempt {
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly terminateEventId?: string;
+  readonly boundaryEventId?: string;
   readonly requestedBy?: { readonly id: string; readonly displayName: string };
   readonly diagnostics: readonly ServiceDiagnostic[];
   readonly result?: InstanceData;
@@ -209,7 +210,9 @@ export const withdrawServiceActivity = Effect.fn("ServiceTask.withdraw")(
     tx: StorageTransaction,
     instanceId: string,
     activityId: string,
-    terminateEventId: string,
+    cause:
+      | { readonly terminateEventId: string }
+      | { readonly boundaryEventId: string },
     endedAt: string,
   ) {
     const id = yield* tx.get(activationIndex, `${instanceId}:${activityId}`);
@@ -224,7 +227,7 @@ export const withdrawServiceActivity = Effect.fn("ServiceTask.withdraw")(
     yield* replaceCurrentAttempt(tx, execution, {
       ...attempt,
       state: "withdrawn",
-      terminateEventId,
+      ...cause,
       endedAt: attempt.endedAt ?? endedAt,
     });
     return execution.id;

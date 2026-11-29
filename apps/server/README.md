@@ -512,3 +512,25 @@ with at most 20 steps. Its invariants cover execution ownership, complete
 inner and outer work before continuation, and one continuation per round.
 It abstracts away database drivers, data values, clock time and uncertain
 commits. The HTTP recovery tests exercise the actual database transactions.
+
+
+## Confirmation deadline verification
+
+With [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0) on
+`PATH`, run `pnpm --filter @getriebe/server verify:confirmation-deadline`
+from the workspace root. The command type-checks the model, runs five
+deterministic scenarios, and samples 10,000 traces of up to 20 steps with
+the Rust simulation backend and seed `0x20261129`.
+
+The model abstracts a confirmation, two timer candidates, one service attempt
+per scope execution, and a revisit. Each accepted action represents a committed
+transition. Restart preserves committed state. The invariants cover a single
+exit and at most one reminder activation per scope, and require a current
+running attempt for a service result. The scenarios include priority when both
+timers are due and stale work after withdrawal or revisit. The simulation
+does not model SQL, wall-clock scheduling, or the external handler's effects.
+
+Run the HTTP and persistence scenarios with
+`pnpm exec vitest run apps/server/test/confirmation-reminder.test.ts` after
+`pnpm build`. Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable test database to
+run the PostgreSQL cases alongside SQLite.

@@ -17,6 +17,7 @@
     "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean",
     "verify:deadline": "node verification/check-deadline.ts",
     "verify:parallel-review": "node verification/check-parallel-review.ts",
+    "verify:confirmation-deadline": "node verification/check-confirmation-deadline.ts",
     "verify:embedded-subprocess": "node verification/check-embedded-subprocess.ts"
   },
   "dependencies": {

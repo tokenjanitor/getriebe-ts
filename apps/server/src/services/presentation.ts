@@ -31,13 +31,22 @@ export function serviceExecutionView(execution: ServiceExecution) {
     handler: execution.handler,
     state: state === "pending" ? ("waiting" as const) : state,
     attempts: execution.attempts.map(
-      ({ id, state, createdAt, startedAt, endedAt, terminateEventId }) => ({
+      ({
+        id,
+        state,
+        createdAt,
+        startedAt,
+        endedAt,
+        terminateEventId,
+        boundaryEventId,
+      }) => ({
         id,
         state,
         createdAt,
         ...(startedAt === undefined ? {} : { startedAt }),
         ...(endedAt === undefined ? {} : { endedAt }),
         ...(terminateEventId === undefined ? {} : { terminateEventId }),
+        ...(boundaryEventId === undefined ? {} : { boundaryEventId }),
       }),
     ),
   };

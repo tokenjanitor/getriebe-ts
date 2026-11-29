@@ -111,6 +111,7 @@ function compileScope(
   entry: string,
   scopeId?: string,
   depth = 0,
+  ownerExit?: { readonly waiting: string; readonly outputs: readonly string[] },
 ): boolean {
   const { places, actions, transitions, liveTokenLimit } = compilation;
   const firstScopePlace = places.length;
@@ -192,7 +193,17 @@ function compileScope(
 
     if (node.kind === "boundaryTimer") return;
     if (node.kind === "terminateEnd") {
-      add(inputs, [], {}, false, elementId, [], scopePlacesToClear);
+      if (ownerExit === undefined)
+        throw new TypeError("Terminate End Event requires a scope");
+      add(
+        [...inputs, ownerExit.waiting],
+        ownerExit.outputs,
+        {},
+        false,
+        elementId,
+        [],
+        scopePlacesToClear,
+      );
       return;
     }
     if (node.kind === "intermediateTimer") {
@@ -220,15 +231,33 @@ function compileScope(
       );
       const firstChildPlace = places.length;
       domainComplete =
-        compileScope(node.scope, compilation, childEntry, node.id, depth + 1) &&
-        domainComplete;
+        compileScope(node.scope, compilation, childEntry, node.id, depth + 1, {
+          waiting,
+          outputs,
+        }) && domainComplete;
+      const childPlaces = places.slice(firstChildPlace);
+      const timer = timers.get(node.id);
+      if (timer !== undefined) {
+        const timeout = outgoing.get(timer.id)?.[0];
+        if (timeout === undefined)
+          throw new TypeError("Boundary Timer requires a timeout flow");
+        add(
+          [waiting],
+          [flowPlace(timeout)],
+          { flowId: timeout.id },
+          true,
+          timer.id,
+          [],
+          new Set(childPlaces),
+        );
+      }
       add(
         [waiting],
         outputs,
         { outcome: "scope-completed" },
         false,
         elementId,
-        places.slice(firstChildPlace),
+        childPlaces,
       );
       return;
     }

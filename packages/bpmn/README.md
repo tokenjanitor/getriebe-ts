@@ -76,8 +76,8 @@ iterates the complete node hierarchy in depth-first definition order.
 Each scope must have one explicit None Start Event, at least one explicit
 None or Terminate End Event, and a reachable, supported graph. The Sub-Process activity
 has one incoming and one outgoing Sequence Flow in the enclosing scope.
-Sub-Process task ports, loop characteristics, and boundary attachments are
-outside the profile. Diagnostics inside a Sub-Process give its `scopeId`
+A Sub-Process can have one interrupting fixed-duration Boundary Timer.
+Sub-Process task ports and loop characteristics are outside the profile. Diagnostics inside a Sub-Process give its `scopeId`
 alongside the offending `elementId` and XML location where available.
 
 Required capabilities include `embedded-subprocess` plus the capabilities
@@ -94,7 +94,13 @@ The fixture can be validated with
 Place the five XSD files listed in the normative machine-readable documents
 in the same directory. [OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents)
 
-## Intermediate timers and Terminate End Events
+## Scope deadlines, intermediate timers and Terminate End Events
+
+Attach an interrupting BPMN Boundary Timer to an embedded Sub-Process with
+`attachedToRef`. It uses the fixed-duration expression profile and requires
+`subprocess-boundary-timer` in addition to the base timer capability.
+The timer starts when the Sub-Process activates. It leaves via its own
+outgoing Sequence Flow after withdrawing the enclosed work.
 
 Use a BPMN `intermediateCatchEvent` with one `timerEventDefinition` and
 one `timeDuration`. The duration uses the same positive fixed-duration

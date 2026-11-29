@@ -713,21 +713,21 @@ function inspectGraph(
     const { id } = entry.node;
     if (entry.node.kind === "boundaryTimer") {
       const task = ids.get(entry.node.attachedTo)?.node;
-      if (task?.kind !== "userTask")
+      if (task?.kind !== "userTask" && task?.kind !== "subProcess")
         error(
           issues,
           "invalid-timer-attachment",
-          "A Boundary Timer must attach to a User Task within the same scope",
+          "A Boundary Timer must attach to a User Task or embedded Sub-Process within the same scope",
           entry.element,
         );
-      else if (task.loop !== undefined)
+      else if (task.kind === "userTask" && task.loop !== undefined)
         error(
           issues,
           "unsupported-timer-activity-loop",
           "A Boundary Timer and Standard Loop Characteristics cannot share a task",
           entry.element,
         );
-      else if (task.multiInstance !== undefined)
+      else if (task.kind === "userTask" && task.multiInstance !== undefined)
         error(
           issues,
           "unsupported-timer-multi-instance",
@@ -738,7 +738,7 @@ function inspectGraph(
         error(
           issues,
           "duplicate-boundary-timer",
-          "A User Task supports only one Boundary Timer",
+          "An activity supports only one Boundary Timer",
           entry.element,
         );
       else timedTasks.add(task.id);
@@ -794,6 +794,14 @@ function collectCapabilities(
       required.add(
         node.kind === "boundaryTimer" ? "boundary-timer" : "intermediate-timer",
       );
+      if (
+        node.kind === "boundaryTimer" &&
+        nodes.some(
+          (attached) =>
+            attached.id === node.attachedTo && attached.kind === "subProcess",
+        )
+      )
+        required.add("subprocess-boundary-timer");
       required.add("expressions");
     }
     if (

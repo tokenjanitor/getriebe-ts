@@ -66,7 +66,7 @@ export function readBoundaryTimer(
     error(
       issues,
       "invalid-timer-attachment",
-      "Expected a local User Task reference",
+      "Expected a local activity reference",
       element,
     );
   const cancel = attr(element, "cancelActivity")?.trim();
@@ -74,7 +74,7 @@ export function readBoundaryTimer(
     error(
       issues,
       "unsupported-boundary-timer",
-      "A Boundary Timer must interrupt its User Task",
+      "A Boundary Timer must interrupt its activity",
       element,
     );
 

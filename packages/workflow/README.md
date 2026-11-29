@@ -199,9 +199,16 @@ and `fireDueTimer`. Their IDs and due times survive snapshot restoration.
 A `terminateEnd` inside an embedded scope consumes its path and discards
 remaining workflow state in that execution and its descendants.
 `advance` reports the event and scope execution IDs plus the withdrawn
-activities and timers in `termination`. Continue advancing to leave the scope
-through its regular outgoing flow. The Effect server saves the withdrawal,
+activities and timers in `termination`. The Terminate transition leaves the scope through its regular outgoing flow. The Effect server saves the withdrawal,
 the outer progress and the triggering completion in one transaction.
 A response from withdrawn Service Task work cannot write process data or
 advance the workflow. An integration governs any external effect of an
 already-started handler.
+
+A Boundary Timer attached to a Sub-Process starts when its scope activates.
+`instance.scopeTimers` exposes its deadline and scope execution ID. Passing an
+eligible intermediate timer to `fireDueTimer` can fire a due enclosing
+Boundary Timer instead, and the result identifies the event and timer that
+won. The Boundary Timer withdraws the scope and follows the timeout flow.
+`effectiveDueAt(activity)` returns the earliest own or enclosing deadline
+that can withdraw an activity.

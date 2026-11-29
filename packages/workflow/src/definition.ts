@@ -155,6 +155,12 @@ interface NodeConnections {
   readonly outgoing: SequenceFlow[];
 }
 
+interface TimerPlan {
+  readonly nodeId: string;
+  readonly durationMs: number;
+  readonly transitionId: string;
+}
+
 interface ActivityPlan {
   readonly kind: WorkflowActivityKind | "intermediateTimer";
   readonly nodeId: string;
@@ -162,11 +168,7 @@ interface ActivityPlan {
   readonly completeTransitionId: string;
   readonly requiredInputs: readonly string[];
   readonly multiInstance?: ParallelMultiInstance;
-  readonly timer?: {
-    readonly nodeId: string;
-    readonly durationMs: number;
-    readonly transitionId: string;
-  };
+  readonly timer?: TimerPlan;
 }
 
 export function isActivityKind(
@@ -238,6 +240,7 @@ export interface ScopePlan {
   readonly nodeId: string;
   readonly parentNodeId?: string;
   readonly waiting: string;
+  readonly timer?: TimerPlan;
   readonly childPlaces: readonly string[];
   readonly fields: NonNullable<WorkflowScope["fields"]>;
 }
@@ -361,6 +364,7 @@ function compileScope(
   entryPlace: string,
   owner?: string,
   inheritedFields: NonNullable<WorkflowScope["fields"]> = {},
+  ownerExit?: { readonly waiting: string; readonly outputs: readonly string[] },
 ): string[] {
   const {
     fieldIds,
@@ -590,7 +594,8 @@ function compileScope(
     const attached = graph.get(node.attachedTo);
     const flow = outgoing[0];
     if (
-      attached?.node.kind !== "userTask" ||
+      (attached?.node.kind !== "userTask" &&
+        attached?.node.kind !== "subProcess") ||
       attached.node.loop !== undefined ||
       attached.node.multiInstance !== undefined ||
       timers.has(node.attachedTo) ||
@@ -601,7 +606,7 @@ function compileScope(
     ) {
       throw new WorkflowDefinitionError(
         "invalid-timer",
-        "Expected one positive fixed-duration timer on a User Task without a loop or Multi-Instance",
+        "Expected one positive fixed-duration timer on an eligible User Task or embedded Sub-Process",
         node.id,
       );
     }
@@ -712,12 +717,16 @@ function compileScope(
       node.kind === "start" ? [entryPlace] : incoming.map(flowPlace);
     const outputs = outgoing.map(flowPlace);
     if (node.kind === "terminateEnd") {
-      if (owner === undefined) throw new TypeError("Missing Terminate scope");
+      if (owner === undefined || ownerExit === undefined)
+        throw new TypeError("Missing Terminate scope");
       steps.push({
         kind: "terminate",
         nodeId,
         scopeId: owner,
-        transitionId: addTransition(inputs, []),
+        transitionId: addTransition(
+          [...inputs, ownerExit.waiting],
+          ownerExit.outputs,
+        ),
       });
     } else if (node.kind === "subProcess") {
       const waiting = `scope:${nodeId}`;
@@ -736,8 +745,19 @@ function compileScope(
         childEntry,
         nodeId,
         fields,
+        { waiting, outputs },
       );
+      const timer = timers.get(nodeId);
       scopes.set(nodeId, {
+        ...(timer === undefined
+          ? {}
+          : {
+              timer: {
+                nodeId: timer.id,
+                durationMs: timer.durationMs,
+                transitionId: addTransition([waiting], [flowPlace(timer.flow)]),
+              },
+            }),
         nodeId,
         ...(owner === undefined ? {} : { parentNodeId: owner }),
         waiting,

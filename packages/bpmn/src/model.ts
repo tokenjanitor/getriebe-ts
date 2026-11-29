@@ -121,6 +121,7 @@ export type BpmnCapability =
   | "user-task"
   | "boundary-timer"
   | "intermediate-timer"
+  | "subprocess-boundary-timer"
   | "terminate-end"
   | "parallel-multi-instance"
   | "personal-assignment"

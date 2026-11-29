@@ -23,7 +23,7 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
   tx: StorageTransaction,
   timer: StoredTimer,
 ) {
-  if (timer.kind === "intermediate") {
+  if (timer.kind === "workflow") {
     const record = yield* getProcessInstance(tx, timer.instanceId);
     if (record === undefined || record.status !== "active") return;
     const version = yield* getModelVersion(tx, record.versionId);
@@ -32,19 +32,20 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
     const workflow = compileVersion(version);
     const instance = workflow.restore(record.workflowSnapshot);
     if (instance.status !== "running") return;
-    const active = instance.intermediateTimers.find(
-      ({ activityId }) => activityId === timer.activityId,
-    );
+    const active = [
+      ...instance.scopeTimers,
+      ...instance.intermediateTimers,
+    ].find(({ activityId }) => activityId === timer.activityId);
     if (active === undefined) return;
     if (
       active.dueAt !== timer.dueAt ||
       active.scopeExecutionId !== timer.scopeExecutionId
     )
       throw new TypeError(
-        "Timer index disagrees with the Intermediate Timer activation",
+        "Timer index disagrees with the workflow timer activation",
       );
     return {
-      kind: "intermediate",
+      kind: "workflow",
       record,
       version,
       workflow,
@@ -55,8 +56,7 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
   if (
     task === undefined ||
     task.instanceId !== timer.instanceId ||
-    task.activityId !== timer.activityId ||
-    task.dueAt !== new Date(timer.dueAt).toISOString()
+    task.activityId !== timer.activityId
   )
     return yield* Effect.die(
       new TypeError("Timer index disagrees with the stored task"),
@@ -67,7 +67,11 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
   const instance = workflow.restore(record.workflowSnapshot);
   if (instance.status !== "running") return;
   const active = instance.activities.find(({ id }) => id === timer.activityId);
-  if (active?.dueAt !== timer.dueAt)
+  if (
+    active?.dueAt !== timer.dueAt ||
+    task.dueAt !==
+      new Date(instance.effectiveDueAt(active) ?? timer.dueAt).toISOString()
+  )
     return yield* Effect.die(
       new TypeError("Timer index disagrees with the workflow activation"),
     );
@@ -86,15 +90,15 @@ function matchesTimer(
   candidate: StoredTimer,
 ): current is StoredTimer {
   if (current === undefined || current.dueAt !== candidate.dueAt) return false;
-  return candidate.kind === "intermediate"
-    ? current.kind === "intermediate" &&
+  return candidate.kind === "workflow"
+    ? current.kind === "workflow" &&
         current.scopeExecutionId === candidate.scopeExecutionId
-    : current.kind !== "intermediate" && current.taskId === candidate.taskId;
+    : current.kind !== "workflow" && current.taskId === candidate.taskId;
 }
 
 function removeTimer(table: TimerTable, timer: StoredTimer) {
-  return timer.kind === "intermediate"
-    ? table.removeIntermediate(timer.instanceId, timer.activityId)
+  return timer.kind === "workflow"
+    ? table.removeWorkflow(timer.instanceId, timer.activityId)
     : table.remove(timer.instanceId, timer.activityId);
 }
 
@@ -121,11 +125,12 @@ export const processTimer = Effect.fn("Timers.process")(function* (
   const transition =
     loaded.kind === "user-task"
       ? ({ kind: "user-task", id: loaded.task.id } as const)
-      : ({ kind: "intermediate-timer", id: timer.activityId } as const);
+      : ({ kind: "workflow-timer", id: timer.activityId } as const);
   const progressed = yield* driveInstance(
     tx,
     { ...record, workflowSnapshot: fired.instance.snapshot() },
     version,
+    fired.status === "fired" ? fired.termination : undefined,
   ).pipe(
     Effect.catchIf(
       (error) => error instanceof RecipientResolutionError,

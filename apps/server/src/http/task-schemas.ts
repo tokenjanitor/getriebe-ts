@@ -140,6 +140,7 @@ const serviceAttemptFields = {
   startedAt: Schema.optionalKey(Schema.String),
   endedAt: Schema.optionalKey(Schema.String),
   terminateEventId: Schema.optionalKey(Schema.String),
+  boundaryEventId: Schema.optionalKey(Schema.String),
 };
 
 export const ServiceExecutionBody = Schema.Struct({

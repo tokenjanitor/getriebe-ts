@@ -21,13 +21,13 @@ export interface StoredTaskTimer extends TimerKey {
   readonly taskId: string;
 }
 
-export interface StoredIntermediateTimer extends TimerKey {
-  readonly kind: "intermediate";
+export interface StoredWorkflowTimer extends TimerKey {
+  readonly kind: "workflow";
   readonly taskId?: never;
   readonly scopeExecutionId?: string;
 }
 
-export type StoredTimer = StoredTaskTimer | StoredIntermediateTimer;
+export type StoredTimer = StoredTaskTimer | StoredWorkflowTimer;
 
 export interface TimerTable {
   insert(timer: StoredTaskTimer): Effect.Effect<void, StorageFailure>;
@@ -35,10 +35,10 @@ export interface TimerTable {
     instanceId: string,
     activityId: string,
   ): Effect.Effect<StoredTimer | undefined, StorageFailure>;
-  ensureIntermediate(
-    timer: StoredIntermediateTimer,
+  ensureWorkflow(
+    timer: StoredWorkflowTimer,
   ): Effect.Effect<void, StorageFailure>;
-  removeIntermediate(
+  removeWorkflow(
     instanceId: string,
     activityId: string,
   ): Effect.Effect<void, StorageFailure>;
@@ -72,14 +72,14 @@ export const createIntermediateTimers = `CREATE TABLE IF NOT EXISTS getriebe_int
   PRIMARY KEY (instance_id, activity_id)
 )`;
 
-export const createIntermediateDueIndex = `CREATE INDEX IF NOT EXISTS getriebe_intermediate_timer_due
+export const createIntermediateDueIndex = `CREATE INDEX IF NOT EXISTS getriebe_workflow_timer_due
   ON getriebe_intermediate_timer (due_at, instance_id, activity_id)`;
 
 const timerRows = `SELECT instance_id, activity_id, task_id, NULL AS scope_execution_id, due_at
   FROM getriebe_user_task_timer
   UNION ALL
   SELECT instance_id, activity_id, NULL AS task_id, scope_execution_id, due_at
-  FROM getriebe_intermediate_timer`;
+  FROM getriebe_workflow_timer`;
 const selectTimers = `SELECT instance_id, activity_id, task_id, scope_execution_id,
   CAST(timers.due_at AS TEXT) AS due_at FROM (${timerRows}) AS timers`;
 
@@ -105,7 +105,7 @@ function readTimer(row: Readonly<Record<string, unknown>>): StoredTimer {
   return task_id === null
     ? {
         ...key,
-        kind: "intermediate",
+        kind: "workflow",
         ...(scope_execution_id === null
           ? {}
           : { scopeExecutionId: scope_execution_id }),
@@ -121,15 +121,15 @@ export function timerTable(query: Query): TimerTable {
        VALUES ($1, $2, $3, $4)`,
         [instanceId, activityId, taskId, String(dueAt)],
       ).pipe(Effect.asVoid),
-    ensureIntermediate: ({ instanceId, activityId, scopeExecutionId, dueAt }) =>
+    ensureWorkflow: ({ instanceId, activityId, scopeExecutionId, dueAt }) =>
       query(
-        `INSERT INTO getriebe_intermediate_timer (instance_id, activity_id, scope_execution_id, due_at)
+        `INSERT INTO getriebe_workflow_timer (instance_id, activity_id, scope_execution_id, due_at)
          VALUES ($1, $2, NULLIF($3, ''), $4) ON CONFLICT (instance_id, activity_id) DO NOTHING`,
         [instanceId, activityId, scopeExecutionId ?? "", String(dueAt)],
       ).pipe(Effect.asVoid),
-    removeIntermediate: (instanceId, activityId) =>
+    removeWorkflow: (instanceId, activityId) =>
       query(
-        "DELETE FROM getriebe_intermediate_timer WHERE instance_id = $1 AND activity_id = $2",
+        "DELETE FROM getriebe_workflow_timer WHERE instance_id = $1 AND activity_id = $2",
         [instanceId, activityId],
       ).pipe(Effect.asVoid),
     get: (instanceId, activityId) =>

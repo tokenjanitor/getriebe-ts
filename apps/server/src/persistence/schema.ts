@@ -22,6 +22,7 @@ const intermediateTimerSchemaKey = [
   "server-schema",
   "intermediate-timers-v1",
 ] as const;
+const workflowTimerSchemaKey = ["server-schema", "workflow-timers-v1"] as const;
 const timerSchemaKey = ["server-schema", "user-task-timers-v1"] as const;
 
 export const checkSchema = Effect.fn("Storage.checkSchema")(function* (
@@ -49,6 +50,16 @@ export const checkSchema = Effect.fn("Storage.checkSchema")(function* (
     yield* query(createIntermediateTimers);
     yield* query(createIntermediateDueIndex);
     yield* query(recordStoreSql.put, [...intermediateTimerSchemaKey, "true"]);
+  }
+  const workflowMarker = yield* query(
+    recordStoreSql.get,
+    workflowTimerSchemaKey,
+  );
+  if (workflowMarker.rows.length === 0) {
+    yield* query(
+      "ALTER TABLE getriebe_intermediate_timer RENAME TO getriebe_workflow_timer",
+    );
+    yield* query(recordStoreSql.put, [...workflowTimerSchemaKey, "true"]);
   }
   yield* query(verifyTimerTable);
   return true;

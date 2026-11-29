@@ -3,7 +3,7 @@ import type { StorageTransaction } from "../persistence/transactions.ts";
 import type { InstanceIssue } from "./repository.ts";
 
 type Transition =
-  | { readonly kind: "user-task" | "intermediate-timer"; readonly id: string }
+  | { readonly kind: "user-task" | "workflow-timer"; readonly id: string }
   | { readonly kind: "service-task"; readonly id: string };
 
 const namespace = "assignment-transition-issues";
