@@ -156,6 +156,28 @@ resubmission, overlapping completions, rollback, and attempt readback.
 Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable instance and run
 `pnpm test:postgres` to include PostgreSQL.
 
+## Shared review through Call Activities
+
+Create the three review roles and `senior-reviewer`, then deploy these BPMN
+documents in order:
+
+1. `examples/review-round.bpmn`
+2. `examples/order-approval-with-shared-review.bpmn`
+3. `examples/investment-approval.bpmn`
+
+Start the order with `{"data":{"orderAmount":"9500"}}` or the investment with
+`{"data":{"investmentAmount":"9500"}}`. Both call the published **Review
+round**, which takes a decimal `amount` and returns boolean `approved`.
+The decision table opens budget and purchasing reviews below 10,000 and
+adds compliance at 10,000 or above. Complete each review with its
+`reviewVote`. The order starts confirmation after approval or opens
+revision after rejection. A revised order starts a fresh call with its new
+amount. The investment records the result in `investmentApproved`.
+
+Inspect `callHistory` on the instance and `callBindings` on the caller model
+version. Both examples can share one target version, and redeploying Review
+round alone leaves their existing bindings intact.
+
 ## User and role administration
 
 The administrator can create, read, change, disable, and delete users under

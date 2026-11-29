@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:review="urn:getriebe:review-round" targetNamespace="urn:getriebe:investment-approval">
+  <bpmn:import namespace="urn:getriebe:review-round" location="review-round.bpmn"
+    importType="http://www.omg.org/spec/BPMN/20100524/MODEL" />
+  <bpmn:itemDefinition id="OrderAmount" structureRef="xsd:decimal" />
+  <bpmn:itemDefinition id="ReviewDecisionType" structureRef="xsd:boolean" />
+  <bpmn:process id="investmentApproval" name="Investment approval" isExecutable="true">
+    <bpmn:property id="investmentAmount" itemSubjectRef="OrderAmount" />
+    <bpmn:property id="investmentApproved" itemSubjectRef="ReviewDecisionType" />
+    <bpmn:startEvent id="submitted" name="Investment submitted" />
+    <bpmn:callActivity id="reviewInvestment" name="Review round" calledElement="review:ReviewRound">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="callAmount" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataOutput id="callApproved" name="approved" itemSubjectRef="ReviewDecisionType" />
+        <bpmn:inputSet><bpmn:dataInputRefs>callAmount</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>callApproved</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>investmentAmount</bpmn:sourceRef><bpmn:targetRef>callAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>callApproved</bpmn:sourceRef><bpmn:targetRef>investmentApproved</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+    </bpmn:callActivity>
+    <bpmn:endEvent id="reviewed" name="Decision recorded" />
+    <bpmn:sequenceFlow id="beginReview" sourceRef="submitted" targetRef="reviewInvestment" />
+    <bpmn:sequenceFlow id="recordDecision" sourceRef="reviewInvestment" targetRef="reviewed" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="investmentApprovalDiagram">
+    <bpmndi:BPMNPlane id="investmentApprovalPlane" bpmnElement="investmentApproval">
+      <bpmndi:BPMNShape id="submittedShape" bpmnElement="submitted"><dc:Bounds x="60" y="121" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewInvestmentShape" bpmnElement="reviewInvestment"><dc:Bounds x="154" y="101" width="128" height="76" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewedShape" bpmnElement="reviewed"><dc:Bounds x="340" y="121" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="beginReviewEdge" bpmnElement="beginReview"><di:waypoint x="96" y="139" /><di:waypoint x="154" y="139" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="recordDecisionEdge" bpmnElement="recordDecision"><di:waypoint x="282" y="139" /><di:waypoint x="340" y="139" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
