@@ -1,14 +1,25 @@
 # Getriebe TypeScript
 
-Getriebe is an experimental study of workflow execution and formal verification.
-Its TypeScript workspace keeps standalone libraries in `packages/` and
+This repository contains the TypeScript engine for Getriebe, my open-source
+research testbed for formal verification of workflow software and business
+processes.
+
+Public APIs and persisted formats may change between releases. Getriebe makes
+no compatibility guarantees.
+
+The workspace includes BPMN control-flow checks and reproducible verification
+artifacts for selected engine properties. The
+[server guide](apps/server/README.md#service-dispatch-verification) describes
+the proof of a dispatch property in a bounded model. The
+[Petri guide](packages/petri/README.md#local-evidence) describes model trace
+replay and verification of the token allocation helper.
+
+The workspace keeps standalone libraries in `packages/` and
 applications in `apps/`. The libraries cover Petri net firing, workflow execution,
 process data, expressions, resources, persistence, and BPMN model checks.
 The [Effect server](apps/server/README.md) composes them behind an HTTP API.
 The Fastify and NestJS implementations are archived in
 `apps/server-fastify` and `apps/server-nest`.
-
-APIs and persisted formats may change as the study progresses.
 
 ## Try the local server
 
