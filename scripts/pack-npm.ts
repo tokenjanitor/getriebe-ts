@@ -8,28 +8,34 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDirectories = [
-  "petri",
-  "process-values",
-  "expressions",
-  "workflow",
+  "packages/petri",
+  "packages/process-values",
+  "packages/expressions",
+  "packages/workflow",
+  "client/packages/http-client",
+  "client/packages/worklist",
 ];
 const packedPackages = new Set<string>();
-const packagesRoot = fileURLToPath(new URL("../packages/", import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
 
-const [, , version, outputPath] = process.argv;
+const [, , channel, version, outputPath] = process.argv;
+const releaseVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const devVersion =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 if (
   !version ||
-  !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(
-    version,
-  ) ||
-  !outputPath
+  !outputPath ||
+  !(
+    (channel === "release" && releaseVersion.test(version)) ||
+    (channel === "dev" && devVersion.test(version))
+  )
 ) {
   throw new Error(
-    "Usage: pnpm pack:dev <version>-dev.<run>.<attempt> <output-directory>",
+    "Usage: pnpm pack:release <version> <output-directory> or pnpm pack:dev <version>-dev.<run>.<attempt> <output-directory>",
   );
 }
 
@@ -41,8 +47,9 @@ const archivesDirectory = join(stagingDirectory, "archives");
 
 try {
   await mkdir(archivesDirectory);
-  for (const [index, directory] of packageDirectories.entries()) {
-    const sourceDirectory = join(packagesRoot, directory);
+  for (const [index, relativePath] of packageDirectories.entries()) {
+    const sourceDirectory = join(root, relativePath);
+    const directory = basename(sourceDirectory);
     const packageDirectory = join(stagingDirectory, directory);
     const manifest = JSON.parse(
       await readFile(join(sourceDirectory, "package.json"), "utf8"),
@@ -71,13 +78,18 @@ try {
     manifest.version = version;
     delete manifest.private;
     await mkdir(packageDirectory);
-    await cp(join(sourceDirectory, "dist"), join(packageDirectory, "dist"), {
-      recursive: true,
-    });
-    await cp(
-      join(sourceDirectory, "README.md"),
-      join(packageDirectory, "README.md"),
-    );
+    const files = manifest.files;
+    if (
+      !Array.isArray(files) ||
+      !files.every((file) => typeof file === "string")
+    ) {
+      throw new Error(`${name} must declare its release files`);
+    }
+    for (const file of [...files, "README.md"]) {
+      const destination = join(packageDirectory, file);
+      await mkdir(dirname(destination), { recursive: true });
+      await cp(join(sourceDirectory, file), destination, { recursive: true });
+    }
     await writeFile(
       join(packageDirectory, "package.json"),
       `${JSON.stringify(manifest, null, 2)}\n`,
@@ -100,9 +112,7 @@ try {
     packedPackages.add(name);
   }
   await rename(archivesDirectory, outputDirectory);
-  process.stdout.write(
-    `Packed development version ${version} in ${outputDirectory}\n`,
-  );
+  process.stdout.write(`Packed npm version ${version} in ${outputDirectory}\n`);
 } finally {
   await rm(stagingDirectory, { recursive: true, force: true });
 }

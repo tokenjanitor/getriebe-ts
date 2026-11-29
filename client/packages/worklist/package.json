@@ -1,0 +1,39 @@
+{
+  "name": "@getriebe/worklist",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./functional.css": "./src/functional.css",
+    "./theme.css": "./src/theme.css"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "pnpm --filter @getriebe/http-client build && pnpm -w exec vitest run client/packages/worklist"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@getriebe/http-client": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "jsdom": "31.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "files": [
+    "dist",
+    "src/functional.css",
+    "src/theme.css"
+  ]
+}

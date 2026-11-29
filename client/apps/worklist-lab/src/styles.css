@@ -1,0 +1,64 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: #e6eff0;
+  color: #19313a;
+}
+main {
+  max-width: 90rem;
+  margin: auto;
+  padding: 1.5rem;
+}
+form {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+form label {
+  display: grid;
+  gap: 0.25rem;
+}
+.hosts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.host {
+  padding: 1rem;
+  border: 2px solid #76949b;
+}
+.host button {
+  background: #612a8d;
+  color: white;
+  border: 4px dotted orange;
+}
+.host ul {
+  list-style: square;
+  padding: 2rem;
+}
+.host h3 {
+  font-size: 2rem;
+  margin: 2rem;
+}
+.host-a {
+  background: white;
+  --gt-surface: white;
+  --gt-control: #e3f0ec;
+  --gt-focus: #005b51;
+}
+.host-b {
+  background: #242a3d;
+  color: white;
+  --gt-surface: #f2f0ff;
+  --gt-text: #30234d;
+  --gt-control: #ded4f5;
+  --gt-border: #8373a8;
+  --gt-radius: 0.8rem;
+  --gt-focus: #5421a5;
+}
+aside {
+  margin-top: 1rem;
+  padding: 1rem;
+  background: white;
+}

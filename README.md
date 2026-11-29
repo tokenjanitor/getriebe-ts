@@ -25,7 +25,16 @@ two sample users, and two deployed BPMN models. See the
 [server guide](apps/server/README.md#demo-models) for capabilities, credentials,
 and the order approval walkthrough. Only use the sample credentials locally.
 
-The separate Getriebe UI workspace contains the administrative process-problem list.
+`pnpm example:http` deploys the included BPMN model through the HTTP API,
+then starts and approves an order using the demo accounts. Run it with the
+demo server running. Set `GETRIEBE_EXAMPLE_URL` for another demo endpoint.
+
+`pnpm example:engine` runs the embedded workflow and restores it from a
+snapshot. `pnpm dev:worklist` starts the Worklist embedding lab against the
+local demo server. The browser libraries and lab live under `client/`.
+
+For the full Docker Compose walkthrough with Modeler and Getriebe Admin,
+see the [Getriebe integration example](https://github.com/tokenjanitor/getriebe-integration-example).
 
 ## Develop locally
 
@@ -91,12 +100,24 @@ Run the formalisations separately with
 The [server guide](apps/server/README.md#service-dispatch-verification) and the
 [Petri guide](packages/petri/README.md#local-evidence) describe their toolchains.
 
-## Development npm packages
+## npm packages
+
+`@getriebe/workflow` and `@getriebe/petri` are the embedded execution
+and Petri net entry points. For browser applications, `@getriebe/http-client`
+wraps the server's session and worklist API, and `@getriebe/worklist` provides
+the React component. The workflow package installs `process-values` and
+`expressions` as dependencies. All six archives share one version.
+
+Run `pnpm pack:release <version> <new-output-directory>` to build release
+archives. Run the **Release npm packages** workflow to build and retain
+the same archives in GitHub Actions for release approval.
+
+### Development npm packages
 
 The **Development npm packages** workflow packs `@getriebe/workflow` and its
-runtime dependencies `@getriebe/petri`, `@getriebe/process-values`, and
-`@getriebe/expressions` at the same development version. It records the run ID
-and attempt in the version, such as `0.0.0-dev.42.1`.
+runtime dependencies, `@getriebe/http-client`, and `@getriebe/worklist` at
+the same development version. It records the run ID and attempt in the
+version, such as `0.0.0-dev.42.1`.
 
 To try the pack locally after installing from the lockfile:
 

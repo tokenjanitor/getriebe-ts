@@ -1,0 +1,21 @@
+/* Optional visual defaults. Hosts may map these documented tokens. */
+.gt-worklist {
+  color: var(--gt-text, #1a3036);
+  background: var(--gt-surface, #fff);
+}
+.gt-worklist .gt-worklist__item {
+  border-block-start: 1px solid var(--gt-border, #aabfc2);
+}
+.gt-worklist .gt-worklist__button,
+.gt-worklist select {
+  color: var(--gt-text, #1a3036);
+  background: var(--gt-control, #eef4f4);
+  border: 1px solid var(--gt-border, #809a9e);
+  border-radius: var(--gt-radius, 0.25rem);
+}
+.gt-worklist .gt-worklist__button:hover:not(:disabled) {
+  background: var(--gt-control-hover, #dcebec);
+}
+.gt-worklist .gt-worklist__notice {
+  color: var(--gt-alert, #8a3521);
+}

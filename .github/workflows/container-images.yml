@@ -5,6 +5,9 @@ name: Container image
     branches: [main]
   workflow_dispatch:
     inputs:
+      version:
+        description: Exact release version (optional)
+        type: string
       publish:
         description: Publish the image to GitHub Container Registry
         type: boolean
@@ -54,11 +57,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set image name
+      - name: Set image tags
         id: image
         env:
           REPOSITORY: ${{ github.repository }}
-        run: printf 'name=ghcr.io/%s\n' "${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          VERSION: ${{ inputs.version }}
+        run: |
+          name="ghcr.io/${REPOSITORY}"
+          name="${name,,}"
+          if [[ -n "$VERSION" && ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use an exact release version such as 0.1.0."
+            exit 1
+          fi
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
+          {
+            echo 'tags<<EOF'
+            printf '%s:sha-%s\n' "$name" "$GITHUB_SHA"
+            if [[ -n "$VERSION" ]]; then printf '%s:%s\n' "$name" "$VERSION"; fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -83,7 +100,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ inputs.publish }}
           outputs: ${{ !inputs.publish && format('type=oci,dest={0}/image.tar', runner.temp) || '' }}
-          tags: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
+          tags: ${{ steps.image.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

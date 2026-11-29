@@ -10,6 +10,7 @@
     "**/dist",
     "**/coverage",
     "apps/server-fastify",
-    "apps/server-nest"
+    "apps/server-nest",
+    "client"
   ]
 }

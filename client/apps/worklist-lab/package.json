@@ -1,0 +1,21 @@
+{
+  "name": "@getriebe/worklist-lab",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm typecheck && vite build",
+    "dev": "vite",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@getriebe/http-client": "workspace:*",
+    "@getriebe/worklist": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  }
+}

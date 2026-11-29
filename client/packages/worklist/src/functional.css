@@ -1,0 +1,74 @@
+/* Scoped structure and interaction; no selectors affect the host. */
+.gt-worklist {
+  box-sizing: border-box;
+  display: block;
+  font-family: var(--gt-font-family, system-ui, sans-serif);
+  font-size: var(--gt-font-size, 1rem);
+  line-height: 1.5;
+}
+.gt-worklist *,
+.gt-worklist *::before,
+.gt-worklist *::after {
+  box-sizing: border-box;
+}
+.gt-worklist .gt-worklist__header,
+.gt-worklist .gt-worklist__item,
+.gt-worklist .gt-worklist__actions {
+  display: flex;
+  gap: var(--gt-space, 0.75rem);
+}
+.gt-worklist .gt-worklist__header,
+.gt-worklist .gt-worklist__item {
+  justify-content: space-between;
+  align-items: start;
+}
+.gt-worklist .gt-worklist__actions {
+  flex-wrap: wrap;
+}
+.gt-worklist .gt-worklist__items {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+.gt-worklist .gt-worklist__item {
+  padding: var(--gt-space, 0.75rem) 0;
+}
+.gt-worklist h2,
+.gt-worklist .gt-worklist__item h3,
+.gt-worklist p {
+  margin: 0 0 0.4rem;
+  font-family: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.gt-worklist h2 {
+  font-size: 1.25em;
+}
+.gt-worklist .gt-worklist__item h3 {
+  font-size: 1em;
+}
+.gt-worklist .gt-worklist__filter {
+  margin: 0.75rem 0;
+}
+.gt-worklist .gt-worklist__button,
+.gt-worklist select {
+  font: inherit;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+}
+.gt-worklist .gt-worklist__button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.gt-worklist .gt-worklist__button:focus-visible,
+.gt-worklist select:focus-visible {
+  outline: 3px solid var(--gt-focus, #176b89);
+  outline-offset: 2px;
+}
+@media (max-width: 36rem) {
+  .gt-worklist .gt-worklist__item {
+    flex-direction: column;
+  }
+}
