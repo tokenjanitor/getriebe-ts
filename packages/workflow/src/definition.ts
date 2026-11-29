@@ -88,6 +88,11 @@ export type WorkflowNode = FlowNode &
         readonly scope: WorkflowScope;
       }
     | {
+        readonly kind: "intermediateTimer";
+        readonly durationMs: number;
+      }
+    | { readonly kind: "terminateEnd" }
+    | {
         readonly kind: "boundaryTimer";
         readonly attachedTo: string;
         readonly durationMs: number;
@@ -151,7 +156,7 @@ interface NodeConnections {
 }
 
 interface ActivityPlan {
-  readonly kind: WorkflowActivityKind;
+  readonly kind: WorkflowActivityKind | "intermediateTimer";
   readonly nodeId: string;
   readonly place: string;
   readonly completeTransitionId: string;
@@ -171,6 +176,12 @@ export function isActivityKind(
 }
 
 type Step =
+  | {
+      readonly kind: "terminate";
+      readonly nodeId: string;
+      readonly scopeId: string;
+      readonly transitionId: string;
+    }
   | {
       readonly kind: "script";
       readonly nodeId: string;
@@ -388,6 +399,8 @@ function compileScope(
       kind !== "xor" &&
       kind !== "and" &&
       kind !== "boundaryTimer" &&
+      kind !== "intermediateTimer" &&
+      kind !== "terminateEnd" &&
       kind !== "subProcess" &&
       kind !== "businessRuleTask" &&
       kind !== "scriptTask" &&
@@ -457,7 +470,24 @@ function compileScope(
         );
       startId = id;
     }
-    if (kind === "end") {
+    if (
+      node.kind === "intermediateTimer" &&
+      (!Number.isSafeInteger(node.durationMs) ||
+        node.durationMs <= 0 ||
+        node.durationMs > MAX_TIMER_DURATION_MS)
+    )
+      throw new WorkflowDefinitionError(
+        "invalid-timer",
+        "Expected a positive fixed timer duration in the supported millisecond range",
+        id,
+      );
+    if (kind === "terminateEnd" && owner === undefined)
+      throw new WorkflowDefinitionError(
+        "unsupported-node",
+        "Terminate End Event requires an embedded Sub-Process",
+        id,
+      );
+    if (kind === "end" || kind === "terminateEnd") {
       hasEnd = true;
       if (owner === undefined) endIds.add(id);
     }
@@ -505,7 +535,8 @@ function compileScope(
   for (const { node, incoming, outgoing } of nodes.values()) {
     const expectedIn =
       node.kind === "start" || node.kind === "boundaryTimer" ? 0 : 1;
-    const expectedOut = node.kind === "end" ? 0 : 1;
+    const expectedOut =
+      node.kind === "end" || node.kind === "terminateEnd" ? 0 : 1;
     const gateway = node.kind === "xor" || node.kind === "and";
     if (
       gateway
@@ -613,14 +644,16 @@ function compileScope(
     node: WorkflowNode,
     continuation: readonly string[],
   ): ActivityPlan | undefined {
-    if (!isActivityKind(node.kind)) return undefined;
+    if (node.kind !== "intermediateTimer" && !isActivityKind(node.kind))
+      return undefined;
     const place = `activity:${node.id}`;
     const timer = timers.get(node.id);
+    const completeTransitionId = addTransition([place], continuation);
     const plan: ActivityPlan = {
       kind: node.kind,
       nodeId: node.id,
       place,
-      completeTransitionId: addTransition([place], continuation),
+      completeTransitionId,
       requiredInputs: Array.from(new Set(node.requiredInputs)),
       ...(node.multiInstance === undefined
         ? {}
@@ -630,15 +663,23 @@ function compileScope(
               roleByItem: Object.freeze({ ...node.multiInstance.roleByItem }),
             },
           }),
-      ...(timer === undefined
-        ? {}
-        : {
+      ...(node.kind === "intermediateTimer"
+        ? {
             timer: {
-              nodeId: timer.id,
-              durationMs: timer.durationMs,
-              transitionId: addTransition([place], [flowPlace(timer.flow)]),
+              nodeId: node.id,
+              durationMs: node.durationMs,
+              transitionId: completeTransitionId,
             },
-          }),
+          }
+        : timer === undefined
+          ? {}
+          : {
+              timer: {
+                nodeId: timer.id,
+                durationMs: timer.durationMs,
+                transitionId: addTransition([place], [flowPlace(timer.flow)]),
+              },
+            }),
     };
     activities.set(node.id, plan);
     activityPlaces.push(place);
@@ -670,7 +711,15 @@ function compileScope(
     const inputs =
       node.kind === "start" ? [entryPlace] : incoming.map(flowPlace);
     const outputs = outgoing.map(flowPlace);
-    if (node.kind === "subProcess") {
+    if (node.kind === "terminateEnd") {
+      if (owner === undefined) throw new TypeError("Missing Terminate scope");
+      steps.push({
+        kind: "terminate",
+        nodeId,
+        scopeId: owner,
+        transitionId: addTransition(inputs, []),
+      });
+    } else if (node.kind === "subProcess") {
       const waiting = `scope:${nodeId}`;
       const childEntry = `scope-start:${nodeId}`;
       const enter = addTransition(inputs, [waiting, childEntry]);

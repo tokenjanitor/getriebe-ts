@@ -1,5 +1,5 @@
 import { MAX_TIMER_DURATION_MS } from "@getriebe/process-values";
-import type { BpmnBoundaryTimer } from "./model.js";
+import type { BpmnBoundaryTimer, BpmnIntermediateTimer } from "./model.js";
 import {
   localRef,
   type ReadContext,
@@ -78,12 +78,42 @@ export function readBoundaryTimer(
       element,
     );
 
+  const timing = readTiming(element, context, "unsupported-boundary-timer");
+  if (id !== undefined && attachedTo !== undefined && timing !== undefined)
+    return { id, kind: "boundaryTimer", attachedTo, ...timing };
+  return undefined;
+}
+
+export function readIntermediateTimer(
+  element: Element,
+  context: ReadContext,
+): BpmnIntermediateTimer | undefined {
+  const { issues } = context;
+  checkAttributes(element, ["id", "name"], issues);
+  checkChildren(
+    element,
+    ["documentation", "incoming", "outgoing", "timerEventDefinition"],
+    issues,
+  );
+  const id = required(element, "id", issues);
+  const timing = readTiming(element, context, "unsupported-intermediate-timer");
+  if (id !== undefined && timing !== undefined)
+    return { id, kind: "intermediateTimer", ...timing };
+  return undefined;
+}
+
+function readTiming(
+  element: Element,
+  context: ReadContext,
+  definitionError: string,
+) {
+  const { issues } = context;
   const definitions = named(element, "timerEventDefinition");
   const definition = definitions[0];
   if (definition === undefined || definitions.length !== 1) {
     error(
       issues,
-      "unsupported-boundary-timer",
+      definitionError,
       "Expected exactly one Timer Event Definition",
       element,
     );
@@ -135,7 +165,5 @@ export function readBoundaryTimer(
     );
     return;
   }
-  if (id !== undefined && attachedTo !== undefined)
-    return { id, kind: "boundaryTimer", attachedTo, duration, durationMs };
-  return undefined;
+  return { duration, durationMs };
 }

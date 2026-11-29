@@ -205,3 +205,96 @@ test("a graph-loop revisit starts a new full duration and ignores the previous a
   assert.equal(workflow.fireDueTimer(second, 1399).status, "ignored");
   assert.equal(workflow.fireDueTimer(second, 1400).status, "fired");
 });
+
+test("restores a standalone timer and terminates only its own Sub-Process execution", () => {
+  const scoped = {
+    id: "scoped",
+    nodes: [
+      { id: "start", kind: "start" },
+      { id: "split", kind: "and" },
+      {
+        id: "confirmation",
+        kind: "subProcess",
+        scope: {
+          nodes: [
+            { id: "scopeStart", kind: "start" },
+            { id: "scopeSplit", kind: "and" },
+            { id: "confirm", kind: "userTask" },
+            { id: "confirmed", kind: "terminateEnd" },
+            { id: "reminder", kind: "intermediateTimer", durationMs: 30 },
+            { id: "send", kind: "serviceTask" },
+            { id: "reminded", kind: "end" },
+          ],
+          flows: [
+            flow("scopeBegin", "scopeStart", "scopeSplit"),
+            flow("toConfirm", "scopeSplit", "confirm"),
+            flow("toTimer", "scopeSplit", "reminder"),
+            flow("toTerminate", "confirm", "confirmed"),
+            flow("toService", "reminder", "send"),
+            flow("toReminderEnd", "send", "reminded"),
+          ],
+        },
+      },
+      { id: "anotherTask", kind: "userTask" },
+      { id: "confirmedEnd", kind: "end" },
+      { id: "anotherEnd", kind: "end" },
+    ],
+    flows: [
+      flow("toSplit", "start", "split"),
+      flow("toScope", "split", "confirmation"),
+      flow("toAnother", "split", "anotherTask"),
+      flow("finishScope", "confirmation", "confirmedEnd"),
+      flow("finishAnother", "anotherTask", "anotherEnd"),
+    ],
+  } satisfies WorkflowDefinition;
+
+  const original = new Workflow(scoped);
+  const waiting = drive(original, original.start(), 100);
+  const workflow = new Workflow(scoped);
+  const restored = workflow.restore(waiting.snapshot());
+  const [timer] = restored.intermediateTimers;
+  const confirm = restored.activities.find(
+    ({ nodeId }) => nodeId === "confirm",
+  );
+  const other = restored.activities.find(
+    ({ nodeId }) => nodeId === "anotherTask",
+  );
+  assert.ok(timer && confirm && other);
+  assert.equal(timer.scopeExecutionId, confirm.scopeExecutionId);
+  assert.equal(timer.dueAt, 130);
+  assert.equal(workflow.fireDueTimer(restored, 129).status, "ignored");
+
+  const terminated = workflow.advance(
+    workflow.completeActivity(restored, confirm.id).instance,
+    {},
+    { now: 110 },
+  );
+  assert.equal(terminated.termination?.eventId, "confirmed");
+  assert.deepEqual(terminated.termination?.withdrawnTimers, [timer]);
+  const resumed = drive(
+    workflow,
+    workflow.restore(terminated.instance.snapshot()),
+    130,
+  );
+  assert.deepEqual(resumed.activities, [other]);
+  assert.deepEqual(resumed.reachedEnds, ["confirmedEnd"]);
+  assert.deepEqual(resumed.scopeExecutions, []);
+  assert.equal(
+    workflow.fireDueTimer(resumed, 130, timer.activityId).status,
+    "ignored",
+  );
+
+  const fired = workflow.fireDueTimer(restored, 130);
+  assert.equal(fired.status, "fired");
+  const sending = drive(workflow, fired.instance, 130);
+  const service = sending.activities.find(({ nodeId }) => nodeId === "send");
+  assert.ok(service);
+  const afterReminder = drive(
+    workflow,
+    workflow.completeActivity(sending, service.id).instance,
+    130,
+  );
+  assert.ok(afterReminder.activities.some(({ id }) => id === confirm.id));
+  assert.equal(afterReminder.nextTimer, undefined);
+  assert.deepEqual(afterReminder.reachedEnds, []);
+});

@@ -74,7 +74,7 @@ declarations from the same scope and its ancestors. `bpmnNodes(model)`
 iterates the complete node hierarchy in depth-first definition order.
 
 Each scope must have one explicit None Start Event, at least one explicit
-None End Event, and a reachable, supported graph. The Sub-Process activity
+None or Terminate End Event, and a reachable, supported graph. The Sub-Process activity
 has one incoming and one outgoing Sequence Flow in the enclosing scope.
 Sub-Process task ports, loop characteristics, and boundary attachments are
 outside the profile. Diagnostics inside a Sub-Process give its `scopeId`
@@ -93,6 +93,27 @@ The fixture can be validated with
 `xmllint --nonet --noout --schema "$schema_dir/BPMN20.xsd" packages/bpmn/fixtures/embedded-parallel-ends.bpmn`.
 Place the five XSD files listed in the normative machine-readable documents
 in the same directory. [OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents)
+
+## Intermediate timers and Terminate End Events
+
+Use a BPMN `intermediateCatchEvent` with one `timerEventDefinition` and
+one `timeDuration`. The duration uses the same positive fixed-duration
+expression profile as a Boundary Timer. The event needs one incoming and
+one outgoing Sequence Flow. Its timer starts when a token reaches the event,
+and fires once for that token. The required capability is `intermediate-timer`.
+
+An `endEvent` with one `terminateEventDefinition` is supported inside an
+embedded Sub-Process under the `terminate-end` capability. It withdraws
+remaining work in that Sub-Process execution, including descendants. The
+enclosing process follows the regular Sequence Flow out of the Sub-Process.
+A None End Event consumes only its own path.
+
+[`confirmation-reminder.bpmn`](fixtures/confirmation-reminder.bpmn) uses both
+constructs. To validate that XML using the schema files described above, run
+
+```sh
+xmllint --nonet --noout --schema "$schema_dir/BPMN20.xsd" packages/bpmn/fixtures/confirmation-reminder.bpmn
+```
 
 ## Embedded decision tables
 

@@ -26,7 +26,8 @@ export type ServiceAttemptState =
   | "completed"
   | "failed"
   | "conflict"
-  | "unknown";
+  | "unknown"
+  | "withdrawn";
 
 export interface ServiceDiagnostic {
   readonly severity: "warning" | "error";
@@ -44,6 +45,7 @@ export interface ServiceAttempt {
   readonly createdAt: string;
   readonly startedAt?: string;
   readonly endedAt?: string;
+  readonly terminateEventId?: string;
   readonly requestedBy?: { readonly id: string; readonly displayName: string };
   readonly diagnostics: readonly ServiceDiagnostic[];
   readonly result?: InstanceData;
@@ -201,6 +203,33 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
   yield* tx.put(activationIndex, key, spec.id);
   yield* saveServiceExecution(tx, { ...spec, attempts: [attempt] });
 });
+
+export const withdrawServiceActivity = Effect.fn("ServiceTask.withdraw")(
+  function* (
+    tx: StorageTransaction,
+    instanceId: string,
+    activityId: string,
+    terminateEventId: string,
+    endedAt: string,
+  ) {
+    const id = yield* tx.get(activationIndex, `${instanceId}:${activityId}`);
+    if (id === undefined) return;
+    if (typeof id !== "string")
+      throw new TypeError("Invalid Service Task activation index");
+    const execution = yield* getServiceExecution(tx, id);
+    if (execution === undefined)
+      throw new TypeError("Missing Service Task execution");
+    const attempt = currentAttempt(execution);
+    if (attempt.state === "completed" || attempt.state === "withdrawn") return;
+    yield* replaceCurrentAttempt(tx, execution, {
+      ...attempt,
+      state: "withdrawn",
+      terminateEventId,
+      endedAt: attempt.endedAt ?? endedAt,
+    });
+    return execution.id;
+  },
+);
 
 export class ServiceRetryRejected extends Data.TaggedError(
   "ServiceRetryRejected",

@@ -543,7 +543,16 @@ durableStorageSuite("Interrupting User Task deadlines", (storage) => {
         const candidates = yield* indexed(store.transactions);
         const [blocked, aborted, applied] = candidates;
         const healthy = candidates.at(-1);
-        assert.ok(blocked && aborted && applied && healthy);
+        assert.ok(
+          blocked?.kind !== "intermediate" &&
+            blocked &&
+            aborted?.kind !== "intermediate" &&
+            aborted &&
+            applied?.kind !== "intermediate" &&
+            applied &&
+            healthy?.kind !== "intermediate" &&
+            healthy,
+        );
         const stuck = faults.arm(blocked, "temporary-unavailable", 100);
         const lostAbort = faults.arm(aborted, "unconfirmed-aborted");
         const lostCommit = faults.arm(applied, "unconfirmed-applied");

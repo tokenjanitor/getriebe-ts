@@ -10,7 +10,7 @@ import {
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v4";
+export const checkerVersion = "marking-search/v5";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -161,6 +161,14 @@ export function checkModelBehavior(
   if (nodes.some(({ kind }) => kind === "scriptTask"))
     modelAssumptions.push(
       "A Script Task is one successful automatic transition. Evaluation, concrete results and runtime failures are outside this abstraction.",
+    );
+  if (
+    nodes.some(
+      ({ kind }) => kind === "intermediateTimer" || kind === "terminateEnd",
+    )
+  )
+    modelAssumptions.push(
+      "Intermediate waits allow a separate timer action. A Terminate End Event removes all control-flow tokens inside its own scope, including nested scopes.",
     );
   if (usesParallelReview)
     modelAssumptions.push(

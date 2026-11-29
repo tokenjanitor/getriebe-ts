@@ -28,6 +28,7 @@ export interface Action {
   readonly abstract: boolean;
   readonly endsPath: boolean;
   readonly emptyPlaces: readonly string[];
+  readonly clearPlaces: ReadonlySet<string>;
 }
 
 export interface Program {
@@ -112,6 +113,8 @@ function compileScope(
   depth = 0,
 ): boolean {
   const { places, actions, transitions, liveTokenLimit } = compilation;
+  const firstScopePlace = places.length;
+  const scopePlacesToClear = new Set<string>();
   let domainComplete = true;
   const incoming = groupFlows(scope.flows, "target");
   const outgoing = groupFlows(scope.flows, "source");
@@ -162,6 +165,7 @@ function compileScope(
       abstract = false,
       sourceElement = elementId,
       emptyPlaces: readonly string[] = [],
+      clearPlaces: ReadonlySet<string> = new Set(),
     ): void {
       const id = `transition:${transitions.length}`;
       transitions.push({
@@ -182,10 +186,22 @@ function compileScope(
         abstract,
         endsPath,
         emptyPlaces,
+        clearPlaces,
       });
     }
 
     if (node.kind === "boundaryTimer") return;
+    if (node.kind === "terminateEnd") {
+      add(inputs, [], {}, false, elementId, [], scopePlacesToClear);
+      return;
+    }
+    if (node.kind === "intermediateTimer") {
+      const waiting = `waiting:${elementId}`;
+      places.push(waiting);
+      add(inputs, [waiting]);
+      add([waiting], outputs, {}, true);
+      return;
+    }
     if (node.kind === "subProcess") {
       const waiting = `scope:${node.id}`;
       const childEntry = `scope-start:${node.id}`;
@@ -352,5 +368,7 @@ function compileScope(
   }
 
   for (const node of scope.nodes) compileNode(node);
+  for (const place of places.slice(firstScopePlace))
+    scopePlacesToClear.add(place);
   return domainComplete;
 }

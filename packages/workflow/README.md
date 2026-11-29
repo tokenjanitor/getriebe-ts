@@ -186,3 +186,22 @@ The library returns immutable states. A caller coordinating a timer and a
 task completion must serialize those commands or select one successor through
 the same transaction that persists the snapshot. Each command must start from
 the current committed snapshot.
+
+### Intermediate timers and scope termination
+
+An `intermediateTimer` node takes a positive fixed `durationMs`. Passing
+`{ now }` to `advance` sets its due time when control reaches the event.
+`instance.intermediateTimers` exposes the event node ID, a unique timer
+occurrence ID in `activityId`, `dueAt`, and the embedded scope execution ID
+when applicable. These timer occurrences also participate in `nextTimer`
+and `fireDueTimer`. Their IDs and due times survive snapshot restoration.
+
+A `terminateEnd` inside an embedded scope consumes its path and discards
+remaining workflow state in that execution and its descendants.
+`advance` reports the event and scope execution IDs plus the withdrawn
+activities and timers in `termination`. Continue advancing to leave the scope
+through its regular outgoing flow. The Effect server saves the withdrawal,
+the outer progress and the triggering completion in one transaction.
+A response from withdrawn Service Task work cannot write process data or
+advance the workflow. An integration governs any external effect of an
+already-started handler.

@@ -12,7 +12,11 @@ interface ConnectedNode {
 }
 
 function isActivity(node: WorkflowNode): boolean {
-  return node.kind === "step" || isActivityKind(node.kind);
+  return (
+    node.kind === "step" ||
+    node.kind === "intermediateTimer" ||
+    isActivityKind(node.kind)
+  );
 }
 
 function backEdges(

@@ -29,7 +29,7 @@ import {
   required,
   xmlBoolean,
 } from "./profile.js";
-import { readBoundaryTimer } from "./timer.js";
+import { readBoundaryTimer, readIntermediateTimer } from "./timer.js";
 import {
   attr,
   BPMN_DI_NAMESPACE,
@@ -69,6 +69,7 @@ const vertexElements = [
   "businessRuleTask",
   "scriptTask",
   "boundaryEvent",
+  "intermediateCatchEvent",
   "subProcess",
 ];
 const scopeElements = [
@@ -138,6 +139,10 @@ function readNode(
     const node = readBoundaryTimer(element, context);
     return node === undefined ? undefined : { node, element };
   }
+  if (bpmn(element, "intermediateCatchEvent")) {
+    const node = readIntermediateTimer(element, context);
+    return node === undefined ? undefined : { node, element };
+  }
   const { issues, namespace } = context;
   const id = required(element, "id", issues);
   if (id === undefined) return;
@@ -170,10 +175,41 @@ function readNode(
   }
   if (bpmn(element, "startEvent") || bpmn(element, "endEvent")) {
     checkAttributes(element, common, issues);
-    checkChildren(element, flowNodeChildren, issues);
+    const start = bpmn(element, "startEvent");
+    const parent = element.parentNode;
+    const supportsTerminate =
+      !start && parent?.nodeType === 1 && bpmn(parent as Element, "subProcess");
+    const terminations = supportsTerminate
+      ? named(element, "terminateEventDefinition")
+      : [];
+    checkChildren(
+      element,
+      supportsTerminate
+        ? [...flowNodeChildren, "terminateEventDefinition"]
+        : flowNodeChildren,
+      issues,
+    );
+    for (const definition of terminations) {
+      checkAttributes(definition, ["id"], issues);
+      checkChildren(definition, ["documentation"], issues);
+    }
+    if (terminations.length > 1)
+      error(
+        issues,
+        "unsupported-terminate-end",
+        "Expected one Terminate Event Definition in an embedded Sub-Process",
+        element,
+      );
     return {
       element,
-      node: { id, kind: bpmn(element, "startEvent") ? "start" : "end" },
+      node: {
+        id,
+        kind: start
+          ? "start"
+          : terminations.length === 0
+            ? "end"
+            : "terminateEnd",
+      },
     };
   }
   if (bpmn(element, "exclusiveGateway") || bpmn(element, "parallelGateway")) {
@@ -512,10 +548,14 @@ function checkNodeFlows(
   const order = checkReferences(element, "outgoing", outgoing, context);
   const inputs = incoming.length;
   const outputs = outgoing.length;
-  if (node.kind === "start" || node.kind === "end") {
+  if (
+    node.kind === "start" ||
+    node.kind === "end" ||
+    node.kind === "terminateEnd"
+  ) {
     if (
       (node.kind === "start" && (inputs !== 0 || outputs !== 1)) ||
-      (node.kind === "end" && (inputs !== 1 || outputs !== 0))
+      (node.kind !== "start" && (inputs !== 1 || outputs !== 0))
     )
       error(
         issues,
@@ -627,11 +667,15 @@ function inspectGraph(
       "Each executable scope requires exactly one None Start Event",
       process,
     );
-  if (!nodes.some(({ node }) => node.kind === "end"))
+  if (
+    !nodes.some(
+      ({ node }) => node.kind === "end" || node.kind === "terminateEnd",
+    )
+  )
     error(
       issues,
       "missing-end",
-      "Each executable scope requires a None End Event",
+      "Each executable scope requires an End Event",
       process,
     );
   const edges = new Set<string>();
@@ -745,8 +789,11 @@ function collectCapabilities(
     }
     if (node.kind === "serviceTask") required.add("service-task");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");
-    if (node.kind === "boundaryTimer") {
-      required.add("boundary-timer");
+    if (node.kind === "terminateEnd") required.add("terminate-end");
+    if (node.kind === "boundaryTimer" || node.kind === "intermediateTimer") {
+      required.add(
+        node.kind === "boundaryTimer" ? "boundary-timer" : "intermediate-timer",
+      );
       required.add("expressions");
     }
     if (

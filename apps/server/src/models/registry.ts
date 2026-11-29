@@ -37,6 +37,7 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "typed-data",
   "user-task",
   "embedded-subprocess",
+  "terminate-end",
   "business-rule-task",
   "script-task-expression",
   "parallel-multi-instance",
@@ -58,9 +59,11 @@ export function configureModelRegistry(
   else if (options.availableCapabilities === undefined)
     availableCapabilities.add("script-task-javascript");
   const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
-  if (!supportsTimers) availableCapabilities.delete("boundary-timer");
-  else if (options.availableCapabilities === undefined)
-    availableCapabilities.add("boundary-timer");
+  for (const capability of ["boundary-timer", "intermediate-timer"] as const) {
+    if (!supportsTimers) availableCapabilities.delete(capability);
+    else if (options.availableCapabilities === undefined)
+      availableCapabilities.add(capability);
+  }
   if (serviceHandlerContracts.size === 0) {
     availableCapabilities.delete("service-task");
   } else if (options.availableCapabilities === undefined) {

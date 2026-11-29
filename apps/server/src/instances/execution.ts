@@ -14,6 +14,7 @@ import {
   JAVASCRIPT_SCRIPT_FORMAT,
   type ScriptEvaluator,
   Workflow,
+  type WorkflowAdvance,
   type WorkflowFailure,
   type WorkflowNode,
   type WorkflowScope,
@@ -22,8 +23,13 @@ import {
 import { Clock, Context, Data, Effect } from "effect";
 import { type StoredModelVersion, startFields } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
-import { openServiceTask } from "../services/repository.ts";
+import {
+  openServiceTask,
+  withdrawServiceActivity,
+} from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
+import { getTask, recordEvent } from "../worklist/repository.ts";
+import { clearAssignmentIssue } from "./assignment-issues.ts";
 import { applyResult, canonicalData, subProcessPath } from "./data.ts";
 import type { InstanceIssue, ProcessInstance } from "./repository.ts";
 
@@ -208,6 +214,78 @@ function executionIssue(
   }
 }
 
+const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
+  tx: StorageTransaction,
+  instanceId: string,
+  termination: NonNullable<WorkflowAdvance["termination"]>,
+  at: string,
+) {
+  const { eventId, withdrawnTimers, withdrawnActivities } = termination;
+  for (const timer of withdrawnTimers) {
+    if (tx.timers === undefined)
+      throw new TypeError("Intermediate Timer requires a timer table");
+    yield* tx.timers.removeIntermediate(instanceId, timer.activityId);
+    yield* clearAssignmentIssue(tx, instanceId, {
+      kind: "intermediate-timer",
+      id: timer.activityId,
+    });
+  }
+  for (const activity of withdrawnActivities) {
+    if (activity.kind === "serviceTask") {
+      const id = yield* withdrawServiceActivity(
+        tx,
+        instanceId,
+        activity.id,
+        eventId,
+        at,
+      );
+      if (id !== undefined)
+        yield* clearAssignmentIssue(tx, instanceId, {
+          kind: "service-task",
+          id,
+        });
+      continue;
+    }
+    const id = yield* tx.get(
+      "user-task-activations",
+      `${instanceId}:${activity.id}`,
+    );
+    if (id === undefined) continue;
+    if (typeof id !== "string")
+      throw new TypeError("Invalid User Task activation index");
+    const task = yield* getTask(tx, id);
+    if (task === undefined)
+      throw new TypeError("Missing User Task for activation");
+    if (task.state !== "open") continue;
+    const attempt = task.attempts.find(({ state }) => state === "current");
+    const { conflictedAttemptId: _old, ...withdrawn } = task;
+    yield* recordEvent(
+      tx,
+      {
+        ...withdrawn,
+        state: "withdrawn",
+        attempts: task.attempts.map((previous) =>
+          previous.state === "current"
+            ? { ...previous, state: "withdrawn" }
+            : previous,
+        ),
+      },
+      {
+        event: "withdrawn",
+        origin: "system",
+        taskId: id,
+        activityId: activity.id,
+        terminateEventId: eventId,
+        ...(attempt === undefined ? {} : { attemptId: attempt.id }),
+      },
+      at,
+    );
+    if (task.dueAt !== undefined && tx.timers !== undefined)
+      yield* tx.timers.remove(instanceId, activity.id);
+    yield* clearAssignmentIssue(tx, instanceId, { kind: "user-task", id });
+  }
+});
+
 export const driveInstance = Effect.fn("Instances.drive")(function* (
   tx: StorageTransaction,
   record: ProcessInstance,
@@ -224,6 +302,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   let data = decodeProcessData(version.definition.fields, current.data);
   const now = yield* Clock.currentTimeMillis;
   let instance = workflow.restore(record.workflowSnapshot);
+  const terminations: NonNullable<WorkflowAdvance["termination"]>[] = [];
   while (instance.status === "running") {
     const next = yield* Effect.try({
       try: () => workflow.advance(instance, data, { now }),
@@ -234,6 +313,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     });
     if (next.instance === instance) break;
     instance = next.instance;
+    if (next.termination !== undefined) terminations.push(next.termination);
     const automatic = next.script ?? next.decision;
     if (automatic !== undefined) {
       const { nodeId, scopeExecutionId } = automatic;
@@ -294,6 +374,22 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       );
       userTasks.set(activity.id, activate);
     }
+  }
+  for (const termination of terminations)
+    yield* withdrawScopeWork(
+      tx,
+      current.id,
+      termination,
+      new Date(now).toISOString(),
+    );
+  for (const timer of instance.intermediateTimers) {
+    if (tx.timers === undefined)
+      throw new TypeError("Intermediate Timer requires a timer table");
+    yield* tx.timers.ensureIntermediate({
+      ...timer,
+      instanceId: current.id,
+      kind: "intermediate",
+    });
   }
   for (const activity of instance.activities) {
     if (activity.kind === "userTask") {

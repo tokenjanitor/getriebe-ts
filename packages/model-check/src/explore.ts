@@ -77,7 +77,12 @@ export function explore(program: Program, limits: BehaviorLimits): Search {
       if (action.step.outcome !== "no-route") {
         const result = net.fire(state.marking, id);
         if (result.status === "fired")
-          target = targetOf(result.marking, state.ended || action.endsPath);
+          target = targetOf(
+            action.clearPlaces.size === 0
+              ? result.marking
+              : net.clearPlaces(result.marking, action.clearPlaces),
+            state.ended || action.endsPath,
+          );
         else closed = false;
       }
       state.edges.push({ action, target });

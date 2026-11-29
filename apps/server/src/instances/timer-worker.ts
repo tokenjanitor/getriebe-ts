@@ -1,6 +1,7 @@
 import { MAX_UTC_TIMESTAMP_MS } from "@getriebe/process-values";
 import { Cause, Clock, Effect, Option, Queue } from "effect";
-import type { StoredTimer } from "../persistence/timers.ts";
+import { getModelVersion } from "../models/versions.ts";
+import type { StoredTimer, TimerTable } from "../persistence/timers.ts";
 import type {
   StorageTransaction,
   TransactionService,
@@ -13,7 +14,7 @@ import {
   recordAssignmentIssue,
 } from "./assignment-issues.ts";
 import { compileVersion, driveInstance } from "./execution.ts";
-import { saveProcessInstance } from "./repository.ts";
+import { getProcessInstance, saveProcessInstance } from "./repository.ts";
 
 const batchSize = 32;
 const maxRecheckMs = 1_000;
@@ -22,6 +23,34 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
   tx: StorageTransaction,
   timer: StoredTimer,
 ) {
+  if (timer.kind === "intermediate") {
+    const record = yield* getProcessInstance(tx, timer.instanceId);
+    if (record === undefined || record.status !== "active") return;
+    const version = yield* getModelVersion(tx, record.versionId);
+    if (version === undefined)
+      throw new TypeError("Timer model version is unavailable");
+    const workflow = compileVersion(version);
+    const instance = workflow.restore(record.workflowSnapshot);
+    if (instance.status !== "running") return;
+    const active = instance.intermediateTimers.find(
+      ({ activityId }) => activityId === timer.activityId,
+    );
+    if (active === undefined) return;
+    if (
+      active.dueAt !== timer.dueAt ||
+      active.scopeExecutionId !== timer.scopeExecutionId
+    )
+      throw new TypeError(
+        "Timer index disagrees with the Intermediate Timer activation",
+      );
+    return {
+      kind: "intermediate",
+      record,
+      version,
+      workflow,
+      instance,
+    } as const;
+  }
   const task = yield* getTask(tx, timer.taskId);
   if (
     task === undefined ||
@@ -42,16 +71,31 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
     return yield* Effect.die(
       new TypeError("Timer index disagrees with the workflow activation"),
     );
-  return { task, record, version, workflow, instance };
+  return {
+    kind: "user-task",
+    task,
+    record,
+    version,
+    workflow,
+    instance,
+  } as const;
 });
 
 function matchesTimer(
   current: StoredTimer | undefined,
   candidate: StoredTimer,
 ): current is StoredTimer {
-  return (
-    current?.taskId === candidate.taskId && current.dueAt === candidate.dueAt
-  );
+  if (current === undefined || current.dueAt !== candidate.dueAt) return false;
+  return candidate.kind === "intermediate"
+    ? current.kind === "intermediate" &&
+        current.scopeExecutionId === candidate.scopeExecutionId
+    : current.kind !== "intermediate" && current.taskId === candidate.taskId;
+}
+
+function removeTimer(table: TimerTable, timer: StoredTimer) {
+  return timer.kind === "intermediate"
+    ? table.removeIntermediate(timer.instanceId, timer.activityId)
+    : table.remove(timer.instanceId, timer.activityId);
 }
 
 export const processTimer = Effect.fn("Timers.process")(function* (
@@ -66,15 +110,18 @@ export const processTimer = Effect.fn("Timers.process")(function* (
   if (!matchesTimer(timer, candidate)) return "ignored" as const;
   const loaded = yield* loadActivation(tx, timer);
   if (loaded === undefined) {
-    yield* tx.timers.remove(timer.instanceId, timer.activityId);
+    yield* removeTimer(tx.timers, timer);
     return "ignored" as const;
   }
-  const { task, record, version, workflow, instance } = loaded;
+  const { record, version, workflow, instance } = loaded;
   const now = yield* Clock.currentTimeMillis;
   const fired = workflow.fireDueTimer(instance, now, timer.activityId);
   if (fired.status === "ignored") return "ignored" as const;
 
-  const transition = { kind: "user-task", id: task.id } as const;
+  const transition =
+    loaded.kind === "user-task"
+      ? ({ kind: "user-task", id: loaded.task.id } as const)
+      : ({ kind: "intermediate-timer", id: timer.activityId } as const);
   const progressed = yield* driveInstance(
     tx,
     { ...record, workflowSnapshot: fired.instance.snapshot() },
@@ -93,7 +140,8 @@ export const processTimer = Effect.fn("Timers.process")(function* (
   );
   if (progressed === undefined) return "blocked" as const;
 
-  if (fired.status === "fired") {
+  if (fired.status === "fired" && loaded.kind === "user-task") {
+    const { task } = loaded;
     const at = new Date(now).toISOString();
     const attempt = task.attempts.find(({ state }) => state === "current");
     const { conflictedAttemptId: _old, ...withdrawn } = task;
@@ -122,7 +170,7 @@ export const processTimer = Effect.fn("Timers.process")(function* (
   }
   yield* saveProcessInstance(tx, progressed);
   yield* clearAssignmentIssue(tx, record.id, transition);
-  yield* tx.timers.remove(record.id, timer.activityId);
+  yield* removeTimer(tx.timers, timer);
   return fired.status;
 });
 
@@ -159,8 +207,8 @@ export const makeTimerWorker = Effect.fn("Timers.worker")(function* (
       );
     if (result === "fired" || result === "settled") yield* wakeServices;
     if (result === "blocked" || result === "retry" || result === "failed") {
-      yield* Effect.logWarning("User Task timer could not progress", {
-        taskId: timer.taskId,
+      yield* Effect.logWarning("Timer could not progress", {
+        activityId: timer.activityId,
         result,
       });
       return false;
@@ -170,12 +218,12 @@ export const makeTimerWorker = Effect.fn("Timers.worker")(function* (
 
   function logFailure<E extends { readonly _tag: string }>(
     cause: Cause.Cause<E>,
-    taskId?: string,
+    activityId?: string,
   ) {
     if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
     const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
-    return Effect.logWarning("User Task timer processing failed", {
-      taskId,
+    return Effect.logWarning("Timer processing failed", {
+      activityId,
       kind: failure?._tag ?? "defect",
     });
   }
@@ -192,7 +240,7 @@ export const makeTimerWorker = Effect.fn("Timers.worker")(function* (
       for (const timer of batch) {
         const processed = yield* runCandidate(timer).pipe(
           Effect.catchCause((cause) =>
-            logFailure(cause, timer.taskId).pipe(Effect.as(false)),
+            logFailure(cause, timer.activityId).pipe(Effect.as(false)),
           ),
         );
         failed ||= !processed;

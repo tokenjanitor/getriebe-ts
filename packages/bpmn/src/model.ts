@@ -20,6 +20,13 @@ export interface BpmnBoundaryTimer {
   readonly durationMs: number;
 }
 
+export interface BpmnIntermediateTimer {
+  readonly id: string;
+  readonly kind: "intermediateTimer";
+  readonly duration: BpmnExpression;
+  readonly durationMs: number;
+}
+
 export interface BpmnDataInput {
   readonly name: string;
   readonly kind: ValueKind;
@@ -61,6 +68,8 @@ export interface BpmnDecisionTable {
 
 export type BpmnNode =
   | BpmnBoundaryTimer
+  | BpmnIntermediateTimer
+  | { readonly id: string; readonly kind: "terminateEnd" }
   | {
       readonly id: string;
       readonly kind: "subProcess";
@@ -111,6 +120,8 @@ export type BpmnCapability =
   | "activity-loop"
   | "user-task"
   | "boundary-timer"
+  | "intermediate-timer"
+  | "terminate-end"
   | "parallel-multi-instance"
   | "personal-assignment"
   | "service-task"

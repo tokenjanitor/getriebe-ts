@@ -135,7 +135,9 @@ function findLoops(
       entry?.target !== header ||
       exits.length !== 1 ||
       !exit ||
-      [...body].some((id) => vertices.get(id) === "end")
+      [...body].some((id) =>
+        ["end", "terminateEnd"].includes(vertices.get(id) ?? ""),
+      )
     ) {
       issue(
         "unsupported-loop-structure",
@@ -555,7 +557,12 @@ export function validateGraph(
 
   const noTasks = new Set(
     nodes
-      .filter(({ kind }) => kind !== "userTask" && kind !== "serviceTask")
+      .filter(
+        ({ kind }) =>
+          kind !== "userTask" &&
+          kind !== "serviceTask" &&
+          kind !== "intermediateTimer",
+      )
       .map(({ id }) => id),
   );
   if (

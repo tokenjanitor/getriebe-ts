@@ -3,7 +3,7 @@ import type { StorageTransaction } from "../persistence/transactions.ts";
 import type { InstanceIssue } from "./repository.ts";
 
 type Transition =
-  | { readonly kind: "user-task"; readonly id: string }
+  | { readonly kind: "user-task" | "intermediate-timer"; readonly id: string }
   | { readonly kind: "service-task"; readonly id: string };
 
 const namespace = "assignment-transition-issues";
@@ -33,7 +33,9 @@ export const recordAssignmentIssue = Effect.fn(
     ...(attemptId === undefined ? {} : { attemptId }),
     ...(transition.kind === "user-task"
       ? { taskId: transition.id }
-      : { serviceExecutionId: transition.id }),
+      : transition.kind === "service-task"
+        ? { serviceExecutionId: transition.id }
+        : {}),
   });
 });
 

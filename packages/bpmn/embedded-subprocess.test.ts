@@ -113,10 +113,10 @@ test.each([
     "reviewRound",
   ],
   [
-    "a non-None internal end",
+    "an unsupported Message End Event",
     xml.replace(
       '<bpmn:endEvent id="budgetChecked" name="Budget checked" />',
-      '<bpmn:endEvent id="budgetChecked"><bpmn:terminateEventDefinition/></bpmn:endEvent>',
+      '<bpmn:endEvent id="budgetChecked"><bpmn:messageEventDefinition/></bpmn:endEvent>',
     ),
     "unsupported-element",
     "budgetChecked",

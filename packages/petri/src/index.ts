@@ -362,6 +362,21 @@ export class PetriNet {
     };
   }
 
+  clearPlaces(marking: Marking, places: ReadonlySet<PlaceId>): Marking {
+    this.#assertOwned(marking);
+    for (const place of places) {
+      if (!this.#places.has(place))
+        throw new TypeError(`Unknown place ${place}`);
+    }
+    const snapshot = marking.snapshot();
+    return new Marking(this, {
+      nextTokenId: snapshot.nextTokenId,
+      places: snapshot.places.map((entry) =>
+        places.has(entry.place) ? { place: entry.place, tokens: [] } : entry,
+      ),
+    });
+  }
+
   #assertOwned(marking: Marking): void {
     if (ownerOf.get(marking) !== this)
       throw new TypeError("Marking belongs to a different net");

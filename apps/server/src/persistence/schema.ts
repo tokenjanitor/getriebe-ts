@@ -6,6 +6,8 @@ import {
 import { Effect } from "effect";
 import {
   createDueIndex,
+  createIntermediateDueIndex,
+  createIntermediateTimers,
   createTimerTable,
   verifyTimerTable,
 } from "./timers.ts";
@@ -16,6 +18,10 @@ import {
   storageFormatEffect,
 } from "./transactions.ts";
 
+const intermediateTimerSchemaKey = [
+  "server-schema",
+  "intermediate-timers-v1",
+] as const;
 const timerSchemaKey = ["server-schema", "user-task-timers-v1"] as const;
 
 export const checkSchema = Effect.fn("Storage.checkSchema")(function* (
@@ -35,6 +41,15 @@ export const checkSchema = Effect.fn("Storage.checkSchema")(function* (
   }
   const marker = yield* query(recordStoreSql.get, timerSchemaKey);
   if (marker.rows.length === 0) return false;
+  const intermediateMarker = yield* query(
+    recordStoreSql.get,
+    intermediateTimerSchemaKey,
+  );
+  if (intermediateMarker.rows.length === 0) {
+    yield* query(createIntermediateTimers);
+    yield* query(createIntermediateDueIndex);
+    yield* query(recordStoreSql.put, [...intermediateTimerSchemaKey, "true"]);
+  }
   yield* query(verifyTimerTable);
   return true;
 });

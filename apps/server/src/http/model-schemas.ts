@@ -161,6 +161,8 @@ export const capabilityIds = [
   "activity-loop",
   "user-task",
   "boundary-timer",
+  "intermediate-timer",
+  "terminate-end",
   "parallel-multi-instance",
   "embedded-subprocess",
   "business-rule-task",

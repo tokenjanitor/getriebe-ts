@@ -99,6 +99,11 @@ export interface WorkflowTimer {
   readonly dueAt: number;
 }
 
+export interface WorkflowIntermediateTimer extends WorkflowTimer {
+  readonly nodeId: string;
+  readonly scopeExecutionId?: string;
+}
+
 export class WorkflowTimeError extends RangeError {
   constructor(message: string) {
     super(message);
@@ -159,17 +164,20 @@ class WorkflowInstance {
 
   readonly activities: readonly WorkflowActivity[];
   readonly scopeExecutions: readonly WorkflowScopeExecution[];
+  readonly intermediateTimers: readonly WorkflowIntermediateTimer[];
 
   constructor(
     state: State,
     definitionKey: string,
     activities: readonly WorkflowActivity[],
     scopeExecutions: readonly WorkflowScopeExecution[],
+    intermediateTimers: readonly WorkflowIntermediateTimer[],
   ) {
     this.#state = state;
     this.#definitionKey = definitionKey;
     this.activities = activities;
     this.scopeExecutions = scopeExecutions;
+    this.intermediateTimers = intermediateTimers;
     Object.freeze(this);
   }
 
@@ -187,6 +195,10 @@ class WorkflowInstance {
     for (const { id, dueAt } of this.activities) {
       if (dueAt !== undefined && (next === undefined || dueAt < next.dueAt))
         next = { activityId: id, dueAt };
+    }
+    for (const { activityId, dueAt } of this.intermediateTimers) {
+      if (next === undefined || dueAt < next.dueAt)
+        next = { activityId, dueAt };
     }
     return next;
   }
@@ -251,6 +263,12 @@ export interface WorkflowAdvance {
   readonly dataUpdates?: ProcessData;
   readonly decision?: WorkflowDecision;
   readonly script?: WorkflowScriptCompletion;
+  readonly termination?: {
+    readonly eventId: string;
+    readonly scopeExecutionId: string;
+    readonly withdrawnActivities: readonly WorkflowActivity[];
+    readonly withdrawnTimers: readonly WorkflowIntermediateTimer[];
+  };
 }
 
 export type WorkflowTimerResult =
@@ -412,9 +430,14 @@ export class Workflow {
     if (state.progress.status !== "running") return { instance };
 
     const enabled = new Set(this.#net.enabledTransitions(state.marking));
+    for (const step of this.#steps) {
+      if (step.kind === "terminate" && enabled.has(step.transitionId))
+        return this.#terminate(instance, state, step);
+    }
     let waitingForInput = false;
     const scopedInputs = new Map<string, ProcessData>();
     for (const step of this.#steps) {
+      if (step.kind === "terminate") continue;
       if (step.kind === "scope") {
         if (
           !enabled.has(step.transitionId) ||
@@ -556,8 +579,70 @@ export class Workflow {
         false,
       );
     }
-    if (waitingForInput || instance.activities.length > 0) return { instance };
+    if (
+      waitingForInput ||
+      instance.activities.length > 0 ||
+      instance.intermediateTimers.length > 0
+    )
+      return { instance };
     return this.#fail(state, { code: "deadlock" });
+  }
+
+  #terminate(
+    instance: WorkflowInstance,
+    state: State,
+    step: Extract<CompiledDefinition["steps"][number], { kind: "terminate" }>,
+  ): WorkflowAdvance {
+    const scope = this.#scopes.get(step.scopeId);
+    const execution = instance.scopeExecutions.find(
+      ({ nodeId }) => nodeId === step.scopeId,
+    );
+    if (scope === undefined || execution === undefined)
+      throw new TypeError("Terminate End Event has no active scope");
+    const fired = this.#net.fire(state.marking, step.transitionId);
+    if (fired.status === "rejected")
+      return this.#fail(state, {
+        code: "firing-rejected",
+        nodeId: step.nodeId,
+      });
+
+    const places = new Set(scope.childPlaces);
+    const deadlines = new Map(state.deadlines);
+    const rounds = new Map(state.rounds);
+    const loopIterations = new Map(state.loopIterations);
+    const withdrawnNodes = new Set<string>();
+    for (const plan of this.#activities.values()) {
+      if (!places.has(plan.place)) continue;
+      withdrawnNodes.add(plan.nodeId);
+      for (const token of state.marking.tokens(plan.place)) {
+        const id = activityId(token);
+        deadlines.delete(id);
+        rounds.delete(id);
+      }
+    }
+    for (const [nodeId, place] of this.#loops) {
+      if (places.has(place)) loopIterations.delete(nodeId);
+    }
+    return {
+      executedNodeId: step.nodeId,
+      instance: this.#newInstance({
+        ...state,
+        marking: this.#net.clearPlaces(fired.marking, places),
+        deadlines,
+        rounds,
+        loopIterations,
+      }),
+      termination: {
+        eventId: step.nodeId,
+        scopeExecutionId: execution.id,
+        withdrawnActivities: instance.activities.filter(({ nodeId }) =>
+          withdrawnNodes.has(nodeId),
+        ),
+        withdrawnTimers: instance.intermediateTimers.filter(({ nodeId }) =>
+          withdrawnNodes.has(nodeId),
+        ),
+      },
+    };
   }
 
   #runScript(
@@ -788,20 +873,34 @@ export class Workflow {
   fireDueTimer(
     instance: WorkflowInstance,
     now: number,
-    activityId = instance.nextTimer?.activityId,
+    id = instance.nextTimer?.activityId,
   ): WorkflowTimerResult {
     const time = requireTime(now);
-    const waiting = this.#waitingActivity(instance, activityId);
-    const dueAt = waiting?.activity.dueAt;
-    const timer = waiting?.plan.timer;
-    if (
-      waiting === undefined ||
-      dueAt === undefined ||
-      timer === undefined ||
-      time < dueAt
-    )
+    const state = this.#states.get(instance);
+    if (state === undefined)
+      throw new TypeError("Instance belongs to a different workflow");
+    if (state.progress.status !== "running" || id === undefined)
       return { status: "ignored", instance };
-    const { state, activity, plan, token } = waiting;
+    const dueAt = state.deadlines.get(id);
+    if (dueAt === undefined || time < dueAt)
+      return { status: "ignored", instance };
+
+    const nodeId =
+      instance.intermediateTimers.find(({ activityId }) => activityId === id)
+        ?.nodeId ??
+      instance.activities.find((activity) => activity.id === id)?.nodeId;
+    const plan =
+      nodeId === undefined ? undefined : this.#activities.get(nodeId);
+    const timer = plan?.timer;
+    const token =
+      plan === undefined
+        ? undefined
+        : state.marking
+            .tokens(plan.place)
+            .find((token) => activityId(token) === id);
+    if (plan === undefined || timer === undefined || token === undefined)
+      throw new TypeError("Workflow timer has no matching activation");
+
     const fired = this.#fire(
       state,
       timer.nodeId,
@@ -809,14 +908,14 @@ export class Workflow {
       state.loopIterations,
       true,
       [{ place: plan.place, tokens: [token] }],
-      { activityId: activity.id },
+      { activityId: id },
     ).instance;
     return fired.status === "failed"
       ? { status: "failed", instance: fired }
       : {
           status: "fired",
           instance: fired,
-          timer: { activityId: activity.id, dueAt },
+          timer: { activityId: id, dueAt },
           executedNodeId: timer.nodeId,
         };
   }
@@ -877,6 +976,8 @@ export class Workflow {
           ),
         ),
       };
+    if (this.#activities.get(nodeId)?.kind === "intermediateTimer")
+      return result;
     const activity = result.instance.activities.find(
       (entry) => entry.id === id,
     );
@@ -1123,6 +1224,7 @@ export class Workflow {
       reachedEnds: Object.freeze([...state.reachedEnds]),
     };
     const activities: WorkflowActivity[] = [];
+    const intermediateTimers: WorkflowIntermediateTimer[] = [];
     for (const plan of this.#activities.values()) {
       const iteration = state.loopIterations.get(plan.nodeId) ?? 1;
       const scopeNodeId = this.#scopeByNode.get(plan.nodeId);
@@ -1131,6 +1233,20 @@ export class Workflow {
       const scope = scopeExecutionId === undefined ? {} : { scopeExecutionId };
       for (const token of state.marking.tokens(plan.place)) {
         const id = activityId(token);
+        const dueAt = state.deadlines.get(id);
+        if (plan.kind === "intermediateTimer") {
+          if (dueAt === undefined)
+            throw new TypeError("Intermediate Timer has no due time");
+          intermediateTimers.push(
+            Object.freeze({
+              activityId: id,
+              nodeId: plan.nodeId,
+              dueAt,
+              ...scope,
+            }),
+          );
+          continue;
+        }
         if (plan.multiInstance !== undefined) {
           const { roleByItem } = plan.multiInstance;
           const round = state.rounds.get(id);
@@ -1159,7 +1275,6 @@ export class Workflow {
           }
           continue;
         }
-        const dueAt = state.deadlines.get(id);
         activities.push(
           Object.freeze({
             id,
@@ -1177,6 +1292,7 @@ export class Workflow {
       this.#definitionKey,
       Object.freeze(activities),
       Object.freeze(scopeExecutions),
+      Object.freeze(intermediateTimers),
     );
     this.#states.set(instance, immutable);
     return instance;

@@ -107,6 +107,7 @@ const taskEventFields = {
   activityId: Schema.optionalKey(Schema.String),
   taskId: Schema.optionalKey(Schema.String),
   boundaryEventId: Schema.optionalKey(Schema.String),
+  terminateEventId: Schema.optionalKey(Schema.String),
   scopePath,
   result: Schema.optionalKey(wireData),
 };
@@ -133,10 +134,12 @@ const serviceAttemptFields = {
     "failed",
     "conflict",
     "unknown",
+    "withdrawn",
   ]),
   createdAt: Schema.String,
   startedAt: Schema.optionalKey(Schema.String),
   endedAt: Schema.optionalKey(Schema.String),
+  terminateEventId: Schema.optionalKey(Schema.String),
 };
 
 export const ServiceExecutionBody = Schema.Struct({
@@ -153,6 +156,7 @@ export const ServiceExecutionBody = Schema.Struct({
     "failed",
     "conflict",
     "unknown",
+    "withdrawn",
   ]),
   attempts: Schema.Array(Schema.Struct(serviceAttemptFields)),
 });
