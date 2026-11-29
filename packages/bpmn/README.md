@@ -238,3 +238,17 @@ Sub-Conversation to group the two Message Flows. The normative BPMN schema
 allows one explicit Message Flow reference per Conversation node. Each
 child Conversation references its own flow and the parent holds the key.
 See [BPMN 2.0.2 §9.5](https://www.omg.org/spec/BPMN/2.0.2/PDF).
+
+## Event-Based Gateway
+
+A non-instantiating exclusive Event-Based Gateway has one incoming Sequence
+Flow and two unconditional outgoing flows. One leads to an Intermediate
+Message Catch Event and the other to an Intermediate Timer Catch Event.
+Neither target has another incoming flow. The
+[purchase order deadline model](fixtures/purchase-order-deadline.bpmn)
+applies this profile after the Send Task.
+
+The Behavior Checker explores both outcomes as alternatives. It uses a
+marking search with configured limits and no clock or payload state.
+Timer transitions can require an abstract completion witness. The server
+tests separately exercise the persisted winner and the relative deadline.

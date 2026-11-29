@@ -766,6 +766,7 @@ function compileScope(
     } else {
       if (
         (attached?.node.kind !== "userTask" &&
+          attached?.node.kind !== "messageCatch" &&
           attached?.node.kind !== "subProcess" &&
           attached?.node.kind !== "callActivity") ||
         attached.node.loop !== undefined ||
@@ -778,7 +779,7 @@ function compileScope(
       ) {
         throw new WorkflowDefinitionError(
           "invalid-timer",
-          "Expected one positive fixed-duration timer on an eligible User Task, embedded Sub-Process or Call Activity",
+          "Expected one positive fixed-duration timer on an eligible activity or Message Catch Event",
           node.id,
         );
       }

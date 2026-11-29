@@ -1656,7 +1656,10 @@ export class Workflow {
       for (const token of state.marking.tokens(plan.place)) {
         const id = activityId(token);
         const dueAt = state.deadlines.get(id);
-        if (plan.kind === "intermediateTimer") {
+        if (
+          plan.kind === "intermediateTimer" ||
+          (plan.kind === "messageCatch" && plan.timer !== undefined)
+        ) {
           if (dueAt === undefined)
             throw new TypeError("Intermediate Timer has no due time");
           intermediateTimers.push(
@@ -1667,7 +1670,7 @@ export class Workflow {
               ...scope,
             }),
           );
-          continue;
+          if (plan.kind === "intermediateTimer") continue;
         }
         if (plan.multiInstance !== undefined) {
           const { roleByItem } = plan.multiInstance;

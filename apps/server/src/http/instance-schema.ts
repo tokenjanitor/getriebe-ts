@@ -72,6 +72,20 @@ const messageDispatchSummary = Schema.Struct({
   messageId: Schema.String,
   status: Schema.String,
   attempt: Schema.Int,
+  correlation: Schema.optionalKey(Schema.String),
+  resolution: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.Literals(["message", "timeout", "cancelled"]),
+      at: Schema.String,
+      activityId: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  reply: Schema.optionalKey(
+    Schema.Struct({
+      status: Schema.String,
+      receivedAt: Schema.String,
+    }),
+  ),
 });
 export const instanceDetailBody = Schema.Struct({
   ...instanceFields,

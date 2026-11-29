@@ -134,6 +134,13 @@ export const processTimer = Effect.fn("Timers.process")(function* (
     { ...record, workflowSnapshot: fired.instance.snapshot() },
     version,
     fired.status === "fired" ? fired.termination : undefined,
+    fired.status === "fired" &&
+      fired.termination === undefined &&
+      loaded.kind === "workflow"
+      ? instance.activities.find(
+          ({ id, kind }) => id === timer.activityId && kind === "messageCatch",
+        )
+      : undefined,
   ).pipe(
     Effect.catchIf(
       (error) => error instanceof RecipientResolutionError,

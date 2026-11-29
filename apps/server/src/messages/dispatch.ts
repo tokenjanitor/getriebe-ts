@@ -71,6 +71,14 @@ export const Dispatch = Schema.Struct({
     }),
   ),
   closed: Schema.Boolean,
+  correlation: Schema.optionalKey(Schema.String),
+  resolution: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.Literals(["message", "timeout", "cancelled"]),
+      at: Schema.String,
+      activityId: Schema.optionalKey(Schema.String),
+    }),
+  ),
   detail: Schema.optionalKey(Schema.String),
   acceptance: Schema.optionalKey(Schema.String),
   receiptId: Schema.optionalKey(Schema.String),
@@ -231,6 +239,7 @@ export const openDispatch = Effect.fn("Messages.openDispatch")(function* (
     attempt: 1,
     status: "queued",
     closed: false,
+    correlation: correlation.value,
     openedAt,
     history: [{ at: openedAt, attempt: 1, status: "queued" }],
   } satisfies Dispatch;
@@ -282,7 +291,17 @@ export const consumeBufferedReply = Effect.fn("Messages.consumeBufferedReply")(
       activity.scopeExecutionId,
     );
     const { replyPayload: _, ...completed } = dispatch;
-    yield* saveDispatch(tx, { ...completed, closed: true });
+    yield* saveDispatch(tx, {
+      ...completed,
+      closed: true,
+      resolution: {
+        kind: "message",
+        at: new Date(yield* Clock.currentTimeMillis).toISOString(),
+        activityId: activity.id,
+      },
+    });
+    if (activity.dueAt !== undefined)
+      yield* tx.timers?.removeWorkflow(record.id, activity.id) ?? Effect.void;
     yield* tx.put("message-receipts", stored.receipt.receiptId, {
       ...stored,
       receipt: { ...stored.receipt, status: "consumed" },
@@ -328,3 +347,67 @@ export const transitionDispatch = Effect.fn("Messages.transitionDispatch")(
     return next;
   },
 );
+
+export const selectMessageTimeout = Effect.fn("Messages.selectTimeout")(
+  function* (
+    tx: StorageTransaction,
+    instanceId: string,
+    activity: WorkflowActivity,
+    at: string,
+  ) {
+    const dispatch = yield* lookupDispatch(
+      tx,
+      "message-catch-exchange",
+      catchKey(instanceId, activity.nodeId, activity.scopeExecutionId),
+    );
+    if (
+      dispatch === undefined ||
+      dispatch.closed ||
+      dispatch.receiptId !== undefined
+    )
+      throw new TypeError("Timed-out Message Catch Event has no open exchange");
+    yield* saveDispatch(tx, {
+      ...dispatch,
+      closed: true,
+      resolution: { kind: "timeout", at, activityId: activity.id },
+    });
+  },
+);
+
+export const closeExpiredExchanges = Effect.fn(
+  "Messages.closeExpiredExchanges",
+)(function* (
+  tx: StorageTransaction,
+  instanceId: string,
+  execution: WorkflowInstance,
+  at: string,
+) {
+  const activeScopes = new Set(execution.scopeExecutions.map(({ id }) => id));
+  for (const dispatch of yield* listDispatches(tx)) {
+    if (dispatch.instanceId !== instanceId || dispatch.closed) continue;
+    if (
+      execution.status === "running" &&
+      (dispatch.scopeExecutionId === undefined ||
+        activeScopes.has(dispatch.scopeExecutionId))
+    )
+      continue;
+    const { replyPayload: _, ...closed } = dispatch;
+    const next = {
+      ...closed,
+      closed: true,
+      resolution: { kind: "cancelled", at },
+    } satisfies Dispatch;
+    if (dispatch.status === "accepted") yield* saveDispatch(tx, next);
+    else yield* transitionDispatch(tx, next, "withdrawn");
+    if (dispatch.receiptId === undefined) continue;
+    const stored = yield* readReceipt(tx, dispatch.receiptId);
+    if (stored?.receipt.status !== "buffered")
+      throw new TypeError(
+        "Closed exchange does not have the expected buffered receipt",
+      );
+    yield* tx.put("message-receipts", stored.receipt.receiptId, {
+      ...stored,
+      receipt: { ...stored.receipt, status: "cancelled" },
+    });
+  }
+});

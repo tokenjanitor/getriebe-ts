@@ -13,6 +13,7 @@ import {
   type ScriptEvaluator,
   splitCalledElementId,
   Workflow,
+  type WorkflowActivity,
   type WorkflowAdvance,
   type WorkflowCallExecution,
   type WorkflowFailure,
@@ -22,9 +23,11 @@ import {
 } from "@getriebe/workflow";
 import { Clock, Context, Data, Effect } from "effect";
 import {
+  closeExpiredExchanges,
   consumeBufferedReply,
   MessageDispatchRejected,
   openDispatch,
+  selectMessageTimeout,
 } from "../messages/dispatch.ts";
 import {
   boundVersion,
@@ -53,6 +56,23 @@ function compileScope(
   scope: BpmnScope,
   versions: ReadonlyMap<string, StoredModelVersion>,
 ): WorkflowScope {
+  const byId = new Map(scope.nodes.map((node) => [node.id, node]));
+  const raceTimers = new Map<string, string>();
+  const raceTimerFlows = new Set<string>();
+  for (const gateway of scope.nodes) {
+    if (gateway.kind !== "eventBasedGateway") continue;
+    const outgoing = scope.flows.filter(({ source }) => source === gateway.id);
+    const timer = outgoing.find(
+      ({ target }) => byId.get(target)?.kind === "intermediateTimer",
+    );
+    const catcher = outgoing.find(
+      ({ target }) => byId.get(target)?.kind === "messageCatch",
+    );
+    if (!timer || !catcher)
+      throw new TypeError("Published Event-Based Gateway is missing a target");
+    raceTimers.set(timer.target, catcher.target);
+    raceTimerFlows.add(timer.id);
+  }
   const nodes = scope.nodes.map((node): WorkflowNode => {
     if (node.kind === "subProcess")
       return {
@@ -98,6 +118,17 @@ function compileScope(
         },
       };
     }
+    if (node.kind === "eventBasedGateway") return { id: node.id, kind: "step" };
+    if (node.kind === "intermediateTimer") {
+      const attachedTo = raceTimers.get(node.id);
+      if (attachedTo !== undefined)
+        return {
+          id: node.id,
+          kind: "boundaryTimer",
+          attachedTo,
+          durationMs: node.durationMs,
+        };
+    }
     if (node.kind === "sendTask")
       return {
         id: node.id,
@@ -128,7 +159,7 @@ function compileScope(
   });
   return {
     nodes,
-    flows: scope.flows,
+    flows: scope.flows.filter(({ id }) => !raceTimerFlows.has(id)),
     ...(Object.keys(scope.fields).length === 0 ? {} : { fields: scope.fields }),
   };
 }
@@ -423,6 +454,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   record: ProcessInstance,
   version: StoredModelVersion,
   initialTermination?: NonNullable<WorkflowAdvance["termination"]>,
+  timedOutMessage?: WorkflowActivity,
 ) {
   if (record.versionId !== version.id || record.modelId !== version.modelId) {
     throw new TypeError(
@@ -628,6 +660,8 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       termination,
       new Date(now).toISOString(),
     );
+  if (timedOutMessage !== undefined)
+    yield* selectMessageTimeout(tx, current.id, timedOutMessage, at);
   const activeScopes = new Set(
     instance.scopeTimers.map(({ activityId }) => activityId),
   );
@@ -693,6 +727,11 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       });
   }
 
+  if (
+    version.definition.requiredCapabilities.includes("correlated-messages") ||
+    version.boundCalls?.effectiveCapabilities.includes("correlated-messages")
+  )
+    yield* closeExpiredExchanges(tx, current.id, instance, at);
   const updatedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
   const scopedVersions = new Set(instance.scopeExecutions.map(({ id }) => id));
   const fieldVersions = current.fieldVersions;

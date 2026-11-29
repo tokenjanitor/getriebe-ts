@@ -74,6 +74,7 @@ const vertexElements = [
   "endEvent",
   "exclusiveGateway",
   "parallelGateway",
+  "eventBasedGateway",
   "userTask",
   "serviceTask",
   "sendTask",
@@ -123,6 +124,7 @@ export function nodeUsesCapability(
 ): boolean {
   return (
     (capability === "message-start" && node.kind === "messageStart") ||
+    (capability === "message-or-timer" && node.kind === "eventBasedGateway") ||
     (capability === "correlated-messages" &&
       (node.kind === "sendTask" || node.kind === "messageCatch")) ||
     (capability === "bpmn-error" &&
@@ -330,6 +332,28 @@ function readNode(
             : "terminateEnd",
       },
     };
+  }
+  if (bpmn(element, "eventBasedGateway")) {
+    checkAttributes(
+      element,
+      [...common, "gatewayDirection", "instantiate", "eventGatewayType"],
+      issues,
+    );
+    checkChildren(element, flowNodeChildren, issues);
+    if (
+      xmlBoolean(element, "instantiate", issues) ||
+      ![undefined, "Exclusive"].includes(attr(element, "eventGatewayType")) ||
+      ![undefined, "Unspecified", "Diverging"].includes(
+        attr(element, "gatewayDirection"),
+      )
+    )
+      error(
+        issues,
+        "unsupported-event-gateway",
+        "Expected a non-instantiating exclusive Event-Based Gateway",
+        element,
+      );
+    return { element, node: { id, kind: "eventBasedGateway" } };
   }
   if (bpmn(element, "exclusiveGateway") || bpmn(element, "parallelGateway")) {
     const xor = bpmn(element, "exclusiveGateway");
@@ -734,6 +758,14 @@ function checkNodeFlows(
         "Expected one outgoing flow at the start or one incoming flow at the end",
         element,
       );
+  } else if (node.kind === "eventBasedGateway") {
+    if (inputs !== 1 || outputs !== 2)
+      error(
+        issues,
+        "invalid-event-gateway",
+        "Expected one incoming and two outgoing flows",
+        element,
+      );
   } else if (node.kind === "xor" || node.kind === "and") {
     if (inputs < 1 || outputs < 1 || (inputs > 1 && outputs > 1))
       error(
@@ -962,6 +994,23 @@ function inspectGraph(
       codes.add(errorCode);
       errorHandlers.set(attachedTo, codes);
     }
+    if (entry.node.kind === "eventBasedGateway") {
+      const targets = (outgoing.get(id) ?? []).map(({ flow }) => ({
+        node: ids.get(flow.target)?.node,
+        incoming: incoming.get(flow.target)?.length,
+      }));
+      if (
+        targets.some(({ incoming }) => incoming !== 1) ||
+        !targets.some(({ node }) => node?.kind === "messageCatch") ||
+        !targets.some(({ node }) => node?.kind === "intermediateTimer")
+      )
+        error(
+          issues,
+          "invalid-event-gateway",
+          "Expected one Message Catch Event and one Timer Catch Event with no other incoming flows",
+          entry.element,
+        );
+    }
     checkNodeFlows(
       entry,
       incoming.get(id) ?? [],
@@ -1008,6 +1057,7 @@ function collectCapabilities(
     }
     if (node.kind === "serviceTask") required.add("service-task");
     if (node.kind === "messageStart") required.add("message-start");
+    if (node.kind === "eventBasedGateway") required.add("message-or-timer");
     if (node.kind === "sendTask" || node.kind === "messageCatch")
       required.add("correlated-messages");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");

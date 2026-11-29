@@ -191,6 +191,10 @@ export function checkModelBehavior(
     modelAssumptions.push(
       "A Send Task can obtain transport acceptance, and a Message Catch Event can receive a matching reply. The check omits dispatch and correlation state.",
     );
+  if (nodes.some(({ kind }) => kind === "eventBasedGateway"))
+    modelAssumptions.push(
+      "The Event-Based Gateway offers both message and timer branches as alternative control-flow transitions. The checker omits time, buffering and transport arrival.",
+    );
   if (usesParallelReview)
     modelAssumptions.push(
       "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",

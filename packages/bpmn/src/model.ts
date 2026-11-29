@@ -152,7 +152,14 @@ export type BpmnNode =
       readonly kind: "subProcess";
       readonly scope: BpmnScope;
     }
-  | { readonly id: string; readonly kind: "start" | "end" | "and" }
+  | {
+      readonly id: string;
+      readonly kind: "start" | "end" | "and";
+    }
+  | {
+      readonly id: string;
+      readonly kind: "eventBasedGateway";
+    }
   | {
       readonly id: string;
       readonly kind: "xor";
@@ -192,6 +199,7 @@ export type BpmnCapability =
   | "sequence"
   | "message-start"
   | "correlated-messages"
+  | "message-or-timer"
   | "embedded-subprocess"
   | "call-activity"
   | "bpmn-error"

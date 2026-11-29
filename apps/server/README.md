@@ -172,6 +172,15 @@ exchange and authorized for the exact reply type may submit the reply.
 The receipt reports `buffered` before the catch becomes active and
 `consumed` after the reply advances the instance.
 
+An Event-Based Gateway opens a single message wait and its relative timer
+when reached. A previously buffered reply is processed at entry. Otherwise
+the first committed action selects the branch. A reply can still select the
+message branch after the timer becomes due if the timer has yet to commit.
+Once the timer wins, the first valid subsequent reply receives a
+`late` receipt. It appears beside the correlation ID and receipt time in
+the instance view. A scope withdrawal closes the exchange and changes a
+buffered receipt to `cancelled`.
+
 ## User Task deadlines
 
 The Effect server advertises `boundary-timer` for new SQLite and PostgreSQL

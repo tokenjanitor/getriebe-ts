@@ -78,6 +78,10 @@ export function configureModelRegistry(
     else if (options.availableCapabilities === undefined)
       availableCapabilities.add(capability);
   }
+  if (!supportsTimers || messageAdapters.size === 0)
+    availableCapabilities.delete("message-or-timer");
+  else if (options.availableCapabilities === undefined)
+    availableCapabilities.add("message-or-timer");
   if (serviceHandlerContracts.size === 0) {
     availableCapabilities.delete("service-task");
   } else if (options.availableCapabilities === undefined) {

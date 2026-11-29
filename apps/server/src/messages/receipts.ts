@@ -24,7 +24,13 @@ export const MessageDelivery = Schema.Struct({
 
 export const MessageReceipt = Schema.Struct({
   receiptId: Schema.String,
-  status: Schema.Literals(["started", "buffered", "consumed"]),
+  status: Schema.Literals([
+    "started",
+    "buffered",
+    "consumed",
+    "late",
+    "cancelled",
+  ]),
   message: MessageIdentity,
   messageId: Schema.String,
   modelId: Schema.String,

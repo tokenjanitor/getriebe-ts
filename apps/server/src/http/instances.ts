@@ -16,6 +16,7 @@ import {
 } from "../instances/repository.ts";
 import { startProcessInstance } from "../instances/start-instance.ts";
 import { listDispatches } from "../messages/dispatch.ts";
+import { readReceipt } from "../messages/receipts.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
 import type { TransactionService } from "../persistence/transactions.ts";
 import {
@@ -282,11 +283,42 @@ export function instanceHandlers(
                 return issue === undefined || represented ? [] : [issue];
               });
               const tasks = yield* listTasks(tx);
-              const dispatches = actor.permissions.includes("admin")
-                ? (yield* listDispatches(tx)).filter(
-                    ({ instanceId }) => instanceId === record.id,
-                  )
-                : [];
+              const dispatches = yield* Effect.forEach(
+                (yield* listDispatches(tx)).filter(
+                  ({ instanceId }) => instanceId === record.id,
+                ),
+                ({
+                  id,
+                  messageId,
+                  status,
+                  attempt,
+                  correlation,
+                  resolution,
+                  receiptId,
+                }) =>
+                  Effect.gen(function* () {
+                    const stored =
+                      receiptId === undefined
+                        ? undefined
+                        : yield* readReceipt(tx, receiptId);
+                    return {
+                      id,
+                      messageId,
+                      status,
+                      attempt,
+                      ...(correlation === undefined ? {} : { correlation }),
+                      ...(resolution === undefined ? {} : { resolution }),
+                      ...(stored === undefined
+                        ? {}
+                        : {
+                            reply: {
+                              status: stored.receipt.status,
+                              receivedAt: stored.receipt.receivedAt,
+                            },
+                          }),
+                    };
+                  }),
+              );
               return {
                 ...viewOf(record),
                 data: record.data,
@@ -317,16 +349,7 @@ export function instanceHandlers(
                 serviceTasks: services.map(serviceExecutionView),
                 ...(dispatches.length === 0
                   ? {}
-                  : {
-                      messageDispatches: dispatches.map(
-                        ({ id, messageId, status, attempt }) => ({
-                          id,
-                          messageId,
-                          status,
-                          attempt,
-                        }),
-                      ),
-                    }),
+                  : { messageDispatches: dispatches }),
               };
             }),
           )

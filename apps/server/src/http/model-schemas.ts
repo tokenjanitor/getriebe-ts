@@ -194,6 +194,7 @@ export const capabilityIds = [
   "sequence",
   "message-start",
   "correlated-messages",
+  "message-or-timer",
   "xor",
   "and",
   "expressions",

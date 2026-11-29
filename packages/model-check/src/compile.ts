@@ -425,6 +425,11 @@ function compileScope(
           earlierCouldMatch,
         );
     }
+    if (node.kind === "eventBasedGateway") {
+      for (const flow of flows)
+        add(inputs, [flowPlace(flow)], { flowId: flow.id });
+      return;
+    }
     if (node.kind === "xor" && outputs.length > 1) {
       const decision = directDecisions.get(elementId);
       if (decision === undefined) compileChoice(inputs);

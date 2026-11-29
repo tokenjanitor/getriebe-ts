@@ -202,19 +202,22 @@ const receiveReply = Effect.fn("Messages.receiveReply")(function* (
       throw cause;
     },
   });
+  if (dispatch.resolution?.kind === "cancelled")
+    return yield* new MessageCorrelationClosed();
   if (dispatch.receiptId !== undefined)
     return yield* new ConfirmationAlreadyReceived();
-  if (dispatch.closed) return yield* new MessageCorrelationClosed();
+  const late = dispatch.resolution?.kind === "timeout";
+  if (dispatch.closed && !late) return yield* new MessageCorrelationClosed();
   const instance = yield* getProcessInstance(tx, dispatch.instanceId);
   const version = yield* getModelVersion(tx, dispatch.versionId);
   if (instance === undefined || version === undefined)
     throw new TypeError("Reply has no bound process instance");
-  if (instance.status !== "active")
+  if (instance.status !== "active" && !late)
     return yield* new MessageCorrelationClosed();
 
   const receipt: typeof MessageReceipt.Type = {
     receiptId: randomUUID(),
-    status: "buffered",
+    status: late ? "late" : "buffered",
     message,
     messageId,
     modelId: instance.modelId,
@@ -228,8 +231,9 @@ const receiveReply = Effect.fn("Messages.receiveReply")(function* (
   yield* saveDispatch(tx, {
     ...dispatch,
     receiptId: receipt.receiptId,
-    replyPayload: payload,
+    ...(late ? {} : { replyPayload: payload }),
   });
+  if (late) return receipt;
   const progressed = yield* driveInstance(tx, instance, version);
   yield* saveProcessInstance(tx, progressed);
   const stored = yield* readReceipt(tx, receipt.receiptId);
