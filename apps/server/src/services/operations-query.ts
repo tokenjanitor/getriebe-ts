@@ -232,6 +232,9 @@ export const instanceExecution = Effect.fn("Operations.instanceExecution")(
     );
     return {
       activities,
+      ...(record.modeledErrors === undefined
+        ? {}
+        : { modeledErrors: record.modeledErrors }),
       waitingJoins: workflow
         .waitingParallelJoins(instance)
         .map(({ nodeId, arrived, waitingFor, scopeExecutionId }) => {

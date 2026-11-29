@@ -195,13 +195,14 @@ export function instanceHandlers(
         if (
           status !== undefined &&
           status !== "active" &&
-          status !== "completed"
+          status !== "completed" &&
+          status !== "failed"
         ) {
           return yield* Effect.fail(
             new HttpProblem(
               400,
               "invalid-status-filter",
-              "Instance status must be active or completed",
+              "Instance status must be active, completed or failed",
             ),
           );
         }
@@ -283,6 +284,9 @@ export function instanceHandlers(
               return {
                 ...viewOf(record),
                 data: record.data,
+                ...(record.modeledErrors === undefined
+                  ? {}
+                  : { modeledErrors: record.modeledErrors }),
                 ...(record.callHistory === undefined
                   ? {}
                   : { callHistory: record.callHistory }),

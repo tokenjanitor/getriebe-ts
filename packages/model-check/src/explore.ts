@@ -63,7 +63,14 @@ export function explore(program: Program, limits: BehaviorLimits): Search {
   }
 
   statesLoop: for (const state of states) {
-    for (const id of net.enabledTransitions(state.marking)) {
+    const enabled = net.enabledTransitions(state.marking);
+    // A modelled throw is resolved before any ordinary step. Timers remain
+    // independent actions while the error path has not reached its End Event.
+    const firstError = enabled.find((id) => {
+      const outcome = actions.get(id)?.step.outcome;
+      return outcome === "error-caught" || outcome === "error-unhandled";
+    });
+    for (const id of firstError === undefined ? enabled : [firstError]) {
       const action = actions.get(id);
       if (action === undefined) throw new Error("Missing analysis transition");
       if (action.emptyPlaces.some((place) => state.marking.count(place) !== 0))

@@ -50,7 +50,7 @@ export function expandCalls(model: BpmnModel, resolve?: ResolveBehaviorCall) {
       }
       if (node.kind === "subProcess")
         return { ...node, id, scope: expand(node.scope, path, qualify) };
-      if (node.kind === "boundaryTimer")
+      if (node.kind === "boundaryTimer" || node.kind === "boundaryError")
         return { ...node, id, attachedTo: qualify(node.attachedTo) };
       if (node.kind === "xor" && node.defaultFlowId !== undefined)
         return { ...node, id, defaultFlowId: qualify(node.defaultFlowId) };
@@ -90,12 +90,24 @@ export function expandCalls(model: BpmnModel, resolve?: ResolveBehaviorCall) {
   }
 
   function publicStep(step: CheckStep): CheckStep {
-    const { elementId, scopeId, flowId, ...rest } = step;
+    const { elementId, scopeId, flowId, handlerElementId, ...rest } = step;
+    const handler =
+      handlerElementId === undefined
+        ? undefined
+        : origins.get(handlerElementId);
     const publicLocation = location(elementId, scopeId);
     return {
       ...rest,
       ...publicLocation,
       elementId: publicLocation.elementId ?? elementId,
+      ...(handlerElementId === undefined
+        ? {}
+        : {
+            handlerElementId: handler?.elementId ?? handlerElementId,
+            ...(handler === undefined
+              ? {}
+              : { handlerVersionId: handler.versionId }),
+          }),
       ...(flowId === undefined
         ? {}
         : { flowId: origins.get(flowId)?.elementId ?? flowId }),

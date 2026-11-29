@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import {
   ServiceExecutionBody,
+  scopePath,
   TaskSummaryBody,
   wireData,
 } from "./task-schemas.ts";
@@ -20,11 +21,28 @@ const instanceIssue = Schema.Struct({
   detail: Schema.optionalKey(Schema.String),
 });
 
+export const modeledErrorBody = Schema.Struct({
+  at: Schema.String,
+  errorCode: Schema.String,
+  source: Schema.Struct({
+    bpmnElementId: Schema.String,
+    versionId: Schema.String,
+  }),
+  scopePath,
+  handler: Schema.optionalKey(
+    Schema.Struct({
+      bpmnElementId: Schema.String,
+      versionId: Schema.String,
+      callExecutionId: Schema.String,
+    }),
+  ),
+});
+
 const instanceFields = {
   id: Schema.String,
   modelId: Schema.String,
   versionId: Schema.String,
-  status: Schema.Literals(["active", "completed"]),
+  status: Schema.Literals(["active", "completed", "failed"]),
   createdAt: Schema.String,
 };
 
@@ -56,6 +74,7 @@ export const instanceDetailBody = Schema.Struct({
   userTasks: Schema.Array(TaskSummaryBody),
   serviceTasks: Schema.Array(ServiceExecutionBody),
   decisionHistory: Schema.optionalKey(Schema.Array(decisionEventBody)),
+  modeledErrors: Schema.optionalKey(Schema.Array(modeledErrorBody)),
   callHistory: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({

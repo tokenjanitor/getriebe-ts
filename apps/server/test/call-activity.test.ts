@@ -13,7 +13,10 @@ import {
 } from "../../server-test/support/http-client.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
 import { compileVersion } from "../src/instances/execution.ts";
-import type { CallEvent } from "../src/instances/repository.ts";
+import type {
+  CallEvent,
+  ModeledErrorEvent,
+} from "../src/instances/repository.ts";
 import { processTimer } from "../src/instances/timer-worker.ts";
 import { getModelVersion } from "../src/models/versions.ts";
 import { defineEffectServiceHandler } from "../src/services/handlers.ts";
@@ -215,6 +218,7 @@ const getInstance = async (actor: HttpClient, id: string) =>
     userTasks: TaskSummary[];
     serviceTasks: { id: string; state: string }[];
     callHistory?: CallEvent[];
+    modeledErrors?: ModeledErrorEvent[];
   }>(await actor("GET", `/instances/${id}`));
 
 const start = async (
@@ -947,10 +951,254 @@ durableStorageSuite("Explicit BPMN Error", (storage) => {
     const published = await deploy(admin, mismatch);
     const { id } = await start(admin, published, "-1");
     assert.deepEqual(await tasks(admin, id), []);
-    assert.ok(
-      (await getInstance(admin, id)).issues.some(
-        ({ bpmnElementId }) => bpmnElementId === "ThrowReviewError",
-      ),
+    const failed = await getInstance(admin, id);
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.issues.length, 1);
+    assert.equal(failed.issues[0]?.bpmnElementId, "ThrowReviewError");
+    assert.equal(failed.modeledErrors?.[0]?.handler, undefined);
+    assert.equal(failed.modeledErrors?.[0]?.errorCode, "REVIEW_NOT_AVAILABLE");
+  });
+  test("chooses the nearest exact handler across bound versions and persists the result", async (t) => {
+    const settings = await storage(t);
+    const first = await createServer({ storage: settings });
+    t.onTestFinished(first.close);
+    const firstOrigin = await first.listen({ host: "127.0.0.1", port: 0 });
+    const admin = await signIn(firstOrigin, "admin");
+    const requester = await signIn(firstOrigin, "requester");
+    const leaf = await deploy(admin, errorTarget);
+    const sourceNamespace = "urn:getriebe:error-example:review";
+    const originalCaller = "urn:getriebe:error-example:request";
+    const caughtInstances = new Map<
+      string,
+      Awaited<ReturnType<typeof getInstance>>
+    >();
+    for (const matchingInner of [true, false]) {
+      const middleName = `urn:getriebe:error-example:middle-${matchingInner}`;
+      const middleXml = errorCaller
+        .replace(originalCaller, middleName)
+        .replace(
+          / {4}<bpmn:property id="requestAmount"[^>]*>\n {4}<bpmn:property id="requestApproved"[^>]*>/,
+          `    <bpmn:ioSpecification>
+      <bpmn:dataInput id="requestAmount" name="amount" itemSubjectRef="AmountType" />
+      <bpmn:dataOutput id="requestApproved" name="approved" itemSubjectRef="ApprovalType" />
+      <bpmn:inputSet><bpmn:dataInputRefs>requestAmount</bpmn:dataInputRefs></bpmn:inputSet>
+      <bpmn:outputSet><bpmn:dataOutputRefs>requestApproved</bpmn:dataOutputRefs></bpmn:outputSet>
+    </bpmn:ioSpecification>`,
+        )
+        .replace(
+          /(<bpmn:process[^>]*>[\s\S]+?<\/bpmn:ioSpecification>)/,
+          '$1\n    <bpmn:startEvent id="OuterStart" /><bpmn:subProcess id="Embedded">',
+        )
+        .replace(
+          "</bpmn:process>",
+          `</bpmn:subProcess>
+          <bpmn:endEvent id="OuterEnd" />
+          <bpmn:sequenceFlow id="EnterEmbedded" sourceRef="OuterStart" targetRef="Embedded" />
+          <bpmn:sequenceFlow id="LeaveEmbedded" sourceRef="Embedded" targetRef="OuterEnd" />
+        </bpmn:process>`,
+        )
+        .replace(
+          'errorCode="REVIEW_NOT_AVAILABLE"',
+          matchingInner
+            ? 'errorCode="REVIEW_NOT_AVAILABLE"'
+            : 'errorCode="NOT_THIS_ERROR"',
+        );
+      const middle = await deploy(admin, middleXml);
+      const root = await deploy(
+        admin,
+        errorCaller
+          .replaceAll(sourceNamespace, middleName)
+          .replace(originalCaller, `${originalCaller}:${matchingInner}`),
+      );
+      const { id } = await start(requester, root, "-1");
+      const expected = matchingInner ? middle : root;
+      const [resolve, extra] = await tasks(requester, id);
+      assert.ok(resolve);
+      assert.equal(extra, undefined);
+      assert.equal(resolve.bpmnElementId, "Resolve");
+      assert.equal(resolve.versionId, expected.versionId);
+      const record = await getInstance(admin, id);
+      caughtInstances.set(id, record);
+      const [event] = record.modeledErrors ?? [];
+      assert.equal(record.modeledErrors?.length, 1);
+      assert.equal(event?.errorCode, "REVIEW_NOT_AVAILABLE");
+      assert.deepEqual(event?.source, {
+        bpmnElementId: "ThrowReviewError",
+        versionId: leaf.versionId,
+      });
+      assert.deepEqual(
+        event?.scopePath?.map(({ bpmnElementId, targetVersionId }) => [
+          bpmnElementId,
+          targetVersionId,
+        ]),
+        [
+          ["CallReview", middle.versionId],
+          ["Embedded", undefined],
+          ["CallReview", leaf.versionId],
+        ],
+      );
+      assert.equal(event?.handler?.bpmnElementId, "CatchReviewError");
+      assert.equal(event?.handler?.versionId, expected.versionId);
+      assert.equal(
+        event?.handler?.callExecutionId,
+        event?.scopePath?.[matchingInner ? 2 : 0]?.id,
+      );
+      assert.equal(
+        record.callHistory?.filter(({ event }) => event === "withdrawn").length,
+        matchingInner ? 1 : 2,
+      );
+      assert.equal(
+        record.callHistory?.filter(({ event }) => event === "returned").length,
+        0,
+      );
+      await problem(
+        await (await signIn(firstOrigin, "reviewer"))(
+          "GET",
+          `/instances/${id}`,
+        ),
+        404,
+        "instance-not-found",
+      );
+    }
+
+    const unmatched = await deploy(
+      admin,
+      errorCaller
+        .replace(originalCaller, `${originalCaller}:unhandled`)
+        .replace('errorCode="REVIEW_NOT_AVAILABLE"', 'errorCode="OTHER_ERROR"'),
     );
+    const { id: failedId } = await start(requester, unmatched, "-1");
+    const before = await getInstance(admin, failedId);
+    await first.close();
+    const second = await listen(t, { storage: settings });
+    const restarted = await signIn(second.origin, "admin");
+    for (const [id, record] of caughtInstances)
+      assert.deepEqual(await getInstance(restarted, id), record);
+    const after = await getInstance(restarted, failedId);
+    assert.deepEqual(after, before);
+    assert.equal(after.status, "failed");
+    const { items } = await json<{
+      items: { instanceId: string; modeledError?: ModeledErrorEvent }[];
+    }>(await restarted("GET", "/admin/problems"));
+    const work = items.filter(({ instanceId }) => instanceId === failedId);
+    assert.equal(work.length, 1);
+    assert.deepEqual(work[0]?.modeledError, after.modeledErrors?.[0]);
+    const execution = await json<{ modeledErrors: ModeledErrorEvent[] }>(
+      await restarted("GET", `/admin/instances/${failedId}/execution`),
+    );
+    assert.deepEqual(execution.modeledErrors, after.modeledErrors);
+  });
+
+  test("serializes timer interruption and BPMN Error in both orders", async (t) => {
+    const targetAfterTask = addTargetWork(target)
+      .replaceAll(
+        "urn:getriebe:call-example:review",
+        "urn:getriebe:error-example:review",
+      )
+      .replace(
+        "<bpmn:process ",
+        '<bpmn:error id="ReviewRejection" errorCode="REVIEW_NOT_AVAILABLE" /><bpmn:process ',
+      )
+      .replace(
+        '<bpmn:endEvent id="End" />',
+        '<bpmn:endEvent id="End"><bpmn:errorEventDefinition errorRef="ReviewRejection" /></bpmn:endEvent>',
+      );
+    const pending = new Map<
+      string,
+      ReturnType<typeof Promise.withResolvers<void>>
+    >();
+    const delivered = new Set<string>();
+    const hold = defineEffectServiceHandler(
+      { inputs: {}, outputs: {} },
+      (_, { instanceId }) =>
+        Effect.promise(async () => {
+          const reply = Promise.withResolvers<void>();
+          pending.set(instanceId, reply);
+          await reply.promise;
+          delivered.add(instanceId);
+          return {};
+        }),
+    );
+    t.onTestFinished(() => {
+      for (const reply of pending.values()) reply.resolve();
+    });
+    // The task, service and intermediate timer share the called scope, while the
+    // Deadline and Error Boundary Event compete to leave its Call Activity.
+    const durable = await openStorage(await storage(t));
+    t.onTestFinished(durable.close);
+    const testServer = await listen(t, {
+      transactions: durable.transactions,
+      serviceHandlers: new Map([["hold-review", hold]]),
+    });
+    const appAdmin = await signIn(testServer.origin, "admin");
+    const appRequester = await signIn(testServer.origin, "requester");
+    const appReviewer = await signIn(testServer.origin, "reviewer");
+    await deploy(appAdmin, targetAfterTask);
+    const published = await deploy(appAdmin, deadline(errorCaller));
+
+    for (const timerFirst of [false, true]) {
+      const { id } = await start(appRequester, published);
+      const reply = await vi.waitFor(() => {
+        const entry = pending.get(id);
+        assert.ok(entry);
+        return entry;
+      });
+      const [task] = await tasks(appReviewer, id);
+      assert.ok(task);
+      const attempt = await claim(appReviewer, task.id);
+      const candidates = await Effect.runPromise(
+        durable.transactions.run((tx) => {
+          assert.ok(tx.timers);
+          return tx.timers.list(Number.MAX_SAFE_INTEGER, 100);
+        }),
+      );
+      const timer = candidates.find(
+        (candidate) =>
+          candidate.instanceId === id &&
+          candidate.kind === "workflow" &&
+          candidate.activityId.startsWith("scope:"),
+      );
+      assert.ok(timer?.kind === "workflow");
+      const tick = () =>
+        atDue(
+          timer.dueAt,
+          durable.transactions.run((tx) => processTimer(tx, timer)),
+        );
+      const complete = () =>
+        appReviewer("POST", `/tasks/${task.id}/complete`, {
+          attemptId: attempt.id,
+          result: { approved: true },
+        });
+      if (timerFirst) {
+        await tick();
+        assert.equal((await complete()).status, 409);
+      } else {
+        await json(await complete());
+        await tick();
+      }
+      const result = await getInstance(appAdmin, id);
+      assert.equal(result.status, timerFirst ? "completed" : "active");
+      assert.equal(result.modeledErrors?.length ?? 0, timerFirst ? 0 : 1);
+      assert.deepEqual(
+        result.callHistory?.map(({ event }) => event),
+        ["started", "withdrawn"],
+      );
+      assert.equal(result.serviceTasks[0]?.state, "withdrawn");
+      reply.resolve();
+      await vi.waitFor(() => assert.ok(delivered.has(id)));
+      assert.deepEqual(await getInstance(appAdmin, id), result);
+      assert.deepEqual(result.data, { requestAmount: "9500" });
+      assert.equal((await tasks(appRequester, id)).length, timerFirst ? 0 : 1);
+      const remaining = await Effect.runPromise(
+        durable.transactions.run((tx) => {
+          assert.ok(tx.timers);
+          return tx.timers.list(Number.MAX_SAFE_INTEGER, 100);
+        }),
+      );
+      assert.equal(
+        remaining.some((entry) => entry.instanceId === id),
+        false,
+      );
+    }
   });
 });

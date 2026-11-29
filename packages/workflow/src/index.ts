@@ -123,7 +123,7 @@ type ScopeWithdrawal = {
   readonly eventId: string;
   readonly scopeExecutionId?: string;
   readonly boundaryDueAt?: number;
-  readonly errorCode?: string;
+  readonly errorThrowNodeId?: string;
   readonly withdrawnActivities: readonly WorkflowActivity[];
   readonly withdrawnTimers: readonly WorkflowIntermediateTimer[];
   readonly withdrawnScopeTimers: readonly WorkflowScopeTimer[];
@@ -823,7 +823,7 @@ export class Workflow {
       const interrupted = this.#withdrawScope(instance, state, {
         ...handler,
         scopeId: execution.nodeId,
-        errorCode,
+        errorThrowNodeId: nodeId,
       });
       return {
         ...interrupted,
@@ -853,7 +853,7 @@ export class Workflow {
       }),
       termination: {
         eventId: nodeId,
-        errorCode,
+        errorThrowNodeId: nodeId,
         withdrawnActivities: instance.activities,
         withdrawnTimers: instance.intermediateTimers,
         withdrawnScopeTimers: instance.scopeTimers,
@@ -884,10 +884,10 @@ export class Workflow {
       readonly eventId: string;
       readonly transitionId: string;
       readonly boundaryDueAt?: number;
-      readonly errorCode?: string;
+      readonly errorThrowNodeId?: string;
     },
   ): WorkflowAdvance {
-    const { scopeId, eventId, transitionId, boundaryDueAt, errorCode } =
+    const { scopeId, eventId, transitionId, boundaryDueAt, errorThrowNodeId } =
       transition;
     const scope = this.#scopes.get(scopeId);
     const execution = instance.scopeExecutions.find(
@@ -962,7 +962,7 @@ export class Workflow {
         eventId,
         scopeExecutionId: execution.id,
         ...(boundaryDueAt === undefined ? {} : { boundaryDueAt }),
-        ...(errorCode === undefined ? {} : { errorCode }),
+        ...(errorThrowNodeId === undefined ? {} : { errorThrowNodeId }),
         withdrawnScopeTimers,
         ...(withdrawnCalls.length === 0 ? {} : { withdrawnCalls }),
         withdrawnActivities: instance.activities.filter(({ nodeId }) =>

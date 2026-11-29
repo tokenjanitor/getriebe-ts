@@ -17,7 +17,7 @@ import {
   problem,
 } from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
-import { publicIssueFields } from "./instance-schema.ts";
+import { modeledErrorBody, publicIssueFields } from "./instance-schema.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, httpEffect, httpFailure } from "./problems.ts";
 import type { RequestContext } from "./transport.ts";
@@ -28,6 +28,7 @@ const summary = Schema.Struct({
   modelId: Schema.String,
   versionId: Schema.String,
   ...publicIssueFields,
+  modeledError: Schema.optionalKey(modeledErrorBody),
 });
 
 export const adminProblemGroup = HttpApiGroup.make("adminProblems")

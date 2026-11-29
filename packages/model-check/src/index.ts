@@ -12,7 +12,7 @@ export type { BehaviorCallTarget, ResolveBehaviorCall } from "./calls.js";
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v6";
+export const checkerVersion = "marking-search/v7";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -211,7 +211,11 @@ export function checkModelBehavior(
   const usesErrors = nodes.some(
     ({ kind }) => kind === "errorEnd" || kind === "boundaryError",
   );
-  if (limits.maxStates === 0 || calls.unresolved || usesErrors) {
+  if (usesErrors)
+    modelAssumptions.push(
+      "A BPMN Error matches the nearest enclosing bound Call Activity with the exact code. The chosen transition clears the interrupted scope and starts its Boundary path once. An unhandled Error is a modeled terminal outcome for the control-flow properties.",
+    );
+  if (limits.maxStates === 0 || calls.unresolved) {
     return {
       checkerVersion,
       behavioralChecks: properties.map((property) =>
@@ -220,9 +224,7 @@ export function checkModelBehavior(
           "not_checked",
           calls.unresolved
             ? "The Call Activity chain requires bound target versions"
-            : usesErrors
-              ? "BPMN Error routes are outside this behavior check"
-              : "Behavior check was disabled",
+            : "Behavior check was disabled",
         ),
       ),
       exploredStates: 0,
@@ -283,8 +285,13 @@ export function checkModelBehavior(
         });
       if (action.step.outcome === "skip") continue;
       possibleNodes.add(action.step.elementId);
-      if (exact.has(state) && !action.abstract)
+      if (action.step.handlerElementId !== undefined)
+        possibleNodes.add(action.step.handlerElementId);
+      if (exact.has(state) && !action.abstract) {
         knownNodes.add(action.step.elementId);
+        if (action.step.handlerElementId !== undefined)
+          knownNodes.add(action.step.handlerElementId);
+      }
     }
   }
 
@@ -347,37 +354,46 @@ export function checkModelBehavior(
       "Some completion paths require abstract choices",
     );
   }
+  // A locally declared catch may be intentionally unused by this version
+  // of its target process. Deployment permits an unmatched code in either file.
+  const mandatoryNodes = nodes.filter(({ kind }) => kind !== "boundaryError");
   const unreachable = search.closed
-    ? nodes.find(({ id }) => !possibleNodes.has(id))
+    ? mandatoryNodes.find(({ id }) => !possibleNodes.has(id))
     : undefined;
-  const missingExample = nodes.find(({ id }) => !knownNodes.has(id));
+  const missingExample = mandatoryNodes.find(({ id }) => !knownNodes.has(id));
   const unreachableScopeId =
     unreachable === undefined
       ? undefined
       : program.nodeScopes.get(unreachable.id);
   const executable =
-    unreachable !== undefined
+    unreachable !== undefined && usesErrors
       ? check(
           "element-executability",
-          "violated",
-          "An executable element is unreachable in the closed control-flow graph",
-          {
-            kind: "concrete",
-            steps: [],
-            ...calls.location(unreachable.id, unreachableScopeId),
-          },
+          "unknown",
+          `Element ${calls.location(unreachable.id).elementId} has no execution witness under the bound Error routes`,
         )
-      : missingExample !== undefined
+      : unreachable !== undefined
         ? check(
             "element-executability",
-            "unknown",
-            `Element ${calls.location(missingExample.id).elementId} lacks a concrete execution witness`,
+            "violated",
+            "An executable element is unreachable in the closed control-flow graph",
+            {
+              kind: "concrete",
+              steps: [],
+              ...calls.location(unreachable.id, unreachableScopeId),
+            },
           )
-        : check(
-            "element-executability",
-            "proven",
-            "Every executable element has a concrete execution witness",
-          );
+        : missingExample !== undefined
+          ? check(
+              "element-executability",
+              "unknown",
+              `Element ${calls.location(missingExample.id).elementId} lacks a concrete execution witness`,
+            )
+          : check(
+              "element-executability",
+              "proven",
+              "Every executable element has a concrete execution witness",
+            );
 
   return {
     checkerVersion,

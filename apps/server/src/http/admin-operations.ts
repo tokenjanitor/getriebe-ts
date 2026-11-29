@@ -28,6 +28,7 @@ import {
   queryParameter,
 } from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
+import { modeledErrorBody } from "./instance-schema.ts";
 import { type PageQuery, paginate } from "./pagination.ts";
 import { HttpProblem, httpEffect, httpFailure } from "./problems.ts";
 import { scopePath } from "./task-schemas.ts";
@@ -70,6 +71,7 @@ const dashboardBody = Schema.Struct({
 });
 const executionBody = Schema.Struct({
   activities: Schema.Array(activityBody),
+  modeledErrors: Schema.optionalKey(Schema.Array(modeledErrorBody)),
   waitingJoins: Schema.Array(
     Schema.Struct({
       bpmnElementId: Schema.String,

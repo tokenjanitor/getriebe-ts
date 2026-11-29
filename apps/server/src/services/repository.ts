@@ -50,6 +50,7 @@ export interface ServiceAttempt {
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly terminateEventId?: string;
+  readonly errorEventId?: string;
   readonly boundaryEventId?: string;
   readonly requestedBy?: { readonly id: string; readonly displayName: string };
   readonly diagnostics: readonly ServiceDiagnostic[];
@@ -223,6 +224,7 @@ export const withdrawServiceActivity = Effect.fn("ServiceTask.withdraw")(
     activityId: string,
     cause:
       | { readonly terminateEventId: string }
+      | { readonly errorEventId: string; readonly boundaryEventId?: string }
       | { readonly boundaryEventId: string },
     endedAt: string,
   ) {

@@ -2,6 +2,7 @@ import type { InstanceIssue, ProcessInstance } from "./repository.ts";
 
 const prefix = "https://tokenjanitor.github.io/getriebe/problems/";
 const workflowTitles: Readonly<Record<string, string>> = {
+  [`${prefix}unhandled-bpmn-error`]: "Unhandled BPMN Error",
   [`${prefix}deadlock`]: "Workflow is blocked",
   [`${prefix}firing-rejected`]: "Workflow transition was not applied",
   [`${prefix}no-matching-route`]: "No exclusive branch matched",
@@ -32,7 +33,8 @@ export function publicIssue(issue: InstanceIssue): InstanceIssue {
         ? issue.type
         : `${prefix}service-needs-attention`,
     title,
-    ...((issue.type === `${prefix}invalid-multi-instance-input` ||
+    ...((issue.type === `${prefix}unhandled-bpmn-error` ||
+      issue.type === `${prefix}invalid-multi-instance-input` ||
       issue.type === `${prefix}invalid-decision-input` ||
       issue.type === `${prefix}script-task-error`) &&
     issue.detail !== undefined
@@ -59,11 +61,16 @@ export function problemSummary(
   sourceId: string,
 ) {
   const safe = publicIssue(issue);
+  const modeledError =
+    issue.type === `${prefix}unhandled-bpmn-error`
+      ? instance.modeledErrors?.findLast((event) => event.handler === undefined)
+      : undefined;
   return {
     id: `${instance.id}/${source}/${sourceId}`,
     instanceId: instance.id,
     modelId: instance.modelId,
     versionId: instance.versionId,
     ...safe,
+    ...(modeledError === undefined ? {} : { modeledError }),
   };
 }

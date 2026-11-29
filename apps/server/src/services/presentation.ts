@@ -38,6 +38,7 @@ export function serviceExecutionView(execution: ServiceExecution) {
         startedAt,
         endedAt,
         terminateEventId,
+        errorEventId,
         boundaryEventId,
       }) => ({
         id,
@@ -45,6 +46,7 @@ export function serviceExecutionView(execution: ServiceExecution) {
         createdAt,
         ...(startedAt === undefined ? {} : { startedAt }),
         ...(endedAt === undefined ? {} : { endedAt }),
+        ...(errorEventId === undefined ? {} : { errorEventId }),
         ...(terminateEventId === undefined ? {} : { terminateEventId }),
         ...(boundaryEventId === undefined ? {} : { boundaryEventId }),
       }),

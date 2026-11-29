@@ -20,7 +20,12 @@ export interface CheckStep {
     | "round-opened"
     | "round-published"
     | "scope-entered"
-    | "scope-completed";
+    | "scope-completed"
+    | "error-caught"
+    | "error-unhandled";
+  readonly errorCode?: string;
+  readonly handlerElementId?: string;
+  readonly handlerVersionId?: string;
   readonly reviewCount?: number;
   readonly approvals?: number;
 }
@@ -98,6 +103,13 @@ export function compile(model: BpmnModel, liveTokenLimit: number): Program {
   };
 }
 
+interface ErrorHandler {
+  readonly eventId: string;
+  readonly waiting: string;
+  readonly flow: BpmnFlow;
+  readonly clearPlaces: ReadonlySet<string>;
+}
+
 interface Compilation {
   readonly places: string[];
   readonly actions: Map<string, Action>;
@@ -114,10 +126,13 @@ function compileScope(
   scopeId?: string,
   depth = 0,
   ownerExit?: { readonly waiting: string; readonly outputs: readonly string[] },
+  errorHandlers: ReadonlyMap<string, ErrorHandler> = new Map(),
+  rootPlaces?: ReadonlySet<string>,
 ): boolean {
   const { places, actions, transitions, liveTokenLimit } = compilation;
   const firstScopePlace = places.length;
   const scopePlacesToClear = new Set<string>();
+  const allPlaces = rootPlaces ?? scopePlacesToClear;
   let domainComplete = true;
   const incoming = groupFlows(scope.flows, "target");
   const outgoing = groupFlows(scope.flows, "source");
@@ -187,13 +202,45 @@ function compileScope(
           ...detail,
         },
         abstract,
-        endsPath,
+        endsPath: endsPath || detail.outcome === "error-unhandled",
         emptyPlaces,
         clearPlaces,
       });
     }
 
-    if (node.kind === "boundaryTimer") return;
+    if (node.kind === "boundaryTimer" || node.kind === "boundaryError") return;
+    if (node.kind === "errorEnd") {
+      const handler = errorHandlers.get(node.errorCode);
+      if (handler === undefined)
+        add(
+          inputs,
+          [],
+          {
+            outcome: "error-unhandled",
+            errorCode: node.errorCode,
+          },
+          false,
+          elementId,
+          [],
+          allPlaces,
+        );
+      else
+        add(
+          [...inputs, handler.waiting],
+          [flowPlace(handler.flow)],
+          {
+            outcome: "error-caught",
+            errorCode: node.errorCode,
+            handlerElementId: handler.eventId,
+            flowId: handler.flow.id,
+          },
+          false,
+          elementId,
+          [],
+          handler.clearPlaces,
+        );
+      return;
+    }
     if (node.kind === "terminateEnd") {
       if (ownerExit === undefined)
         throw new TypeError("Terminate End Event requires a scope");
@@ -232,12 +279,37 @@ function compileScope(
         [waiting],
       );
       const firstChildPlace = places.length;
-      domainComplete =
-        compileScope(node.scope, compilation, childEntry, node.id, depth + 1, {
+      const interruptedPlaces = new Set<string>();
+      const handlers = new Map(errorHandlers);
+      for (const event of scope.nodes) {
+        if (event.kind !== "boundaryError" || event.attachedTo !== node.id)
+          continue;
+        const flow = outgoing.get(event.id)?.[0];
+        if (flow === undefined)
+          throw new TypeError("Error Boundary Event requires an outgoing flow");
+        handlers.set(event.errorCode, {
+          eventId: event.id,
           waiting,
-          outputs,
-        }) && domainComplete;
+          flow,
+          clearPlaces: interruptedPlaces,
+        });
+      }
+      domainComplete =
+        compileScope(
+          node.scope,
+          compilation,
+          childEntry,
+          node.id,
+          depth + 1,
+          {
+            waiting,
+            outputs,
+          },
+          handlers,
+          allPlaces,
+        ) && domainComplete;
       const childPlaces = places.slice(firstChildPlace);
+      for (const place of childPlaces) interruptedPlaces.add(place);
       const timer = timers.get(node.id);
       if (timer !== undefined) {
         const timeout = outgoing.get(timer.id)?.[0];

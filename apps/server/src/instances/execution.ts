@@ -37,6 +37,7 @@ import { applyResult, canonicalData, subProcessPath } from "./data.ts";
 import type {
   CallEvent,
   InstanceIssue,
+  ModeledErrorEvent,
   ProcessInstance,
 } from "./repository.ts";
 
@@ -309,18 +310,28 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
   const {
     eventId,
     boundaryDueAt,
+    errorThrowNodeId,
     withdrawnTimers,
     withdrawnScopeTimers,
     withdrawnActivities,
   } = termination;
   const bpmnEventId = splitCalledElementId(eventId)?.elementId ?? eventId;
   const cause =
-    boundaryDueAt === undefined
-      ? { terminateEventId: bpmnEventId }
-      : {
-          boundaryEventId: bpmnEventId,
-          dueAt: new Date(boundaryDueAt).toISOString(),
-        };
+    errorThrowNodeId !== undefined
+      ? {
+          errorEventId:
+            splitCalledElementId(errorThrowNodeId)?.elementId ??
+            errorThrowNodeId,
+          ...(errorThrowNodeId === eventId
+            ? {}
+            : { boundaryEventId: bpmnEventId }),
+        }
+      : boundaryDueAt === undefined
+        ? { terminateEventId: bpmnEventId }
+        : {
+            boundaryEventId: bpmnEventId,
+            dueAt: new Date(boundaryDueAt).toISOString(),
+          };
   for (const timer of [...withdrawnTimers, ...withdrawnScopeTimers]) {
     if (tx.timers === undefined)
       throw new TypeError("Workflow timer requires a timer table");
@@ -407,6 +418,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   const terminations =
     initialTermination === undefined ? [] : [initialTermination];
   const callHistory = [...(record.callHistory ?? [])];
+  const modeledErrors: ModeledErrorEvent[] = [...(record.modeledErrors ?? [])];
   const at = new Date(now).toISOString();
   function recordCall(event: CallEvent["event"], call: WorkflowCallExecution) {
     const { node, version: caller } = findElement(call.nodeId);
@@ -435,6 +447,42 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       },
     });
     if (next.instance === instance) break;
+    if (next.modeledError !== undefined) {
+      const {
+        throwNodeId,
+        errorCode,
+        scopeExecutionId,
+        handlerNodeId,
+        handlerExecutionId,
+      } = next.modeledError;
+      const source = findElement(throwNodeId);
+      if (source.node?.kind !== "errorEnd")
+        throw new TypeError("Missing Error End Event for history");
+      const scopePath = subProcessPath(instance, scopeExecutionId);
+      const catcher =
+        handlerNodeId === undefined ? undefined : findElement(handlerNodeId);
+      if (
+        catcher !== undefined &&
+        (catcher.node?.kind !== "boundaryError" ||
+          handlerExecutionId === undefined)
+      )
+        throw new TypeError("Missing Error Boundary Event for history");
+      modeledErrors.push({
+        at,
+        errorCode,
+        source: { bpmnElementId: source.node.id, versionId: source.version.id },
+        ...(scopePath === undefined ? {} : { scopePath }),
+        ...(catcher?.node === undefined || handlerExecutionId === undefined
+          ? {}
+          : {
+              handler: {
+                bpmnElementId: catcher.node.id,
+                versionId: catcher.version.id,
+                callExecutionId: handlerExecutionId,
+              },
+            }),
+      });
+    }
     instance = next.instance;
     if (next.termination !== undefined) {
       terminations.push(next.termination);
@@ -582,6 +630,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     ...current,
     updatedAt,
     ...(callHistory.length === 0 ? {} : { callHistory }),
+    ...(modeledErrors.length === 0 ? {} : { modeledErrors }),
     ...(fieldVersions === undefined
       ? {}
       : {
@@ -594,7 +643,12 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
             }),
           ),
         }),
-    status: instance.status === "completed" ? "completed" : "active",
+    status:
+      instance.failure?.code === "unhandled-bpmn-error"
+        ? "failed"
+        : instance.status === "completed"
+          ? "completed"
+          : "active",
     workflowSnapshot: instance.snapshot(),
     issues:
       instance.failure === undefined

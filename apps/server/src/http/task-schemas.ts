@@ -109,6 +109,7 @@ const taskEventFields = {
   taskId: Schema.optionalKey(Schema.String),
   boundaryEventId: Schema.optionalKey(Schema.String),
   terminateEventId: Schema.optionalKey(Schema.String),
+  errorEventId: Schema.optionalKey(Schema.String),
   scopePath,
   result: Schema.optionalKey(wireData),
 };
@@ -141,6 +142,7 @@ const serviceAttemptFields = {
   startedAt: Schema.optionalKey(Schema.String),
   endedAt: Schema.optionalKey(Schema.String),
   terminateEventId: Schema.optionalKey(Schema.String),
+  errorEventId: Schema.optionalKey(Schema.String),
   boundaryEventId: Schema.optionalKey(Schema.String),
 };
 

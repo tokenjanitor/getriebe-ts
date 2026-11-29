@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 
 const namespace = "process-instances";
-export type InstanceStatus = "active" | "completed";
+export type InstanceStatus = "active" | "completed" | "failed";
 export type InstanceData = Readonly<Record<string, EncodedProcessValue>>;
 
 export type SubProcessPath = readonly {
@@ -43,6 +43,21 @@ export interface CallEvent {
   readonly at: string;
 }
 
+export interface ModeledErrorEvent {
+  readonly at: string;
+  readonly errorCode: string;
+  readonly source: {
+    readonly bpmnElementId: string;
+    readonly versionId: string;
+  };
+  readonly scopePath?: SubProcessPath;
+  readonly handler?: {
+    readonly bpmnElementId: string;
+    readonly versionId: string;
+    readonly callExecutionId: string;
+  };
+}
+
 export interface ProcessInstance {
   readonly id: string;
   readonly modelId: string;
@@ -58,6 +73,7 @@ export interface ProcessInstance {
   readonly issues: readonly InstanceIssue[];
   readonly decisionHistory?: readonly DecisionEvent[];
   readonly callHistory?: readonly CallEvent[];
+  readonly modeledErrors?: readonly ModeledErrorEvent[];
 }
 
 type JsonRecord = { readonly [key: string]: JsonValue };
@@ -123,25 +139,63 @@ function readDecisionEvent(value: JsonValue): DecisionEvent {
     value;
   const event = { executionId, bpmnElementId, decisionTableId, ruleId, at };
   if (scopePath === undefined) return event;
-  if (!Array.isArray(scopePath))
-    throw new TypeError("Invalid stored decision scope");
+  return { ...event, scopePath: readScopePath(scopePath) };
+}
+
+function readScopePath(value: JsonValue): SubProcessPath {
+  if (!Array.isArray(value))
+    throw new TypeError("Invalid stored execution scope");
+  return value.map((scope) => {
+    if (
+      !isRecord(scope) ||
+      typeof scope.id !== "string" ||
+      typeof scope.bpmnElementId !== "string"
+    )
+      throw new TypeError("Invalid stored execution scope");
+    return {
+      id: scope.id,
+      bpmnElementId: scope.bpmnElementId,
+      ...(typeof scope.targetVersionId === "string"
+        ? { targetVersionId: scope.targetVersionId }
+        : {}),
+    };
+  });
+}
+
+function readModeledError(value: JsonValue): ModeledErrorEvent {
+  if (!isRecord(value)) throw new TypeError("Invalid stored BPMN Error");
+  const { at, errorCode, source, scopePath, handler } = value;
+  if (
+    typeof at !== "string" ||
+    typeof errorCode !== "string" ||
+    errorCode.trim() === "" ||
+    !isRecord(source) ||
+    typeof source.bpmnElementId !== "string" ||
+    typeof source.versionId !== "string" ||
+    (handler !== undefined &&
+      (!isRecord(handler) ||
+        typeof handler.bpmnElementId !== "string" ||
+        typeof handler.versionId !== "string" ||
+        typeof handler.callExecutionId !== "string"))
+  )
+    throw new TypeError("Invalid stored BPMN Error");
   return {
-    ...event,
-    scopePath: scopePath.map((scope) => {
-      if (
-        !isRecord(scope) ||
-        typeof scope.id !== "string" ||
-        typeof scope.bpmnElementId !== "string"
-      )
-        throw new TypeError("Invalid stored decision scope");
-      return {
-        id: scope.id,
-        bpmnElementId: scope.bpmnElementId,
-        ...(typeof scope.targetVersionId === "string"
-          ? { targetVersionId: scope.targetVersionId }
-          : {}),
-      };
-    }),
+    at,
+    errorCode,
+    source: {
+      bpmnElementId: source.bpmnElementId,
+      versionId: source.versionId,
+    },
+    ...(scopePath === undefined ? {} : { scopePath: readScopePath(scopePath) }),
+    ...(handler === undefined
+      ? {}
+      : {
+          handler: {
+            bpmnElementId: handler.bpmnElementId as string,
+            versionId: handler.versionId as string,
+            callExecutionId: handler.callExecutionId as string,
+          },
+        }),
   };
 }
 
@@ -194,6 +248,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     issues,
     decisionHistory,
     callHistory,
+    modeledErrors,
   } = value;
   if (
     typeof modelId !== "string" ||
@@ -201,7 +256,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     typeof startedBy !== "string" ||
     typeof createdAt !== "string" ||
     typeof updatedAt !== "string" ||
-    (status !== "active" && status !== "completed") ||
+    (status !== "active" && status !== "completed" && status !== "failed") ||
     typeof workflowSnapshot !== "string" ||
     !isRecord(data) ||
     typeof dataVersion !== "number" ||
@@ -209,7 +264,8 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     dataVersion < 0 ||
     !Array.isArray(issues) ||
     (decisionHistory !== undefined && !Array.isArray(decisionHistory)) ||
-    (callHistory !== undefined && !Array.isArray(callHistory))
+    (callHistory !== undefined && !Array.isArray(callHistory)) ||
+    (modeledErrors !== undefined && !Array.isArray(modeledErrors))
   ) {
     throw new TypeError("Invalid stored process instance");
   }
@@ -256,6 +312,9 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     ...(decisionHistory === undefined
       ? {}
       : { decisionHistory: decisionHistory.map(readDecisionEvent) }),
+    ...(modeledErrors === undefined
+      ? {}
+      : { modeledErrors: modeledErrors.map(readModeledError) }),
   };
 }
 
@@ -276,10 +335,27 @@ export const listProcessInstances = Effect.fn("Instances.listProcessInstances")(
 
 export const saveProcessInstance = Effect.fn("Instances.saveProcessInstance")(
   function* (tx: StorageTransaction, instance: ProcessInstance) {
-    const { id, issues, decisionHistory, callHistory, ...record } = instance;
+    const {
+      id,
+      issues,
+      decisionHistory,
+      callHistory,
+      modeledErrors,
+      ...record
+    } = instance;
     yield* tx.put(namespace, id, {
       ...record,
       issues: issues.map((issue) => ({ ...issue })),
+      ...(modeledErrors === undefined
+        ? {}
+        : {
+            modeledErrors: modeledErrors.map(({ scopePath, ...event }) => ({
+              ...event,
+              ...(scopePath === undefined
+                ? {}
+                : { scopePath: scopePath.map((scope) => ({ ...scope })) }),
+            })),
+          }),
       ...(callHistory === undefined
         ? {}
         : { callHistory: callHistory.map((event) => ({ ...event })) }),

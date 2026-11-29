@@ -49,6 +49,7 @@ type EventContent = EventOrigin & {
   readonly taskId?: string;
   readonly boundaryEventId?: string;
   readonly terminateEventId?: string;
+  readonly errorEventId?: string;
   readonly scopePath?: SubProcessPath;
 };
 
