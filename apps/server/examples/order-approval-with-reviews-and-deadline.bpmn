@@ -106,9 +106,9 @@
           <bpmn:outputDataItem id="localReviewVote" name="reviewVote" itemSubjectRef="ReviewVote" />
         </bpmn:multiInstanceLoopCharacteristics>
       </bpmn:userTask>
-      <bpmn:serviceTask id="evaluateReview" name="Evaluate votes" getriebe:handler="all-reviews-approved">
+      <bpmn:scriptTask id="evaluateReview" name="Evaluate votes" scriptFormat="application/vnd.getriebe.expression-v1">
         <bpmn:ioSpecification>
-          <bpmn:dataInput id="evaluateVotes" name="votes" itemSubjectRef="ReviewVotes" isCollection="true" />
+          <bpmn:dataInput id="evaluateVotes" name="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
           <bpmn:dataOutput id="evaluateApproved" name="approved" itemSubjectRef="ReviewDecisionType" />
           <bpmn:inputSet><bpmn:dataInputRefs>evaluateVotes</bpmn:dataInputRefs></bpmn:inputSet>
           <bpmn:outputSet><bpmn:dataOutputRefs>evaluateApproved</bpmn:dataOutputRefs></bpmn:outputSet>
@@ -119,7 +119,8 @@
         <bpmn:dataOutputAssociation>
           <bpmn:sourceRef>evaluateApproved</bpmn:sourceRef><bpmn:targetRef>approved</bpmn:targetRef>
         </bpmn:dataOutputAssociation>
-      </bpmn:serviceTask>
+      <bpmn:script>all(reviewVotes)</bpmn:script>
+      </bpmn:scriptTask>
       <bpmn:endEvent id="roundCompleted" />
       <bpmn:sequenceFlow id="startDecision" sourceRef="roundStarted" targetRef="determineReviews" />
       <bpmn:sequenceFlow id="startReviews" sourceRef="determineReviews" targetRef="reviewOrder" />
