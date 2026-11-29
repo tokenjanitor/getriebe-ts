@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { BpmnScope } from "@getriebe/bpmn";
+import { type BpmnScope, findBpmnNode } from "@getriebe/bpmn";
 import {
   decodeProcessData,
   type ProcessData,
@@ -17,13 +17,25 @@ import { type StoredModelVersion, startFields } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import { openServiceTask } from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
-import { canonicalData } from "./data.ts";
+import { applyResult, canonicalData, subProcessPath } from "./data.ts";
 import type { InstanceIssue, ProcessInstance } from "./repository.ts";
 
 function compileScope(scope: BpmnScope): WorkflowScope {
   const nodes = scope.nodes.map((node): WorkflowNode => {
     if (node.kind === "subProcess")
       return { id: node.id, kind: node.kind, scope: compileScope(node.scope) };
+    if (node.kind === "businessRuleTask") {
+      return {
+        id: node.id,
+        kind: node.kind,
+        decision: {
+          tableId: node.decision.id,
+          inputField: node.inputs[0].source,
+          outputField: node.outputs[0].target,
+          rules: node.decision.rules,
+        },
+      };
+    }
     if (node.kind === "userTask" || node.kind === "serviceTask") {
       return {
         id: node.id,
@@ -131,6 +143,14 @@ function executionIssue(
         lastOccurredAt,
         bpmnElementId: failure.nodeId,
       };
+    case "invalid-decision-input":
+      return {
+        type,
+        title: "Decision evaluation failed",
+        detail: failure.message,
+        lastOccurredAt,
+        bpmnElementId: failure.nodeId,
+      };
     case "invalid-multi-instance-input":
       return {
         type,
@@ -154,19 +174,58 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   }
 
   const workflow = compileVersion(version);
-  const data = decodeProcessData(version.definition.fields, record.data);
+  let current = record;
+  let data = decodeProcessData(version.definition.fields, current.data);
   const now = yield* Clock.currentTimeMillis;
   let instance = workflow.restore(record.workflowSnapshot);
   while (instance.status === "running") {
     const next = yield* Effect.try({
-      try: () => workflow.advance(instance, data, { now }).instance,
+      try: () => workflow.advance(instance, data, { now }),
       catch: (cause) => {
         if (cause instanceof WorkflowTimeError) return new DeadlineOutOfRange();
         throw cause;
       },
     });
-    if (next === instance) break;
-    instance = next;
+    if (next.instance === instance) break;
+    instance = next.instance;
+    if (next.decision !== undefined) {
+      const { executionId, nodeId, ruleId, tableId, scopeExecutionId } =
+        next.decision;
+      const node = findBpmnNode(version.definition, nodeId);
+      if (node?.kind !== "businessRuleTask")
+        throw new TypeError(
+          "Decision execution does not match the published model",
+        );
+      const [port] = node.outputs;
+      const value = next.dataUpdates?.[port.target];
+      if (value?.kind !== "string-list")
+        throw new TypeError("Decision execution did not produce a string list");
+      current = applyResult(
+        current,
+        node.outputs,
+        canonicalData({ [port.name]: value }),
+        workflow,
+        instance,
+        scopeExecutionId,
+      );
+      instance = workflow.restore(current.workflowSnapshot);
+      data = decodeProcessData(version.definition.fields, current.data);
+      const path = subProcessPath(instance, scopeExecutionId);
+      current = {
+        ...current,
+        decisionHistory: [
+          ...(current.decisionHistory ?? []),
+          {
+            executionId,
+            bpmnElementId: nodeId,
+            decisionTableId: tableId,
+            ruleId,
+            at: new Date(now).toISOString(),
+            ...(path === undefined ? {} : { scopePath: path }),
+          },
+        ],
+      };
+    }
   }
   const userTasks = new Map<
     string,
@@ -176,7 +235,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     if (activity.kind === "userTask") {
       const activate = yield* prepareUserTask(
         tx,
-        record,
+        current,
         version,
         instance,
         activity,
@@ -189,12 +248,12 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       const activate = userTasks.get(activity.id);
       if (activate !== undefined) yield* activate;
     } else if (activity.kind === "serviceTask")
-      yield* openServiceTask(tx, record, version, instance, activity);
+      yield* openServiceTask(tx, current, version, instance, activity);
   }
 
   const updatedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
   return {
-    ...record,
+    ...current,
     updatedAt,
     status: instance.status === "completed" ? "completed" : "active",
     workflowSnapshot: instance.snapshot(),

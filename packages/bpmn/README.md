@@ -94,6 +94,41 @@ The fixture can be validated with
 Place the five XSD files listed in the normative machine-readable documents
 in the same directory. [OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents)
 
+## Embedded decision tables
+
+The `business-rule-task` capability covers a BPMN Business Rule Task with
+one embedded DMN 1.3 decision table. Store the complete DMN document as the
+text body of `getriebe:decisionTable` under the task's BPMN
+`extensionElements`. XML-escaped text and CDATA are equivalent. The
+extension uses the Getriebe BPMN extension namespace documented above.
+The Business Rule Task, I/O specification, and direct data associations
+use BPMN elements.
+
+Declare one decimal input port and one string-list output port. The DMN
+input expression is the input port's name and has type `number`. The DMN
+output name matches the output port's name and refers to a local DMN item
+definition with `typeRef` set to `string` and `isCollection` set to
+`true`. The model contains a single identified table with the Unique hit
+policy and identified rules. Each input cell is a one-sided comparison or
+a bounded interval with fixed decimal bounds. The intervals must cover the
+decimal domain without intersecting. Each output cell is a literal list of
+strings. An invalid cell or conflicting interval identifies its rule in the
+task diagnostic.
+
+The [minimal fixture](fixtures/business-rule-task.bpmn) contains the
+extension, table, and bindings. From the repository root, use the normative
+schema sets in separate directories and validate both documents.
+
+```sh
+fixture=packages/bpmn/fixtures/business-rule-task.bpmn
+xmllint --nonet --noout --schema "$bpmn_schema_dir/BPMN20.xsd" "$fixture"
+xmllint --xpath 'string(//*[local-name()="decisionTable"])' "$fixture" |
+  xmllint --nonet --noout --schema "$dmn_schema_dir/DMN13.xsd" -
+```
+
+[OMG BPMN 2.0.2 schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents)
+and [OMG DMN 1.3 schemas](https://www.omg.org/spec/DMN/1.3/About-DMN#Normative-Machine-Readable-Documents).
+
 The XML boundary rejects malformed XML and document type declarations. The
 input is limited to 1,000,000 UTF-16 code units and 4,096 XML elements.
 Models above 512 workflow nodes are rejected with a structural check

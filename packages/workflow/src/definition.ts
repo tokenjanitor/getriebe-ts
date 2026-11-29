@@ -1,9 +1,12 @@
 import {
   type CompiledExpression,
   compileExpression,
+  type DecisionRule,
+  validateDecisionCoverage,
 } from "@getriebe/expressions";
 import type { NetDefinition, TransitionDefinition } from "@getriebe/petri";
 import {
+  decodeProcessValue,
   MAX_TIMER_DURATION_MS,
   type ValueKind,
 } from "@getriebe/process-values";
@@ -28,6 +31,13 @@ export interface ParallelMultiInstance {
   readonly roleByItem: Readonly<Record<string, string>>;
 }
 
+export interface WorkflowDecisionTable {
+  readonly tableId: string;
+  readonly inputField: string;
+  readonly outputField: string;
+  readonly rules: readonly DecisionRule[];
+}
+
 interface FlowNode {
   readonly id: string;
   readonly requiredInputs?: readonly string[];
@@ -46,6 +56,10 @@ export type WorkflowNode = FlowNode &
           | "xor"
           | "and"
           | WorkflowActivityKind;
+      }
+    | {
+        readonly kind: "businessRuleTask";
+        readonly decision: WorkflowDecisionTable;
       }
     | {
         readonly kind: "subProcess";
@@ -135,6 +149,13 @@ export function isActivityKind(
 }
 
 type Step =
+  | {
+      readonly kind: "decision";
+      readonly nodeId: string;
+      readonly inputPlace: string;
+      readonly transitionId: string;
+      readonly decision: WorkflowDecisionTable;
+    }
   | {
       readonly kind: "fire";
       readonly nodeId: string;
@@ -334,6 +355,7 @@ function compileScope(
       kind !== "and" &&
       kind !== "boundaryTimer" &&
       kind !== "subProcess" &&
+      kind !== "businessRuleTask" &&
       !isActivityKind(kind)
     ) {
       throw new WorkflowDefinitionError(
@@ -646,6 +668,17 @@ function compileScope(
         transitionId: addTransition([waiting], outputs),
         emptyPlaces: childPlaces,
       });
+    } else if (node.kind === "businessRuleTask") {
+      const inputPlace = inputs[0];
+      if (inputPlace === undefined)
+        throw new Error("Business Rule Task has no incoming flow");
+      steps.push({
+        kind: "decision",
+        nodeId,
+        inputPlace,
+        transitionId: addTransition(inputs, outputs),
+        decision: compileDecision(node.decision, fields, nodeId),
+      });
     } else if (node.kind === "xor" && outgoing.length > 1) {
       const cases: { transitionId: string; condition: CompiledExpression }[] =
         [];
@@ -711,4 +744,57 @@ function compileScope(
     }
   }
   return [...places, ...loopPlaces, ...activityPlaces];
+}
+
+function compileDecision(
+  decision: WorkflowDecisionTable,
+  fields: Readonly<Record<string, ValueKind>>,
+  nodeId: string,
+): WorkflowDecisionTable {
+  try {
+    validateId(decision.tableId);
+    if (
+      fields[decision.inputField] !== "decimal" ||
+      fields[decision.outputField] !== "string-list" ||
+      decision.rules.length === 0
+    )
+      throw new TypeError(
+        "A decision requires a bound decimal, a bound string list and at least one rule",
+      );
+    const ids = new Set<string>();
+    const rules = decision.rules.map(({ id, lower, upper, output }) => {
+      validateId(id);
+      if (ids.has(id)) throw new TypeError(`Duplicate decision rule ID ${id}`);
+      ids.add(id);
+      return {
+        id,
+        ...(lower === undefined
+          ? {}
+          : {
+              lower: {
+                value: decodeProcessValue("decimal", lower.value.value),
+                inclusive: lower.inclusive,
+              },
+            }),
+        ...(upper === undefined
+          ? {}
+          : {
+              upper: {
+                value: decodeProcessValue("decimal", upper.value.value),
+                inclusive: upper.inclusive,
+              },
+            }),
+        output: decodeProcessValue("string-list", output).value,
+      };
+    });
+    validateDecisionCoverage(rules);
+    return { ...decision, rules };
+  } catch (cause) {
+    throw new WorkflowDefinitionError(
+      "invalid-activity",
+      cause instanceof Error ? cause.message : "Invalid Business Rule Task",
+      nodeId,
+      { cause },
+    );
+  }
 }

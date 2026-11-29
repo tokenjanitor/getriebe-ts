@@ -1,4 +1,7 @@
-import type { CompiledExpression } from "@getriebe/expressions";
+import {
+  type CompiledExpression,
+  matchesInterval,
+} from "@getriebe/expressions";
 import {
   type Marking,
   PetriNet,
@@ -7,11 +10,13 @@ import {
 } from "@getriebe/petri";
 import {
   decodeProcessData,
+  decodeProcessValue,
   type EncodedProcessValue,
   encodeProcessValue,
   MAX_UTC_TIMESTAMP_MS,
   MIN_UTC_TIMESTAMP_MS,
   type ProcessData,
+  ValueError,
   type ValueKind,
 } from "@getriebe/process-values";
 import {
@@ -32,6 +37,7 @@ export type {
   ParallelMultiInstance,
   SequenceFlow,
   WorkflowActivityKind,
+  WorkflowDecisionTable,
   WorkflowDefinition,
   WorkflowDefinitionErrorCode,
   WorkflowExpression,
@@ -47,7 +53,10 @@ export type WorkflowFailure =
       readonly nodeId: string;
     }
   | {
-      readonly code: "condition-error" | "invalid-multi-instance-input";
+      readonly code:
+        | "condition-error"
+        | "invalid-multi-instance-input"
+        | "invalid-decision-input";
       readonly nodeId: string;
       readonly message: string;
     };
@@ -211,6 +220,14 @@ class WorkflowInstance {
 
 export type { WorkflowInstance };
 
+export interface WorkflowDecision {
+  readonly executionId: string;
+  readonly nodeId: string;
+  readonly tableId: string;
+  readonly ruleId: string;
+  readonly scopeExecutionId?: string;
+}
+
 export interface WorkflowAdvance {
   readonly instance: WorkflowInstance;
   readonly executedNodeId?: string;
@@ -218,6 +235,7 @@ export interface WorkflowAdvance {
   readonly activatedActivities?: readonly WorkflowActivity[];
   readonly completedActivity?: WorkflowActivity;
   readonly dataUpdates?: ProcessData;
+  readonly decision?: WorkflowDecision;
 }
 
 export type WorkflowTimerResult =
@@ -279,7 +297,8 @@ function restoreProgress(value: unknown): Progress {
       }
       if (
         (value.failure.code === "condition-error" ||
-          value.failure.code === "invalid-multi-instance-input") &&
+          value.failure.code === "invalid-multi-instance-input" ||
+          value.failure.code === "invalid-decision-input") &&
         typeof value.failure.nodeId === "string" &&
         typeof value.failure.message === "string"
       ) {
@@ -389,17 +408,23 @@ export class Workflow {
       }
       const scopeNodeId = this.#scopeByNode.get(step.nodeId);
       let data = rootData;
+      let scopeExecutionId: string | undefined;
       if (scopeNodeId !== undefined) {
         const scope = instance.scopeExecutions.find(
           ({ nodeId }) => nodeId === scopeNodeId,
         );
         if (scope === undefined) continue;
+        scopeExecutionId = scope.id;
         const present = scopedInputs.get(scope.id);
         if (present !== undefined) data = present;
         else {
           data = this.#visibleScopeData(instance, scope, rootData);
           scopedInputs.set(scope.id, data);
         }
+      }
+      if (step.kind === "decision") {
+        if (!enabled.has(step.transitionId)) continue;
+        return this.#decide(state, step, data, scopeExecutionId);
       }
       if (step.kind === "fire") {
         if (!enabled.has(step.transitionId)) continue;
@@ -506,6 +531,60 @@ export class Workflow {
     }
     if (waitingForInput || instance.activities.length > 0) return { instance };
     return this.#fail(state, { code: "deadlock" });
+  }
+
+  #decide(
+    state: State,
+    step: Extract<CompiledDefinition["steps"][number], { kind: "decision" }>,
+    data: ProcessData,
+    scopeExecutionId: string | undefined,
+  ): WorkflowAdvance {
+    const { nodeId, decision, inputPlace, transitionId } = step;
+    const { inputField, rules, outputField, tableId } = decision;
+    const input = Object.hasOwn(data, inputField)
+      ? data[inputField]
+      : undefined;
+    const invalid = () =>
+      this.#fail(state, {
+        code: "invalid-decision-input",
+        nodeId,
+        message: `Expected a valid decimal in field ${inputField}`,
+      });
+    if (input?.kind !== "decimal") return invalid();
+    let rule: (typeof rules)[number] | undefined;
+    try {
+      const value = decodeProcessValue("decimal", input.value);
+      rule = rules.find((entry) => matchesInterval(value, entry));
+    } catch (cause) {
+      if (cause instanceof ValueError) return invalid();
+      throw cause;
+    }
+    if (rule === undefined) return invalid();
+    const token = state.marking.tokens(inputPlace)[0];
+    if (token === undefined)
+      return this.#fail(state, { code: "firing-rejected", nodeId });
+    const fired = this.#fire(
+      state,
+      nodeId,
+      transitionId,
+      state.loopIterations,
+      true,
+      [{ place: inputPlace, tokens: [token] }],
+    );
+    if (fired.instance.status === "failed") return fired;
+    return {
+      ...fired,
+      dataUpdates: {
+        [outputField]: { kind: "string-list", value: rule.output },
+      },
+      decision: {
+        executionId: activityId(token),
+        nodeId,
+        tableId,
+        ruleId: rule.id,
+        ...(scopeExecutionId === undefined ? {} : { scopeExecutionId }),
+      },
+    };
   }
 
   #visibleScopeData(

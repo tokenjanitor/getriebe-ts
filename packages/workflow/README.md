@@ -85,6 +85,21 @@ A `userTask` or `serviceTask` node requires an explicit companion to carry out i
 
 The companion records and completes a specific occurrence with `completeActivity(instance, id)`. Unknown, stale or terminal occurrences raise `WorkflowActivityError`. After completion the caller can advance with updated process data, including the result of the work. A new loop iteration creates a different occurrence ID. Keep snapshots, task updates, data and audit consistent in the surrounding transaction. Roles, input/result mappings, execution attempts and external handlers belong to the surrounding composition. These boundaries support **WF-007** and **WF-008**.
 
+## Business Rule Tasks
+
+A `businessRuleTask` node binds a normalized table to one declared decimal
+`inputField` and one declared string-list `outputField`. Each rule has an ID,
+exact decimal bounds with inclusion flags, and a fixed string list. The
+selected rule, table, node, and opaque execution ID are returned in
+`advance().decision`. The corresponding output is in `advance().dataUpdates`.
+
+Apply the update to its declared field before advancing again. For a local
+field, use `writeScopeData` with its active owning scope. For a process field,
+include the update in the next call's process data. Persist the output patch,
+decision, and returned snapshot together to retain the outcome after restore.
+An invalid or missing decimal produces `invalid-decision-input` at the task
+and leaves the following step inactive.
+
 ## Interrupting User Task timers
 
 Add a `boundaryTimer` node with its own `id`, the User Task ID in `attachedTo`,

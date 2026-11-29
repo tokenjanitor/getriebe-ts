@@ -3,6 +3,7 @@ import {
   type BpmnDiagnostic,
   type BpmnModel,
   bpmnNodes,
+  checkDecisionInterchange,
   importBpmn,
 } from "@getriebe/bpmn";
 import {
@@ -59,11 +60,11 @@ function malformedXml(diagnostics: readonly BpmnDiagnostic[]): boolean {
   );
 }
 
-export function inspectModel(
+export async function inspectModel(
   xml: string,
   availableCapabilities: ReadonlySet<BpmnCapability>,
   limits?: Partial<BehaviorLimits>,
-): ModelInspection {
+): Promise<ModelInspection> {
   const imported = importBpmn(xml);
   if (imported.status === "invalid") {
     return {
@@ -82,6 +83,7 @@ export function inspectModel(
       },
     };
   }
+  const interchange = await checkDecisionInterchange(bpmnNodes(imported.model));
   const behavior = checkModelBehavior(imported.model, limits);
   const policy = deploymentDecision("valid", behavior);
   const unavailable: Diagnostic[] = imported.model.requiredCapabilities
@@ -97,8 +99,11 @@ export function inspectModel(
     status: "imported",
     model: imported.model,
     report: {
-      deployable: policy.deployable && unavailable.length === 0,
-      diagnostics: [...unavailable, ...policy.diagnostics],
+      deployable:
+        policy.deployable &&
+        unavailable.length === 0 &&
+        interchange.length === 0,
+      diagnostics: [...unavailable, ...interchange, ...policy.diagnostics],
       checkerVersion: behavior.checkerVersion,
       structure: "valid",
       behavioralChecks: behavior.behavioralChecks,

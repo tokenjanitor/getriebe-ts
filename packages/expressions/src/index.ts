@@ -12,6 +12,7 @@ import {
 } from "@getriebe/process-values";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "lezer-feel";
+import { type DecimalInterval, decimalBoundary } from "./decision-cells.js";
 
 export const EXPRESSION_LANGUAGE =
   "https://tokenjanitor.github.io/getriebe/languages/expression/v1";
@@ -501,4 +502,71 @@ export function compileExpression(request: {
     );
   }
   return { ...result, referencedFields: Object.freeze([...referencedFields]) };
+}
+
+export type { DecimalInterval, DecisionRule } from "./decision-cells.js";
+export {
+  DecisionCoverageError,
+  matchesInterval,
+  validateDecisionCoverage,
+} from "./decision-cells.js";
+
+export function readDecisionInterval(source: string): DecimalInterval {
+  const root = parseExpression(source, EXPRESSION_LANGUAGE);
+  const test = root.firstChild;
+  const interval = test?.firstChild;
+  if (
+    test?.name === "SimplePositiveUnaryTest" &&
+    interval?.name === "Interval"
+  ) {
+    const [open, lower, , upper, close] = childrenOf(interval);
+    if (
+      open &&
+      lower?.name === "NumericLiteral" &&
+      upper?.name === "NumericLiteral" &&
+      close
+    )
+      return {
+        lower: decimalBoundary(source, lower, open.name === "["),
+        upper: decimalBoundary(source, upper, close.name === "]"),
+      };
+  }
+  if (
+    test?.name === "SimplePositiveUnaryTest" &&
+    interval?.name === "CompareOp"
+  ) {
+    const number = interval.nextSibling;
+    const operator = source.slice(interval.from, interval.to);
+    if (number?.name === "NumericLiteral") {
+      if (operator === "<" || operator === "<=")
+        return { upper: decimalBoundary(source, number, operator === "<=") };
+      if (operator === ">" || operator === ">=")
+        return { lower: decimalBoundary(source, number, operator === ">=") };
+    }
+  }
+  throw new ExpressionError(
+    "unsupported_syntax",
+    "Expected an interval with fixed decimal bounds",
+    root,
+  );
+}
+
+export function readDecisionOutput(source: string): readonly string[] {
+  const root = parseExpression(source, EXPRESSION_LANGUAGE);
+  const list = root.firstChild;
+  if (list?.name === "List") {
+    const entries = childrenOf(list).slice(1, -1);
+    if (entries.every((entry) => entry.name === "StringLiteral"))
+      return decodeProcessValue(
+        "string-list",
+        entries.map((entry) =>
+          stringLiteral(source.slice(entry.from, entry.to), entry),
+        ),
+      ).value;
+  }
+  throw new ExpressionError(
+    "unsupported_syntax",
+    "Expected a literal list of strings",
+    root,
+  );
 }

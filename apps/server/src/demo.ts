@@ -73,10 +73,12 @@ export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
           );
         return {
           filename,
-          inspection: inspectModel(
-            xml,
-            registry.availableCapabilities,
-            registry.behaviorLimits,
+          inspection: yield* Effect.promise(() =>
+            inspectModel(
+              xml,
+              registry.availableCapabilities,
+              registry.behaviorLimits,
+            ),
           ),
         };
       }),

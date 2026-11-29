@@ -1,3 +1,4 @@
+import type { DecisionRule } from "@getriebe/expressions";
 import type { ValueKind } from "@getriebe/process-values";
 
 export interface BpmnExpression {
@@ -52,6 +53,12 @@ export interface BpmnScope {
   readonly fields: Readonly<Record<string, ValueKind>>;
 }
 
+export interface BpmnDecisionTable {
+  readonly id: string;
+  readonly xml: string;
+  readonly rules: readonly DecisionRule[];
+}
+
 export type BpmnNode =
   | BpmnBoundaryTimer
   | {
@@ -71,7 +78,14 @@ export type BpmnNode =
       readonly recipientField?: string;
       readonly multiInstance?: BpmnParallelMultiInstance;
     })
-  | (BpmnTask & { readonly kind: "serviceTask"; readonly handler: string });
+  | (BpmnTask & { readonly kind: "serviceTask"; readonly handler: string })
+  | {
+      readonly kind: "businessRuleTask";
+      readonly id: string;
+      readonly inputs: readonly [BpmnDataInput];
+      readonly outputs: readonly [BpmnDataOutput];
+      readonly decision: BpmnDecisionTable;
+    };
 
 export interface BpmnFlow {
   readonly id: string;
@@ -92,6 +106,7 @@ export type BpmnCapability =
   | "parallel-multi-instance"
   | "personal-assignment"
   | "service-task"
+  | "business-rule-task"
   | "typed-data"
   | "expressions";
 

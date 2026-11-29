@@ -1,3 +1,4 @@
+import { readDecisionTable } from "./decision.js";
 import { validateGraph } from "./graph.js";
 import type {
   BpmnCapability,
@@ -42,6 +43,7 @@ import {
   XSD_NAMESPACE,
 } from "./xml.js";
 
+export { checkDecisionInterchange } from "./decision-interchange.js";
 export type * from "./model.js";
 export { BPMN_NAMESPACE, EXTENSION_NAMESPACE } from "./xml.js";
 
@@ -59,6 +61,7 @@ const vertexElements = [
   "parallelGateway",
   "userTask",
   "serviceTask",
+  "businessRuleTask",
   "boundaryEvent",
   "subProcess",
 ];
@@ -189,14 +192,20 @@ function readNode(
     };
   }
   const user = bpmn(element, "userTask");
+  const rule = bpmn(element, "businessRuleTask");
   checkAttributes(element, [...common, "implementation"], issues, [
-    ...(user ? [] : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
+    ...(user || rule
+      ? []
+      : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
   ]);
   checkChildren(
     element,
     [
       ...flowNodeChildren,
-      ...taskElements,
+      ...taskElements.filter(
+        (name) => !rule || name !== "standardLoopCharacteristics",
+      ),
+      ...(rule ? ["extensionElements"] : []),
       ...(user
         ? [
             "potentialOwner",
@@ -216,8 +225,25 @@ function readNode(
       element,
     );
   }
-  const loop = readActivityLoop(element, context);
   const data = readTaskData(element, context);
+  if (rule) {
+    const decision = readDecisionTable(element, data, context);
+    const [input] = data.inputs;
+    const [output] = data.outputs;
+    return decision === undefined || input === undefined || output === undefined
+      ? undefined
+      : {
+          element,
+          node: {
+            id,
+            kind: "businessRuleTask",
+            inputs: [input],
+            outputs: [output],
+            decision,
+          },
+        };
+  }
+  const loop = readActivityLoop(element, context);
   const base = {
     id,
     inputs: data.inputs,
@@ -600,6 +626,7 @@ function collectCapabilities(
         required.add("personal-assignment");
     }
     if (node.kind === "serviceTask") required.add("service-task");
+    if (node.kind === "businessRuleTask") required.add("business-rule-task");
     if (node.kind === "boundaryTimer") {
       required.add("boundary-timer");
       required.add("expressions");

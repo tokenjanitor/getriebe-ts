@@ -19,6 +19,7 @@
   "dependencies": {
     "@getriebe/expressions": "workspace:*",
     "@getriebe/process-values": "workspace:*",
-    "@xmldom/xmldom": "0.9.12"
+    "@xmldom/xmldom": "0.9.12",
+    "dmn-moddle": "12.2.1"
   }
 }

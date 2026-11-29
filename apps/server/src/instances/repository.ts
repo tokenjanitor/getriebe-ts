@@ -23,6 +23,15 @@ export interface InstanceIssue {
   readonly serviceExecutionId?: string;
 }
 
+export interface DecisionEvent {
+  readonly executionId: string;
+  readonly bpmnElementId: string;
+  readonly decisionTableId: string;
+  readonly ruleId: string;
+  readonly at: string;
+  readonly scopePath?: SubProcessPath;
+}
+
 export interface ProcessInstance {
   readonly id: string;
   readonly modelId: string;
@@ -36,6 +45,7 @@ export interface ProcessInstance {
   readonly dataVersion: number;
   readonly fieldVersions?: Readonly<Record<string, number>>;
   readonly issues: readonly InstanceIssue[];
+  readonly decisionHistory?: readonly DecisionEvent[];
 }
 
 type JsonRecord = { readonly [key: string]: JsonValue };
@@ -87,6 +97,36 @@ function readIssue(value: JsonValue): InstanceIssue {
   };
 }
 
+function readDecisionEvent(value: JsonValue): DecisionEvent {
+  if (
+    !isRecord(value) ||
+    typeof value.executionId !== "string" ||
+    typeof value.bpmnElementId !== "string" ||
+    typeof value.decisionTableId !== "string" ||
+    typeof value.ruleId !== "string" ||
+    typeof value.at !== "string"
+  )
+    throw new TypeError("Invalid stored decision event");
+  const { executionId, bpmnElementId, decisionTableId, ruleId, at, scopePath } =
+    value;
+  const event = { executionId, bpmnElementId, decisionTableId, ruleId, at };
+  if (scopePath === undefined) return event;
+  if (!Array.isArray(scopePath))
+    throw new TypeError("Invalid stored decision scope");
+  return {
+    ...event,
+    scopePath: scopePath.map((scope) => {
+      if (
+        !isRecord(scope) ||
+        typeof scope.id !== "string" ||
+        typeof scope.bpmnElementId !== "string"
+      )
+        throw new TypeError("Invalid stored decision scope");
+      return { id: scope.id, bpmnElementId: scope.bpmnElementId };
+    }),
+  };
+}
+
 function readInstance(id: string, value: JsonValue): ProcessInstance {
   if (!isRecord(value)) throw new TypeError("Invalid stored process instance");
   const {
@@ -101,6 +141,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     dataVersion = 0,
     fieldVersions,
     issues,
+    decisionHistory,
   } = value;
   if (
     typeof modelId !== "string" ||
@@ -114,7 +155,8 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     typeof dataVersion !== "number" ||
     !Number.isSafeInteger(dataVersion) ||
     dataVersion < 0 ||
-    !Array.isArray(issues)
+    !Array.isArray(issues) ||
+    (decisionHistory !== undefined && !Array.isArray(decisionHistory))
   ) {
     throw new TypeError("Invalid stored process instance");
   }
@@ -155,6 +197,9 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
       ? {}
       : { fieldVersions: fieldVersions as Readonly<Record<string, number>> }),
     issues: issues.map(readIssue),
+    ...(decisionHistory === undefined
+      ? {}
+      : { decisionHistory: decisionHistory.map(readDecisionEvent) }),
   };
 }
 
@@ -175,10 +220,13 @@ export const listProcessInstances = Effect.fn("Instances.listProcessInstances")(
 
 export const saveProcessInstance = Effect.fn("Instances.saveProcessInstance")(
   function* (tx: StorageTransaction, instance: ProcessInstance) {
-    const { id, issues, ...record } = instance;
+    const { id, issues, decisionHistory, ...record } = instance;
     yield* tx.put(namespace, id, {
       ...record,
       issues: issues.map((issue) => ({ ...issue })),
+      ...(decisionHistory === undefined
+        ? {}
+        : { decisionHistory: decisionHistory.map((event) => ({ ...event })) }),
     });
   },
 );

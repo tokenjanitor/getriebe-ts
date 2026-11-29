@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"
+  targetNamespace="urn:getriebe:required-reviews">
+  <bpmn:itemDefinition id="OrderAmount" structureRef="xsd:decimal" />
+  <bpmn:itemDefinition id="ReviewKinds" structureRef="xsd:string" isCollection="true" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:process id="requiredReviews" name="Required reviews" isExecutable="true">
+    <bpmn:property id="amount" itemSubjectRef="OrderAmount" />
+    <bpmn:property id="reviewKinds" itemSubjectRef="ReviewKinds" />
+    <bpmn:startEvent id="submitted" />
+    <bpmn:businessRuleTask id="determineReviews" name="Determine required reviews">
+      <bpmn:extensionElements>
+        <getriebe:decisionTable><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+  id="requiredReviewsDefinitions" name="Required reviews" namespace="urn:getriebe:required-reviews:dmn">
+  <itemDefinition id="reviewKindList" name="ReviewKindList" isCollection="true">
+    <typeRef>string</typeRef>
+  </itemDefinition>
+  <decision id="requiredReviewsDecision" name="Determine required reviews">
+    <decisionTable id="requiredReviewsTable" hitPolicy="UNIQUE">
+      <input id="amountColumn" label="Order amount">
+        <inputExpression id="amountExpression" typeRef="number"><text>amount</text></inputExpression>
+      </input>
+      <output id="reviewKindsColumn" name="reviewKinds" typeRef="ReviewKindList" />
+      <rule id="standardReviews">
+        <inputEntry id="standardRange"><text>&lt; 10000</text></inputEntry>
+        <outputEntry id="standardList"><text>["budget", "einkauf"]</text></outputEntry>
+      </rule>
+      <rule id="extendedReviews">
+        <inputEntry id="extendedRange"><text>&gt;= 10000</text></inputEntry>
+        <outputEntry id="extendedList"><text>["budget", "einkauf", "compliance"]</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>
+]]></getriebe:decisionTable>
+      </bpmn:extensionElements>
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="amountIn" name="amount" itemSubjectRef="OrderAmount" />
+        <bpmn:dataOutput id="kindsOut" name="reviewKinds" itemSubjectRef="ReviewKinds" />
+        <bpmn:inputSet><bpmn:dataInputRefs>amountIn</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>kindsOut</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>amountIn</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>kindsOut</bpmn:sourceRef><bpmn:targetRef>reviewKinds</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:businessRuleTask>
+    <bpmn:userTask id="readReviews" name="Read required reviews">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="reviewKindsIn" name="reviewKinds" itemSubjectRef="ReviewKinds" />
+        <bpmn:inputSet><bpmn:dataInputRefs>reviewKindsIn</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet />
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>reviewKinds</bpmn:sourceRef><bpmn:targetRef>reviewKindsIn</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>requester</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="done" />
+    <bpmn:sequenceFlow id="decide" sourceRef="submitted" targetRef="determineReviews" />
+    <bpmn:sequenceFlow id="read" sourceRef="determineReviews" targetRef="readReviews" />
+    <bpmn:sequenceFlow id="finish" sourceRef="readReviews" targetRef="done" />
+  </bpmn:process>
+</bpmn:definitions>

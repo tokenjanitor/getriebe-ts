@@ -379,7 +379,9 @@ export function modelHandlers(
     const xml = yield* httpEffect(() => readXml(request));
     yield* asModelManager(request, () => Effect.void);
     // Keep potentially expensive parsing and checking outside the write tx.
-    const inspection = inspectModel(xml, availableCapabilities, behaviorLimits);
+    const inspection = yield* Effect.promise(() =>
+      inspectModel(xml, availableCapabilities, behaviorLimits),
+    );
     if (inspection.status === "rejected") {
       return {
         malformed: inspection.malformed,

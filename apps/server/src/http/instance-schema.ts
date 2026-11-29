@@ -32,10 +32,27 @@ export const instanceSummaryBody = Schema.Struct(instanceFields);
 
 export const processData = wireData;
 
+const decisionEventBody = Schema.Struct({
+  executionId: Schema.String,
+  bpmnElementId: Schema.String,
+  decisionTableId: Schema.String,
+  ruleId: Schema.String,
+  at: Schema.String,
+  scopePath: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        bpmnElementId: Schema.String,
+      }),
+    ),
+  ),
+});
+
 export const instanceDetailBody = Schema.Struct({
   ...instanceFields,
   data: processData,
   issues: Schema.Array(instanceIssue),
   userTasks: Schema.Array(TaskSummaryBody),
   serviceTasks: Schema.Array(ServiceExecutionBody),
+  decisionHistory: Schema.optionalKey(Schema.Array(decisionEventBody)),
 });

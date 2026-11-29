@@ -395,14 +395,20 @@ function* dataAccesses(
         { ...fields, ...node.scope.fields },
         position ?? node.id,
       );
-    } else if (node.kind === "userTask" || node.kind === "serviceTask") {
+    } else if (
+      node.kind === "userTask" ||
+      node.kind === "serviceTask" ||
+      node.kind === "businessRuleTask"
+    ) {
       const review = node.kind === "userTask" ? node.multiInstance : undefined;
       yield {
         id: node.id,
         position: position ?? node.id,
         reads: [
           ...node.inputs.map(({ source }) => source),
-          ...expressionReads(node.loop?.condition),
+          ...expressionReads(
+            node.kind === "businessRuleTask" ? undefined : node.loop?.condition,
+          ),
           ...(node.kind === "userTask" && node.recipientField !== undefined
             ? [node.recipientField]
             : []),

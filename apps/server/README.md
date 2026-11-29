@@ -247,6 +247,22 @@ Use `GET /api/v1/instances` to list visible instances and
 `GET /api/v1/instances/{instanceId}` to read the instance and its data.
 The list supports `modelId` and `status` filters plus `limit` and `cursor`.
 
+### Embedded decision execution
+
+The Effect runtime advertises `business-rule-task` and accepts the
+[embedded DMN profile](../../packages/bpmn/README.md#embedded-decision-tables).
+Evaluation reads the bound decimal in the instance's published model version.
+The instance transaction applies the string-list output and progresses the
+task. It also appends an entry to `decisionHistory` on
+`GET /instances/{instanceId}`. Entries contain the execution ID, BPMN task
+ID, decision table ID, matched rule ID, timestamp, and the Sub-Process path
+when applicable. The instance's `versionId` identifies the published table.
+The history field is omitted until the first successful decision.
+
+A missing or invalid input at evaluation produces the
+`invalid-decision-input` instance issue at the Business Rule Task. The
+following step stays inactive.
+
 ## Worklist
 
 After an instance activates a User Task with all required inputs, eligible
