@@ -27,6 +27,11 @@ overapproximated. The checker omits positional output order, specific
 memberships, task identities and database behavior. If the round-size limit
 excludes a possible size, the search remains open.
 
+A Business Rule Task is one automatic transition under the successful
+evaluation assumption. The checker evaluates the resulting control flow
+using the existing review-count abstraction. Table coverage and concrete
+outputs are established by the BPMN importer and execution tests.
+
 An embedded Sub-Process has separate entry and completion actions. A
 waiting token holds the parent while any place in the internal scope is
 marked. An internal End Event consumes its branch token, and successful

@@ -41,11 +41,7 @@ export interface Attempt {
   readonly result?: Record<string, unknown>;
 }
 
-export async function newParallelOrder(
-  origin: string,
-  reviewKinds: readonly ReviewKind[] = ["budget", "einkauf"],
-  xml = parallelReviewXml,
-) {
+export async function setupParallelReviewers(origin: string) {
   const admin = await signIn(origin, "admin");
   for (const [item, role] of Object.entries(reviewRoles)) {
     await json(await admin("POST", "/roles", { key: role, name: role }), 201);
@@ -58,6 +54,15 @@ export async function newParallelOrder(
       201,
     );
   }
+  return admin;
+}
+
+export async function newParallelOrder(
+  origin: string,
+  reviewKinds: readonly ReviewKind[] = ["budget", "einkauf"],
+  xml = parallelReviewXml,
+) {
+  const admin = await setupParallelReviewers(origin);
   const { modelId } = await json<{ modelId: string }>(
     await admin("POST", "/deployments", xml),
     201,
@@ -82,6 +87,14 @@ export async function openParallelOrder(origin: string, id: string) {
       userTasks: WorkItem[];
       serviceTasks: { state: string; scopePath?: ScopePath }[];
       status: string;
+      versionId: string;
+      decisionHistory?: readonly {
+        readonly executionId: string;
+        readonly bpmnElementId: string;
+        readonly decisionTableId: string;
+        readonly ruleId: string;
+        readonly scopePath?: ScopePath;
+      }[];
     }>(await admin("GET", `/instances/${id}`));
   const member = async (kind: ReviewKind) => {
     const detail = await details();

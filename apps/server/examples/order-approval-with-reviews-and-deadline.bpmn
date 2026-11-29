@@ -24,14 +24,50 @@
   <bpmn:resource id="reviewer" name="Order confirmer" />
   <bpmn:resource id="senior-reviewer" name="Senior confirmer" />
   <bpmn:process id="combinedOrderApproval" name="Order approval with parallel reviews and a confirmation deadline" isExecutable="true">
-    <bpmn:dataObject id="reviewKinds" itemSubjectRef="ReviewKinds" isCollection="true" />
     <bpmn:dataObject id="approved" itemSubjectRef="ReviewDecisionType" />
     <bpmn:dataObject id="amount" itemSubjectRef="OrderAmount" />
     <bpmn:startEvent id="submitted" name="Order submitted" />
     <bpmn:exclusiveGateway id="reviewEntry" gatewayDirection="Converging" />
     <bpmn:subProcess id="reviewRound" name="Review round">
       <bpmn:dataObject id="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
+      <bpmn:dataObject id="reviewKinds" itemSubjectRef="ReviewKinds" isCollection="true" />
       <bpmn:startEvent id="roundStarted" />
+      <bpmn:businessRuleTask id="determineReviews" name="Determine required reviews">
+        <bpmn:extensionElements>
+          <getriebe:decisionTable><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+  id="requiredReviewsDefinitions" name="Required reviews" namespace="urn:getriebe:required-reviews:dmn">
+  <itemDefinition id="reviewKindList" name="ReviewKindList" isCollection="true">
+    <typeRef>string</typeRef>
+  </itemDefinition>
+  <decision id="requiredReviewsDecision" name="Determine required reviews">
+    <decisionTable id="requiredReviewsTable" hitPolicy="UNIQUE">
+      <input id="amountColumn" label="Order amount">
+        <inputExpression id="amountExpression" typeRef="number"><text>amount</text></inputExpression>
+      </input>
+      <output id="reviewKindsColumn" name="reviewKinds" typeRef="ReviewKindList" />
+      <rule id="standardReviews">
+        <inputEntry id="standardRange"><text>&lt; 10000</text></inputEntry>
+        <outputEntry id="standardList"><text>["budget", "einkauf"]</text></outputEntry>
+      </rule>
+      <rule id="extendedReviews">
+        <inputEntry id="extendedRange"><text>&gt;= 10000</text></inputEntry>
+        <outputEntry id="extendedList"><text>["budget", "einkauf", "compliance"]</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>
+]]></getriebe:decisionTable>
+        </bpmn:extensionElements>
+        <bpmn:ioSpecification>
+          <bpmn:dataInput id="amountIn" name="amount" itemSubjectRef="OrderAmount" />
+          <bpmn:dataOutput id="kindsOut" name="reviewKinds" itemSubjectRef="ReviewKinds" />
+          <bpmn:inputSet><bpmn:dataInputRefs>amountIn</bpmn:dataInputRefs></bpmn:inputSet>
+          <bpmn:outputSet><bpmn:dataOutputRefs>kindsOut</bpmn:dataOutputRefs></bpmn:outputSet>
+        </bpmn:ioSpecification>
+        <bpmn:dataInputAssociation><bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>amountIn</bpmn:targetRef></bpmn:dataInputAssociation>
+        <bpmn:dataOutputAssociation><bpmn:sourceRef>kindsOut</bpmn:sourceRef><bpmn:targetRef>reviewKinds</bpmn:targetRef></bpmn:dataOutputAssociation>
+      </bpmn:businessRuleTask>
       <bpmn:userTask id="reviewOrder" name="Review order">
         <bpmn:ioSpecification>
           <bpmn:dataInput id="reviewKindsInput" name="reviewKinds" itemSubjectRef="ReviewKinds" isCollection="true" />
@@ -85,7 +121,8 @@
         </bpmn:dataOutputAssociation>
       </bpmn:serviceTask>
       <bpmn:endEvent id="roundCompleted" />
-      <bpmn:sequenceFlow id="startReviews" sourceRef="roundStarted" targetRef="reviewOrder" />
+      <bpmn:sequenceFlow id="startDecision" sourceRef="roundStarted" targetRef="determineReviews" />
+      <bpmn:sequenceFlow id="startReviews" sourceRef="determineReviews" targetRef="reviewOrder" />
       <bpmn:sequenceFlow id="evaluateReviews" sourceRef="reviewOrder" targetRef="evaluateReview" />
       <bpmn:sequenceFlow id="finishRound" sourceRef="evaluateReview" targetRef="roundCompleted" />
     </bpmn:subProcess>
@@ -135,31 +172,33 @@
     <bpmndi:BPMNPlane id="combinedOrderApprovalPlane" bpmnElement="combinedOrderApproval">
       <bpmndi:BPMNShape id="submittedShape" bpmnElement="submitted"><dc:Bounds x="54" y="142" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="reviewEntryShape" bpmnElement="reviewEntry" isMarkerVisible="true"><dc:Bounds x="126" y="135" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviewRoundShape" bpmnElement="reviewRound" isExpanded="true"><dc:Bounds x="207" y="91" width="405" height="139" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewRoundShape" bpmnElement="reviewRound" isExpanded="true"><dc:Bounds x="207" y="91" width="537" height="139" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="roundStartedShape" bpmnElement="roundStarted"><dc:Bounds x="228" y="142" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviewOrderShape" bpmnElement="reviewOrder"><dc:Bounds x="284" y="126" width="106" height="68" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="evaluateReviewShape" bpmnElement="evaluateReview"><dc:Bounds x="420" y="126" width="108" height="68" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="roundCompletedShape" bpmnElement="roundCompleted"><dc:Bounds x="552" y="142" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviewDecisionShape" bpmnElement="reviewDecision" isMarkerVisible="true"><dc:Bounds x="646" y="135" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="confirmOrderShape" bpmnElement="confirmOrder"><dc:Bounds x="735" y="122" width="125" height="76" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="confirmationDeadlineShape" bpmnElement="confirmationDeadline"><dc:Bounds x="809" y="180" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="seniorSignoffShape" bpmnElement="seniorSignoff"><dc:Bounds x="881" y="246" width="120" height="69" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="confirmationJoinShape" bpmnElement="confirmationJoin" isMarkerVisible="true"><dc:Bounds x="1034" y="135" width="50" height="50" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="orderApprovedShape" bpmnElement="orderApproved"><dc:Bounds x="1128" y="142" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="reviseOrderShape" bpmnElement="reviseOrder"><dc:Bounds x="292" y="246" width="118" height="70" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="determineReviewsShape" bpmnElement="determineReviews"><dc:Bounds x="284" y="126" width="104" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewOrderShape" bpmnElement="reviewOrder"><dc:Bounds x="416" y="126" width="106" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="evaluateReviewShape" bpmnElement="evaluateReview"><dc:Bounds x="552" y="126" width="108" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="roundCompletedShape" bpmnElement="roundCompleted"><dc:Bounds x="684" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviewDecisionShape" bpmnElement="reviewDecision" isMarkerVisible="true"><dc:Bounds x="778" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmOrderShape" bpmnElement="confirmOrder"><dc:Bounds x="867" y="122" width="125" height="76" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationDeadlineShape" bpmnElement="confirmationDeadline"><dc:Bounds x="941" y="180" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="seniorSignoffShape" bpmnElement="seniorSignoff"><dc:Bounds x="1013" y="246" width="120" height="69" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationJoinShape" bpmnElement="confirmationJoin" isMarkerVisible="true"><dc:Bounds x="1166" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="orderApprovedShape" bpmnElement="orderApproved"><dc:Bounds x="1260" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reviseOrderShape" bpmnElement="reviseOrder"><dc:Bounds x="424" y="246" width="118" height="70" /></bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="initialSubmissionEdge" bpmnElement="initialSubmission"><di:waypoint x="90" y="160" /><di:waypoint x="126" y="160" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="beginReviewEdge" bpmnElement="beginReview"><di:waypoint x="176" y="160" /><di:waypoint x="207" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="startReviewsEdge" bpmnElement="startReviews"><di:waypoint x="264" y="160" /><di:waypoint x="284" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="evaluateReviewsEdge" bpmnElement="evaluateReviews"><di:waypoint x="390" y="160" /><di:waypoint x="420" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="finishRoundEdge" bpmnElement="finishRound"><di:waypoint x="528" y="160" /><di:waypoint x="552" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="decideReviewEdge" bpmnElement="decideReview"><di:waypoint x="612" y="160" /><di:waypoint x="646" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="allApprovedEdge" bpmnElement="allApproved"><di:waypoint x="696" y="160" /><di:waypoint x="735" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="requiresRevisionEdge" bpmnElement="requiresRevision"><di:waypoint x="671" y="185" /><di:waypoint x="671" y="282" /><di:waypoint x="410" y="282" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="resubmitEdge" bpmnElement="resubmit"><di:waypoint x="292" y="282" /><di:waypoint x="151" y="282" /><di:waypoint x="151" y="185" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="confirmRegularEdge" bpmnElement="confirmRegular"><di:waypoint x="860" y="160" /><di:waypoint x="1034" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="confirmTimeoutEdge" bpmnElement="confirmTimeout"><di:waypoint x="827" y="216" /><di:waypoint x="827" y="281" /><di:waypoint x="881" y="281" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="confirmEscalatedEdge" bpmnElement="confirmEscalated"><di:waypoint x="1001" y="281" /><di:waypoint x="1059" y="281" /><di:waypoint x="1059" y="185" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="finishOrderEdge" bpmnElement="finishOrder"><di:waypoint x="1084" y="160" /><di:waypoint x="1128" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="startDecisionEdge" bpmnElement="startDecision"><di:waypoint x="264" y="160" /><di:waypoint x="284" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="startReviewsEdge" bpmnElement="startReviews"><di:waypoint x="388" y="160" /><di:waypoint x="416" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="evaluateReviewsEdge" bpmnElement="evaluateReviews"><di:waypoint x="522" y="160" /><di:waypoint x="552" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishRoundEdge" bpmnElement="finishRound"><di:waypoint x="660" y="160" /><di:waypoint x="684" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="decideReviewEdge" bpmnElement="decideReview"><di:waypoint x="744" y="160" /><di:waypoint x="778" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="allApprovedEdge" bpmnElement="allApproved"><di:waypoint x="828" y="160" /><di:waypoint x="867" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="requiresRevisionEdge" bpmnElement="requiresRevision"><di:waypoint x="803" y="185" /><di:waypoint x="803" y="282" /><di:waypoint x="542" y="282" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="resubmitEdge" bpmnElement="resubmit"><di:waypoint x="424" y="282" /><di:waypoint x="151" y="282" /><di:waypoint x="151" y="185" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="confirmRegularEdge" bpmnElement="confirmRegular"><di:waypoint x="992" y="160" /><di:waypoint x="1166" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="confirmTimeoutEdge" bpmnElement="confirmTimeout"><di:waypoint x="959" y="216" /><di:waypoint x="959" y="281" /><di:waypoint x="1013" y="281" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="confirmEscalatedEdge" bpmnElement="confirmEscalated"><di:waypoint x="1133" y="281" /><di:waypoint x="1191" y="281" /><di:waypoint x="1191" y="185" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishOrderEdge" bpmnElement="finishOrder"><di:waypoint x="1216" y="160" /><di:waypoint x="1260" y="160" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

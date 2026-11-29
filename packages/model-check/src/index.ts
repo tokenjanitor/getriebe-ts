@@ -153,14 +153,17 @@ export function checkModelBehavior(
   const usesParallelReview = nodes.some(
     (node) => node.kind === "userTask" && node.multiInstance !== undefined,
   );
-  const modelAssumptions = usesParallelReview
-    ? [
-        ...assumptions,
-        "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",
-        "The checker preserves all(booleanList) outcomes at a directly following XOR. Other data-dependent conditions remain overapproximated. Vote order, task identity and recovery are outside this abstraction.",
-        `Round sizes above ${maxReviewItems} items or the live-token limit leave the search open.`,
-      ]
-    : assumptions;
+  const modelAssumptions = [...assumptions];
+  if (nodes.some(({ kind }) => kind === "businessRuleTask"))
+    modelAssumptions.push(
+      "A Business Rule Task is one successful automatic transition. The checker does not evaluate decision rules or their concrete outputs.",
+    );
+  if (usesParallelReview)
+    modelAssumptions.push(
+      "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",
+      "The checker preserves all(booleanList) outcomes at a directly following XOR. Other data-dependent conditions remain overapproximated. Vote order, task identity and recovery are outside this abstraction.",
+      `Round sizes above ${maxReviewItems} items or the live-token limit leave the search open.`,
+    );
   function check(
     property: BehaviorProperty,
     result: BehaviorResult,
