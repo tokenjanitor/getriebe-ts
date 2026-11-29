@@ -13,6 +13,8 @@ interface ProcessOptions {
   readonly demo?: boolean;
   readonly examples?: boolean;
   readonly secureCookies?: boolean;
+  readonly javascriptScripts?: boolean;
+  readonly javascriptTimeoutMs?: number;
 }
 
 const memory = { kind: "sqlite", path: ":memory:" } as const;
@@ -28,7 +30,13 @@ export function startCli(
 export function launchCli(
   t: TestContext,
   storage: TestStorage,
-  { demo = true, examples = demo, secureCookies = false }: ProcessOptions = {},
+  {
+    demo = true,
+    examples = demo,
+    secureCookies = false,
+    javascriptScripts = false,
+    javascriptTimeoutMs,
+  }: ProcessOptions = {},
 ) {
   const child = spawn(process.execPath, [entry], {
     env: {
@@ -38,6 +46,11 @@ export function launchCli(
       GETRIEBE_DEMO: String(demo),
       GETRIEBE_EXAMPLES: String(examples),
       GETRIEBE_SECURE_COOKIES: String(secureCookies),
+      GETRIEBE_JAVASCRIPT_SCRIPT_TASKS: String(javascriptScripts),
+      GETRIEBE_JAVASCRIPT_SCRIPT_TIMEOUT_MS:
+        javascriptTimeoutMs === undefined
+          ? undefined
+          : String(javascriptTimeoutMs),
       GETRIEBE_ADMIN_USERNAME: "admin",
       GETRIEBE_ADMIN_PASSWORD: "admin",
       GETRIEBE_STORAGE: storage.kind,

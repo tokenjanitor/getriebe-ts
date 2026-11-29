@@ -34,6 +34,8 @@ export interface ParallelMultiInstance {
 }
 
 export interface WorkflowScriptTask {
+  readonly id: string;
+  readonly kind: "scriptTask";
   readonly scriptFormat: string;
   readonly script: string;
   readonly inputs: readonly {
@@ -80,7 +82,7 @@ export type WorkflowNode = FlowNode &
         readonly kind: "businessRuleTask";
         readonly decision: WorkflowDecisionTable;
       }
-    | ({ readonly kind: "scriptTask" } & WorkflowScriptTask)
+    | WorkflowScriptTask
     | {
         readonly kind: "subProcess";
         readonly scope: WorkflowScope;
@@ -255,6 +257,7 @@ const loopPlace = (nodeId: string): string => `loop:${nodeId}`;
 
 export function compileDefinition(
   definition: WorkflowDefinition,
+  scriptEvaluators: readonly ScriptEvaluator[],
 ): CompiledDefinition {
   validateId(definition.id);
   const endIds = new Set<string>();
@@ -301,6 +304,7 @@ export function compileDefinition(
       steps,
       loops,
       activities,
+      scriptEvaluators,
     },
     initialPlace,
   );
@@ -337,6 +341,7 @@ interface Compilation {
   readonly steps: Step[];
   readonly loops: Map<string, string>;
   readonly activities: Map<string, ActivityPlan>;
+  readonly scriptEvaluators: readonly ScriptEvaluator[];
 }
 
 function compileScope(
@@ -702,7 +707,11 @@ function compileScope(
       const inputPlace = inputs[0];
       if (inputPlace === undefined)
         throw new Error("Script Task has no incoming flow");
-      const evaluate = compileScriptTask(node, fields, nodeId);
+      const evaluate = compileScriptTask(
+        node,
+        fields,
+        compilation.scriptEvaluators,
+      );
       steps.push({
         kind: "script",
         nodeId,
@@ -793,13 +802,16 @@ function compileScope(
 function compileScriptTask(
   task: WorkflowScriptTask,
   fields: Readonly<Record<string, ValueKind>>,
-  nodeId: string,
+  scriptEvaluators: readonly ScriptEvaluator[],
 ): ReturnType<ScriptEvaluator["compile"]> {
   try {
-    if (task.scriptFormat !== expressionScriptEvaluator.format)
-      throw new TypeError(
-        `Unsupported Script Task format ${task.scriptFormat}`,
-      );
+    const evaluator =
+      scriptEvaluators.find(({ format }) => format === task.scriptFormat) ??
+      (task.scriptFormat === expressionScriptEvaluator.format
+        ? expressionScriptEvaluator
+        : undefined);
+    if (evaluator === undefined)
+      throw new TypeError(`No Script Task evaluator for ${task.scriptFormat}`);
     const [output] = task.outputs;
     if (
       task.outputs.length !== 1 ||
@@ -824,7 +836,7 @@ function compileScriptTask(
         );
       inputKinds.set(name, kind);
     }
-    return expressionScriptEvaluator.compile(
+    return evaluator.compile(
       task.script,
       Object.fromEntries(inputKinds),
       output.kind,
@@ -833,7 +845,7 @@ function compileScriptTask(
     throw new WorkflowDefinitionError(
       "invalid-activity",
       cause instanceof Error ? cause.message : "Invalid Script Task",
-      nodeId,
+      task.id,
       { cause },
     );
   }

@@ -2,17 +2,16 @@ import assert from "node:assert/strict";
 import { decodeProcessValue } from "@getriebe/process-values";
 import {
   EXPRESSION_SCRIPT_FORMAT,
+  JAVASCRIPT_SCRIPT_FORMAT,
   Workflow,
   type WorkflowDefinition,
   WorkflowDefinitionError,
   type WorkflowScriptTask,
 } from "@getriebe/workflow";
+import { createJavaScriptEvaluator } from "@getriebe/workflow/node";
 import { test } from "vitest";
 
-const script: WorkflowScriptTask & {
-  readonly id: string;
-  readonly kind: "scriptTask";
-} = {
+const script: WorkflowScriptTask = {
   id: "evaluateVotes",
   kind: "scriptTask",
   scriptFormat: EXPRESSION_SCRIPT_FORMAT,
@@ -114,4 +113,86 @@ test.each([
       error.code === "invalid-activity" &&
       error.elementId === "evaluateVotes",
   );
+});
+
+const javascript = createJavaScriptEvaluator({ timeoutMs: 100 });
+
+test.each([
+  [[true, true], true],
+  [[true, false], false],
+] as const)(
+  "runs the explicitly registered Node evaluator with votes %j",
+  (votes, approved) => {
+    const embedded = new Workflow(
+      definition({
+        ...script,
+        scriptFormat: JAVASCRIPT_SCRIPT_FORMAT,
+        script: "return inputs.reviewVotes.every(vote => vote === true);",
+      }),
+      { scriptEvaluators: [javascript] },
+    );
+    const data = { votes: decodeProcessValue("boolean-list", votes) };
+    const before = embedded.advance(embedded.start(), data).instance;
+    const result = embedded.advance(before, data);
+    assert.equal(result.script?.nodeId, "evaluateVotes");
+    assert.deepEqual(result.dataUpdates, {
+      approved: decodeProcessValue("boolean", approved),
+    });
+  },
+);
+
+test("passes exact process values and separates activation contexts", () => {
+  const embedded = new Workflow(
+    {
+      ...definition({
+        ...script,
+        scriptFormat: JAVASCRIPT_SCRIPT_FORMAT,
+        script: `
+        globalThis.calls = (globalThis.calls ?? 0) + 1;
+        const [first, second] = inputs.reviewVotes;
+        inputs.reviewVotes[0] = false;
+        return globalThis.calls === 1
+          && inputs.orderId === "9223372036854775807"
+          && inputs.amount === "0.123456789012345678901234567891"
+          && first === true && second === false;
+      `,
+        inputs: [
+          ...script.inputs,
+          { name: "orderId", source: "orderId", kind: "long" },
+          { name: "amount", source: "amount", kind: "decimal" },
+        ],
+      }),
+      fields: {
+        votes: "boolean-list",
+        orderId: "long",
+        amount: "decimal",
+        approved: "boolean",
+      },
+    },
+    { scriptEvaluators: [javascript] },
+  );
+  const data = {
+    votes: decodeProcessValue("boolean-list", [true, false]),
+    orderId: decodeProcessValue("long", "9223372036854775807"),
+    amount: decodeProcessValue("decimal", "0.123456789012345678901234567891"),
+  };
+  const before = embedded.advance(embedded.start(), data).instance.snapshot();
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      embedded.advance(embedded.restore(before), data).dataUpdates,
+      {
+        approved: decodeProcessValue("boolean", true),
+      },
+    );
+  }
+  assert.deepEqual(data.votes.value, [true, false]);
+});
+
+test("copies a returned list in its original order", () => {
+  const evaluate = javascript.compile(
+    "return [inputs.flag, false];",
+    { flag: "boolean" },
+    "boolean-list",
+  );
+  assert.deepEqual(evaluate({ flag: true }), [true, false]);
 });

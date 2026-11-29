@@ -1,4 +1,4 @@
-import type { DecisionRule } from "@getriebe/expressions";
+import type { DecisionRule, ScriptEvaluator } from "@getriebe/expressions";
 import type { ValueKind } from "@getriebe/process-values";
 
 export interface BpmnExpression {
@@ -116,6 +116,7 @@ export type BpmnCapability =
   | "service-task"
   | "business-rule-task"
   | "script-task-expression"
+  | "script-task-javascript"
   | "typed-data"
   | "expressions";
 
@@ -153,5 +154,6 @@ export type BpmnImportResult =
     };
 
 export interface BpmnImportOptions {
+  readonly scriptEvaluators?: readonly ScriptEvaluator[];
   readonly availableCapabilities?: ReadonlySet<BpmnCapability>;
 }

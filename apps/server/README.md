@@ -275,6 +275,17 @@ the initiating action can be retried with the same version and inputs.
 An evaluation failure records a `script-task-error` instance issue at the
 BPMN element, leaves the output untouched and stops progression.
 
+Enable JavaScript Script Tasks by setting
+`GETRIEBE_JAVASCRIPT_SCRIPT_TASKS=true`. In a composed server, pass
+`javascriptScripts: { timeoutMs: 100 }` to `makeServer`. The optional CLI
+setting `GETRIEBE_JAVASCRIPT_SCRIPT_TIMEOUT_MS` defaults to 100. The
+`script-task-javascript` capability reports whether the server accepts
+`text/javascript` models. Preflight checks the function-body syntax.
+Activation checks the synchronous result against the output port.
+If the server is restarted with JavaScript disabled, a previously deployed
+instance reaching a JavaScript Script Task records a problem at that task.
+Only deploy JavaScript models you have approved as trusted application code.
+
 ## Worklist
 
 After an instance activates a User Task with all required inputs, eligible

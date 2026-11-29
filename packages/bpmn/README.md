@@ -149,6 +149,11 @@ place the five XSD files in the same directory and run this at the repo root.
 xmllint --nonet --noout --schema "$bpmn_schema_dir/BPMN20.xsd" packages/bpmn/fixtures/script-task.bpmn
 ```
 
+For JavaScript, use `scriptFormat="text/javascript"` and supply the
+Node evaluator in the importer's `scriptEvaluators` option. The importer
+checks function-body syntax, bindings and the `script-task-javascript`
+capability. Execution checks the result value against the output kind.
+
 ## Validation boundaries
 
 The XML boundary rejects malformed XML and document type declarations. The

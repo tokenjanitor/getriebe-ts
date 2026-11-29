@@ -23,6 +23,8 @@ export const EXPRESSION_LANGUAGE =
 export const EXPRESSION_SCRIPT_FORMAT =
   "application/vnd.getriebe.expression-v1";
 
+export const JAVASCRIPT_SCRIPT_FORMAT = "text/javascript";
+
 export interface ScriptEvaluator {
   readonly format: string;
   compile(

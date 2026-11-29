@@ -75,6 +75,16 @@ export const loadServerConfiguration = Effect.gen(function* () {
       new StartupConfigurationError("GETRIEBE_PORT must be a TCP port number"),
     );
 
+  const javascriptScripts = (yield* flag(
+    "GETRIEBE_JAVASCRIPT_SCRIPT_TASKS",
+    false,
+  ))
+    ? {
+        timeoutMs: Number(
+          yield* text("GETRIEBE_JAVASCRIPT_SCRIPT_TIMEOUT_MS", "100"),
+        ),
+      }
+    : undefined;
   const username = yield* text("GETRIEBE_ADMIN_USERNAME", "admin");
   const password = yield* Config.Redacted("GETRIEBE_ADMIN_PASSWORD").pipe(
     Config.option,
@@ -92,6 +102,7 @@ export const loadServerConfiguration = Effect.gen(function* () {
       storage: yield* storage,
       examples: yield* flag("GETRIEBE_EXAMPLES", demo),
       secureCookies,
+      ...(javascriptScripts === undefined ? {} : { javascriptScripts }),
     },
   };
 });

@@ -319,8 +319,12 @@ export function modelHandlers(
   transactions: TransactionService,
   modelRegistry: ModelRegistryConfiguration,
 ) {
-  const { availableCapabilities, serviceHandlerContracts, behaviorLimits } =
-    modelRegistry;
+  const {
+    availableCapabilities,
+    serviceHandlerContracts,
+    behaviorLimits,
+    javascriptEvaluator,
+  } = modelRegistry;
 
   function forActor<T, E extends ModelRouteFailure>(
     request: RequestContext,
@@ -380,7 +384,12 @@ export function modelHandlers(
     yield* asModelManager(request, () => Effect.void);
     // Keep potentially expensive parsing and checking outside the write tx.
     const inspection = yield* Effect.promise(() =>
-      inspectModel(xml, availableCapabilities, behaviorLimits),
+      inspectModel(
+        xml,
+        availableCapabilities,
+        behaviorLimits,
+        javascriptEvaluator,
+      ),
     );
     if (inspection.status === "rejected") {
       return {

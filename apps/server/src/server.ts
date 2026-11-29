@@ -2,6 +2,7 @@ import { createServer as createNodeServer } from "node:http";
 import { dirname } from "node:path";
 import { NodeFileSystem, NodeHttpServer } from "@effect/platform-node";
 import { PersistenceError } from "@getriebe/persistence";
+import { createJavaScriptEvaluator } from "@getriebe/workflow/node";
 import { Clock, Context, Effect, FileSystem, Layer, Scope } from "effect";
 import { HttpRouter, HttpServerError } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
@@ -28,6 +29,10 @@ import { serviceTaskHandlers } from "./http/service-tasks.ts";
 import { makeBrowserTransport, problemResponse } from "./http/transport.ts";
 import { worklistHandlers } from "./http/worklist.ts";
 import { authorizedProcessVersionIds } from "./instances/access.ts";
+import {
+  configuredScriptEvaluators,
+  ScriptTaskEvaluators,
+} from "./instances/execution.ts";
 import { makeTimerWorker } from "./instances/timer-worker.ts";
 import { openPostgres } from "./persistence/postgres.ts";
 import { openSqlite } from "./persistence/sqlite.ts";
@@ -52,6 +57,7 @@ export interface ServerOptions {
   readonly loginIdentityProvider?: LoginIdentityProvider;
   readonly modelRegistry?: ModelRegistryOptions;
   readonly serviceHandlers?: ReadonlyMap<string, ServiceHandler>;
+  readonly javascriptScripts?: { readonly timeoutMs?: number };
 }
 
 export const defaultPostgresUrl =
@@ -111,7 +117,7 @@ export const makeServer = Effect.fn("Server.make")(function* (
       : Effect.succeed(provided),
   );
   const services = yield* Layer.build(resources);
-  const transactions = Context.get(services, Transactions);
+  const storageTransactions = Context.get(services, Transactions);
 
   const handlers = new Map(options.serviceHandlers);
   if (options.examples === true) {
@@ -120,22 +126,46 @@ export const makeServer = Effect.fn("Server.make")(function* (
     }
   }
 
-  yield* bootstrapAccounts(transactions, options.bootstrap ?? {});
-  const runner = yield* makeServiceRunner({ transactions, handlers });
-  const supportsTimers = yield* transactions.run((tx) =>
+  const javascriptEvaluator =
+    options.javascriptScripts === undefined
+      ? undefined
+      : yield* Effect.try({
+          try: () => createJavaScriptEvaluator(options.javascriptScripts),
+          catch: (cause) =>
+            new StartupConfigurationError(
+              cause instanceof Error
+                ? cause.message
+                : "Invalid JavaScript Script Task configuration",
+            ),
+        });
+  const supportsTimers = yield* storageTransactions.run((tx) =>
     Effect.succeed(tx.timers !== undefined),
   );
+  const modelRegistry = configureModelRegistry(
+    { ...options.modelRegistry, serviceHandlerContracts: handlers },
+    authorizedProcessVersionIds,
+    supportsTimers,
+    javascriptEvaluator,
+  );
+  const scriptEvaluators = configuredScriptEvaluators(
+    modelRegistry.availableCapabilities,
+    modelRegistry.javascriptEvaluator,
+  );
+  const transactions: TransactionService = {
+    run(work) {
+      return storageTransactions.run((tx) =>
+        Effect.provideService(work(tx), ScriptTaskEvaluators, scriptEvaluators),
+      );
+    },
+  };
+  yield* bootstrapAccounts(transactions, options.bootstrap ?? {});
+  const runner = yield* makeServiceRunner({ transactions, handlers });
   const timers = supportsTimers
     ? yield* makeTimerWorker(transactions, runner.wake)
     : undefined;
   const browser = yield* makeBrowserTransport(
     options.secureCookies ?? false,
     runner.wake.pipe(Effect.andThen(timers?.wake ?? Effect.void)),
-  );
-  const modelRegistry = configureModelRegistry(
-    { ...options.modelRegistry, serviceHandlerContracts: handlers },
-    authorizedProcessVersionIds,
-    supportsTimers,
   );
   if (options.examples === true)
     yield* bootstrapDemoModels(transactions, modelRegistry).pipe(

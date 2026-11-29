@@ -1,18 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { type BpmnScope, findBpmnNode } from "@getriebe/bpmn";
+import {
+  type BpmnCapability,
+  type BpmnScope,
+  findBpmnNode,
+} from "@getriebe/bpmn";
 import {
   decodeProcessData,
   type ProcessData,
   ValueError,
 } from "@getriebe/process-values";
 import {
+  EXPRESSION_SCRIPT_FORMAT,
+  JAVASCRIPT_SCRIPT_FORMAT,
+  type ScriptEvaluator,
   Workflow,
   type WorkflowFailure,
   type WorkflowNode,
   type WorkflowScope,
   WorkflowTimeError,
 } from "@getriebe/workflow";
-import { Clock, Data, Effect } from "effect";
+import { Clock, Context, Data, Effect } from "effect";
 import { type StoredModelVersion, startFields } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import { openServiceTask } from "../services/repository.ts";
@@ -62,13 +69,44 @@ function compileScope(scope: BpmnScope): WorkflowScope {
   };
 }
 
-export function compileVersion(version: StoredModelVersion): Workflow {
+function disabledScriptEvaluator(format: string): ScriptEvaluator {
+  return {
+    format,
+    compile: () => () => {
+      throw new Error(`Script Task format ${format} is disabled`);
+    },
+  };
+}
+
+const disabledJavaScript = disabledScriptEvaluator(JAVASCRIPT_SCRIPT_FORMAT);
+const disabledExpression = disabledScriptEvaluator(EXPRESSION_SCRIPT_FORMAT);
+const defaultScriptEvaluators = [disabledJavaScript];
+
+export const ScriptTaskEvaluators = Context.Reference<
+  readonly ScriptEvaluator[]
+>("getriebe/server/ScriptTaskEvaluators", {
+  defaultValue: () => defaultScriptEvaluators,
+});
+
+export function configuredScriptEvaluators(
+  capabilities: ReadonlySet<BpmnCapability>,
+  javascriptEvaluator: ScriptEvaluator | undefined,
+): readonly ScriptEvaluator[] {
+  return [
+    javascriptEvaluator ?? disabledJavaScript,
+    ...(capabilities.has("script-task-expression") ? [] : [disabledExpression]),
+  ];
+}
+
+export function compileVersion(
+  version: StoredModelVersion,
+  scriptEvaluators: readonly ScriptEvaluator[] = defaultScriptEvaluators,
+): Workflow {
   const { id, definition } = version;
-  return new Workflow({
-    ...compileScope(definition),
-    id,
-    fields: definition.fields,
-  });
+  return new Workflow(
+    { ...compileScope(definition), id, fields: definition.fields },
+    { scriptEvaluators },
+  );
 }
 
 export class InvalidStartData extends Data.TaggedError("InvalidStartData")<{
@@ -181,7 +219,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     );
   }
 
-  const workflow = compileVersion(version);
+  const workflow = compileVersion(version, yield* ScriptTaskEvaluators);
   let current = record;
   let data = decodeProcessData(version.definition.fields, current.data);
   const now = yield* Clock.currentTimeMillis;

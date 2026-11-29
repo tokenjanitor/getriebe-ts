@@ -1,6 +1,7 @@
 import {
   type CompiledExpression,
   matchesInterval,
+  type ScriptEvaluator,
 } from "@getriebe/expressions";
 import {
   type Marking,
@@ -34,6 +35,7 @@ import {
 
 export {
   EXPRESSION_SCRIPT_FORMAT,
+  JAVASCRIPT_SCRIPT_FORMAT,
   type ScriptEvaluator,
 } from "@getriebe/expressions";
 export type {
@@ -355,6 +357,10 @@ function hasInputs(
   );
 }
 
+export interface WorkflowOptions {
+  readonly scriptEvaluators?: readonly ScriptEvaluator[];
+}
+
 export class Workflow {
   readonly #definitionKey: string;
   readonly #endIds: ReadonlySet<string>;
@@ -367,8 +373,11 @@ export class Workflow {
   readonly #rootFields: Readonly<Record<string, ValueKind>>;
   readonly #states = new WeakMap<WorkflowInstance, State>();
 
-  constructor(definition: WorkflowDefinition) {
-    const compiled = compileDefinition(definition);
+  constructor(definition: WorkflowDefinition, options: WorkflowOptions = {}) {
+    const compiled = compileDefinition(
+      definition,
+      options.scriptEvaluators ?? [],
+    );
     this.#definitionKey = compiled.key;
     this.#endIds = compiled.endIds;
     this.#net = new PetriNet(compiled.net);

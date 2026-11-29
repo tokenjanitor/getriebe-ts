@@ -136,6 +136,29 @@ the result kind. Execution receives the declared inputs in the process-value
 wire encoding. The workflow validates the returned value against the result
 kind before firing the transition.
 
+### JavaScript in Node applications
+
+Import `createJavaScriptEvaluator` from `@getriebe/workflow/node` and pass
+the evaluator in the second argument of `new Workflow`.
+
+```ts
+import { Workflow } from "@getriebe/workflow";
+import { createJavaScriptEvaluator } from "@getriebe/workflow/node";
+
+const workflow = new Workflow(definition, {
+  scriptEvaluators: [createJavaScriptEvaluator({ timeoutMs: 100 })],
+});
+```
+
+Use `scriptFormat: "text/javascript"` and a function body such as
+`return inputs.reviewVotes.every(vote => vote === true);`. Script values
+use the process-value encoding: strings and Booleans, arrays of those
+types, and strings for exact `long` and `decimal` values. The evaluator
+copies the inputs into a fresh Node VM context for each activation. Its
+time limit covers the call, result copy and context microtasks. Scripts
+must return a synchronous, repeatable result. Use Service Tasks for
+external work. Approve the script source as trusted application code.
+
 ## Interrupting User Task timers
 
 Add a `boundaryTimer` node with its own `id`, the User Task ID in `attachedTo`,

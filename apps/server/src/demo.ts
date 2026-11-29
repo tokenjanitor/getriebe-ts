@@ -78,6 +78,7 @@ export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
               xml,
               registry.availableCapabilities,
               registry.behaviorLimits,
+              registry.javascriptEvaluator,
             ),
           ),
         };

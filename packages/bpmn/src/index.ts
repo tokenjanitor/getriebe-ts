@@ -1,4 +1,8 @@
-import { expressionScriptEvaluator } from "@getriebe/expressions";
+import {
+  EXPRESSION_SCRIPT_FORMAT,
+  expressionScriptEvaluator,
+  JAVASCRIPT_SCRIPT_FORMAT,
+} from "@getriebe/expressions";
 import { readDecisionTable } from "./decision.js";
 import { validateGraph } from "./graph.js";
 import type {
@@ -81,8 +85,20 @@ const taskDataElements = [
 ];
 
 interface ReadNodeContext extends ReadContext {
+  readonly scriptEvaluators: NonNullable<BpmnImportOptions["scriptEvaluators"]>;
   readonly locations: ReadonlyMap<string, Element>;
   readonly capabilities: Set<BpmnCapability>;
+}
+
+export function scriptTaskCapability(format: string) {
+  switch (format) {
+    case EXPRESSION_SCRIPT_FORMAT:
+      return "script-task-expression";
+    case JAVASCRIPT_SCRIPT_FORMAT:
+      return "script-task-javascript";
+    default:
+      return undefined;
+  }
 }
 
 export function* bpmnNodes(
@@ -200,16 +216,31 @@ function readNode(
       issues,
     );
     const scriptFormat = required(element, "scriptFormat", issues);
-    if (
-      scriptFormat !== undefined &&
-      scriptFormat !== expressionScriptEvaluator.format
-    ) {
+    if (scriptFormat === undefined) return;
+    const capability = scriptTaskCapability(scriptFormat);
+    if (capability === undefined) {
       error(
         issues,
         "unsupported-script-format",
         `Unsupported Script Task format ${scriptFormat}`,
         element,
       );
+      return;
+    }
+    const evaluator =
+      scriptFormat === EXPRESSION_SCRIPT_FORMAT
+        ? expressionScriptEvaluator
+        : context.scriptEvaluators.find(
+            ({ format }) => format === scriptFormat,
+          );
+    if (evaluator === undefined) {
+      error(
+        issues,
+        "missing-capability",
+        `Configured runtime lacks ${capability} (${scriptFormat})`,
+        element,
+      );
+      return;
     }
     const scripts = named(element, "script");
     const source = scripts[0];
@@ -250,13 +281,9 @@ function readNode(
       );
       return;
     }
-    if (
-      scriptFormat !== expressionScriptEvaluator.format ||
-      issues.length > portDiagnosticStart
-    )
-      return;
+    if (issues.length > portDiagnosticStart) return;
     try {
-      expressionScriptEvaluator.compile(
+      evaluator.compile(
         script,
         Object.fromEntries(data.inputs.map(({ name, kind }) => [name, kind])),
         output.kind,
@@ -270,6 +297,7 @@ function readNode(
       );
       return;
     }
+    context.capabilities.add(capability);
     return {
       element,
       node: {
@@ -717,7 +745,6 @@ function collectCapabilities(
     }
     if (node.kind === "serviceTask") required.add("service-task");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");
-    if (node.kind === "scriptTask") required.add("script-task-expression");
     if (node.kind === "boundaryTimer") {
       required.add("boundary-timer");
       required.add("expressions");
@@ -928,6 +955,7 @@ export function importBpmn(
     fields: {},
     locations,
     capabilities: required,
+    scriptEvaluators: options.scriptEvaluators ?? [],
     resourceIds: new Set(resources.map(({ id }) => id)),
     resourceParameters,
     language: attr(root, "expressionLanguage"),
@@ -938,9 +966,14 @@ export function importBpmn(
     for (const capability of capabilities) {
       if (options.availableCapabilities.has(capability)) continue;
       const elements =
-        capability === "script-task-expression"
+        capability === "script-task-expression" ||
+        capability === "script-task-javascript"
           ? [...bpmnNodes(scope)]
-              .filter(({ kind }) => kind === "scriptTask")
+              .filter(
+                (node) =>
+                  node.kind === "scriptTask" &&
+                  scriptTaskCapability(node.scriptFormat) === capability,
+              )
               .map(({ id }) => locations.get(id))
           : [process];
       for (const element of elements)

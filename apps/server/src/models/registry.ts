@@ -1,5 +1,6 @@
 import type { BpmnCapability } from "@getriebe/bpmn";
 import type { BehaviorLimits } from "@getriebe/model-check";
+import type { ScriptEvaluator } from "@getriebe/workflow";
 import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import type {
@@ -25,6 +26,7 @@ export interface ModelRegistryConfiguration
   readonly authorizedVersionIds: VersionVisibility;
   readonly availableCapabilities: ReadonlySet<BpmnCapability>;
   readonly serviceHandlerContracts: ReadonlyMap<string, ServiceContract>;
+  readonly javascriptEvaluator?: ScriptEvaluator;
 }
 
 const defaultCapabilities: readonly BpmnCapability[] = [
@@ -46,10 +48,15 @@ export function configureModelRegistry(
   options: ModelRegistryOptions,
   builtInVisibility: VersionVisibility,
   supportsTimers = false,
+  javascriptEvaluator?: ScriptEvaluator,
 ): ModelRegistryConfiguration {
   const availableCapabilities = new Set(
     options.availableCapabilities ?? defaultCapabilities,
   );
+  if (javascriptEvaluator === undefined)
+    availableCapabilities.delete("script-task-javascript");
+  else if (options.availableCapabilities === undefined)
+    availableCapabilities.add("script-task-javascript");
   const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
   if (!supportsTimers) availableCapabilities.delete("boundary-timer");
   else if (options.availableCapabilities === undefined)
@@ -69,6 +76,10 @@ export function configureModelRegistry(
     availableCapabilities,
     serviceHandlerContracts,
     authorizedVersionIds,
+    ...(javascriptEvaluator !== undefined &&
+    availableCapabilities.has("script-task-javascript")
+      ? { javascriptEvaluator }
+      : {}),
   };
 }
 

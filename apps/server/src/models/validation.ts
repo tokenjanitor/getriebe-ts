@@ -5,6 +5,7 @@ import {
   bpmnNodes,
   checkDecisionInterchange,
   importBpmn,
+  scriptTaskCapability,
 } from "@getriebe/bpmn";
 import {
   type BehavioralCheck,
@@ -13,6 +14,7 @@ import {
   checkModelBehavior,
   deploymentDecision,
 } from "@getriebe/model-check";
+import type { ScriptEvaluator } from "@getriebe/workflow";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
@@ -64,8 +66,12 @@ export async function inspectModel(
   xml: string,
   availableCapabilities: ReadonlySet<BpmnCapability>,
   limits?: Partial<BehaviorLimits>,
+  javascriptEvaluator?: ScriptEvaluator,
 ): Promise<ModelInspection> {
-  const imported = importBpmn(xml);
+  const imported = importBpmn(xml, {
+    scriptEvaluators:
+      javascriptEvaluator === undefined ? [] : [javascriptEvaluator],
+  });
   if (imported.status === "invalid") {
     return {
       status: "rejected",
@@ -90,9 +96,14 @@ export async function inspectModel(
     .filter((capability) => !availableCapabilities.has(capability))
     .flatMap((capability): Diagnostic[] => {
       const ids =
-        capability === "script-task-expression"
+        capability === "script-task-expression" ||
+        capability === "script-task-javascript"
           ? [...bpmnNodes(imported.model)]
-              .filter(({ kind }) => kind === "scriptTask")
+              .filter(
+                (node) =>
+                  node.kind === "scriptTask" &&
+                  scriptTaskCapability(node.scriptFormat) === capability,
+              )
               .map(({ id }) => id)
           : [imported.model.processId];
       return ids.map((elementId) => ({
