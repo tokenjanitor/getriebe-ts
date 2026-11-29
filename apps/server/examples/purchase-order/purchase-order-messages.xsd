@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  targetNamespace="urn:example:procurement:orders">
+  <xs:complexType name="OrderIssued">
+    <xs:sequence>
+      <xs:element name="purchaseOrderId" type="xs:string" />
+      <xs:element name="supplierId" type="xs:string" />
+      <xs:element name="amount" type="xs:decimal" />
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="OrderConfirmed">
+    <xs:sequence>
+      <xs:element name="purchaseOrderId" type="xs:string" />
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>

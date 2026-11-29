@@ -16,3 +16,8 @@ Sign in as a user with visible tasks. The host displays the task summary passed 
 _Parallel order checks_ showcase, claim a document-check task, open it in
 the worklist, and choose **Complete document check**. That example has no
 result fields.
+
+For the purchase order example, claim and open **Approve purchase request**.
+Enter the order and supplier IDs in the host form. Refresh the Worklist to
+load a task created by a subsequent message or timer. See the
+[purchase order walkthrough](../../../apps/server/examples/purchase-order/README.md).

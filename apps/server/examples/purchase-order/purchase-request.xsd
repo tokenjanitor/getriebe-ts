@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  targetNamespace="urn:example:procurement:payloads">
+  <xs:complexType name="PurchaseRequest">
+    <xs:sequence>
+      <xs:element name="requestId" type="xs:string" />
+      <xs:element name="amount" type="xs:decimal" />
+      <xs:element name="expedited" type="xs:boolean" minOccurs="0" />
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>

@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:request="urn:example:procurement:payloads"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  xmlns:procurement="urn:example:procurement"
+  xmlns:payloads="urn:example:procurement:orders"
+  targetNamespace="urn:example:procurement">
+  <bpmn:import namespace="urn:example:procurement:orders" location="purchase-order-messages.xsd"
+    importType="http://www.w3.org/2001/XMLSchema" />
+  <bpmn:import namespace="urn:example:procurement:payloads" location="purchase-request.xsd"
+    importType="http://www.w3.org/2001/XMLSchema" />
+  <bpmn:itemDefinition id="PurchaseRequestPayload" structureRef="request:PurchaseRequest" />
+  <bpmn:itemDefinition id="Flag" structureRef="xs:boolean" />
+  <bpmn:message id="PurchaseRequestSubmitted.V1" name="Purchase request submitted" itemRef="procurement:PurchaseRequestPayload" />
+  <bpmn:itemDefinition id="IssuedPayload" structureRef="payloads:OrderIssued" />
+  <bpmn:itemDefinition id="ConfirmedPayload" structureRef="payloads:OrderConfirmed" />
+  <bpmn:itemDefinition id="Text" structureRef="xs:string" />
+  <bpmn:itemDefinition id="Money" structureRef="xs:decimal" />
+  <bpmn:message id="PurchaseOrderIssued.V1" name="Purchase order" itemRef="procurement:IssuedPayload" />
+  <bpmn:message id="PurchaseOrderConfirmed.V1" name="Purchase order confirmed" itemRef="procurement:ConfirmedPayload" />
+  <bpmn:correlationProperty id="PurchaseOrderId" type="xs:string">
+    <bpmn:correlationPropertyRetrievalExpression messageRef="procurement:PurchaseOrderIssued.V1">
+      <bpmn:messagePath>purchaseOrderId</bpmn:messagePath>
+    </bpmn:correlationPropertyRetrievalExpression>
+    <bpmn:correlationPropertyRetrievalExpression messageRef="procurement:PurchaseOrderConfirmed.V1">
+      <bpmn:messagePath>purchaseOrderId</bpmn:messagePath>
+    </bpmn:correlationPropertyRetrievalExpression>
+  </bpmn:correlationProperty>
+  <bpmn:resource id="reviewer" name="Reviewer" />
+  <bpmn:process id="PurchaseOrderApproval" name="Approve and confirm a purchase order" isExecutable="true">
+    <bpmn:property id="purchaseOrderId" itemSubjectRef="procurement:Text" />
+    <bpmn:property id="supplierId" itemSubjectRef="procurement:Text" />
+    <bpmn:property id="amount" itemSubjectRef="procurement:Money" />
+    <bpmn:property id="confirmedOrderId" itemSubjectRef="procurement:Text" />
+    <bpmn:property id="requestId" itemSubjectRef="procurement:Text" />
+    <bpmn:property id="expedited" itemSubjectRef="procurement:Flag" />
+    <bpmn:startEvent id="RequestSubmittedV1">
+      <bpmn:dataOutput id="RequestPayloadV1" itemSubjectRef="procurement:PurchaseRequestPayload" />
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>RequestPayloadV1</bpmn:sourceRef>
+        <bpmn:targetRef>requestId</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$RequestPayloadV1/requestId</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$requestId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>RequestPayloadV1</bpmn:sourceRef>
+        <bpmn:targetRef>amount</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$RequestPayloadV1/amount</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$amount</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>RequestPayloadV1</bpmn:sourceRef>
+        <bpmn:targetRef>expedited</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$RequestPayloadV1/expedited</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$expedited</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>RequestPayloadV1</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition messageRef="procurement:PurchaseRequestSubmitted.V1" />
+    </bpmn:startEvent>
+    <bpmn:userTask id="ApproveRequest" name="Approve purchase request">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="ApprovalAmount" name="amount" itemSubjectRef="procurement:Money" />
+        <bpmn:dataOutput id="ApprovedOrderId" name="purchaseOrderId" itemSubjectRef="procurement:Text" />
+        <bpmn:dataOutput id="ApprovedSupplierId" name="supplierId" itemSubjectRef="procurement:Text" />
+        <bpmn:inputSet><bpmn:dataInputRefs>ApprovalAmount</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>ApprovedOrderId</bpmn:dataOutputRefs><bpmn:dataOutputRefs>ApprovedSupplierId</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef><bpmn:targetRef>ApprovalAmount</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>ApprovedOrderId</bpmn:sourceRef><bpmn:targetRef>purchaseOrderId</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>ApprovedSupplierId</bpmn:sourceRef><bpmn:targetRef>supplierId</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>procurement:reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:sendTask id="SendOrder" name="Send order" messageRef="procurement:PurchaseOrderIssued.V1"
+      implementation="##unspecified">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="OrderPayload" itemSubjectRef="procurement:IssuedPayload" />
+        <bpmn:inputSet><bpmn:dataInputRefs>OrderPayload</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet />
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>purchaseOrderId</bpmn:sourceRef>
+        <bpmn:targetRef>OrderPayload</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$purchaseOrderId</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$OrderPayload/purchaseOrderId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>supplierId</bpmn:sourceRef>
+        <bpmn:targetRef>OrderPayload</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$supplierId</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$OrderPayload/supplierId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>OrderPayload</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$amount</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$OrderPayload/amount</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataInputAssociation>
+    </bpmn:sendTask>
+    <bpmn:eventBasedGateway id="MessageOrDeadline" gatewayDirection="Diverging" />
+    <bpmn:intermediateCatchEvent id="WaitForConfirmation" name="Wait for supplier">
+      <bpmn:dataOutput id="ConfirmationPayload" itemSubjectRef="procurement:ConfirmedPayload" />
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>ConfirmationPayload</bpmn:sourceRef>
+        <bpmn:targetRef>confirmedOrderId</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$ConfirmationPayload/purchaseOrderId</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$confirmedOrderId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>ConfirmationPayload</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition messageRef="procurement:PurchaseOrderConfirmed.V1" />
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="ConfirmationDeadline" name="Confirmation deadline">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression"
+          language="https://tokenjanitor.github.io/getriebe/languages/expression/v1">"PT10S"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:userTask id="FollowUp" name="Follow up with supplier">
+      <bpmn:potentialOwner><bpmn:resourceRef>procurement:reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="Confirmed" />
+    <bpmn:endEvent id="FollowedUp" />
+    <bpmn:sequenceFlow id="Review" sourceRef="RequestSubmittedV1" targetRef="ApproveRequest" />
+    <bpmn:sequenceFlow id="Send" sourceRef="ApproveRequest" targetRef="SendOrder" />
+    <bpmn:sequenceFlow id="Wait" sourceRef="SendOrder" targetRef="MessageOrDeadline" />
+    <bpmn:sequenceFlow id="Message" sourceRef="MessageOrDeadline" targetRef="WaitForConfirmation" />
+    <bpmn:sequenceFlow id="Deadline" sourceRef="MessageOrDeadline" targetRef="ConfirmationDeadline" />
+    <bpmn:sequenceFlow id="Escalate" sourceRef="ConfirmationDeadline" targetRef="FollowUp" />
+    <bpmn:sequenceFlow id="FinishFollowUp" sourceRef="FollowUp" targetRef="FollowedUp" />
+    <bpmn:sequenceFlow id="Finish" sourceRef="WaitForConfirmation" targetRef="Confirmed" />
+  </bpmn:process>
+  <bpmn:collaboration id="ProcurementCollaboration">
+    <bpmn:participant id="Buyer" name="Buyer" processRef="procurement:PurchaseOrderApproval" />
+    <bpmn:participant id="Supplier" name="Supplier" />
+    <bpmn:participant id="ERP" name="ERP" />
+    <bpmn:messageFlow id="SubmitRequest" sourceRef="procurement:ERP" targetRef="procurement:RequestSubmittedV1"
+      messageRef="procurement:PurchaseRequestSubmitted.V1" />
+    <bpmn:messageFlow id="IssueOrder" sourceRef="procurement:SendOrder" targetRef="procurement:Supplier"
+      messageRef="procurement:PurchaseOrderIssued.V1" />
+    <bpmn:messageFlow id="ConfirmOrder" sourceRef="procurement:Supplier" targetRef="procurement:WaitForConfirmation"
+      messageRef="procurement:PurchaseOrderConfirmed.V1" />
+    <bpmn:subConversation id="SupplierOrder" name="Order and confirmation">
+      <bpmn:participantRef>procurement:Buyer</bpmn:participantRef>
+      <bpmn:participantRef>procurement:Supplier</bpmn:participantRef>
+      <bpmn:correlationKey id="SupplierOrderKey" name="Purchase order ID">
+        <bpmn:correlationPropertyRef>procurement:PurchaseOrderId</bpmn:correlationPropertyRef>
+      </bpmn:correlationKey>
+      <bpmn:conversation id="Ordering">
+        <bpmn:participantRef>procurement:Buyer</bpmn:participantRef>
+        <bpmn:participantRef>procurement:Supplier</bpmn:participantRef>
+        <bpmn:messageFlowRef>procurement:IssueOrder</bpmn:messageFlowRef>
+      </bpmn:conversation>
+      <bpmn:conversation id="Acknowledgement">
+        <bpmn:participantRef>procurement:Buyer</bpmn:participantRef>
+        <bpmn:participantRef>procurement:Supplier</bpmn:participantRef>
+        <bpmn:messageFlowRef>procurement:ConfirmOrder</bpmn:messageFlowRef>
+      </bpmn:conversation>
+    </bpmn:subConversation>
+  </bpmn:collaboration>
+  <bpmndi:BPMNDiagram id="ProcurementDiagram">
+    <bpmndi:BPMNPlane id="ProcurementPlane" bpmnElement="ProcurementCollaboration">
+      <bpmndi:BPMNShape id="Buyer_di" bpmnElement="Buyer" isHorizontal="true"><dc:Bounds x="40" y="185" width="830" height="275" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ERP_di" bpmnElement="ERP" isHorizontal="true"><dc:Bounds x="40" y="48" width="210" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Supplier_di" bpmnElement="Supplier" isHorizontal="true"><dc:Bounds x="285" y="48" width="555" height="68" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="RequestSubmittedV1_di" bpmnElement="RequestSubmittedV1"><dc:Bounds x="100" y="270" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ApproveRequest_di" bpmnElement="ApproveRequest"><dc:Bounds x="166" y="248" width="116" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="SendOrder_di" bpmnElement="SendOrder"><dc:Bounds x="312" y="248" width="106" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="MessageOrDeadline_di" bpmnElement="MessageOrDeadline"><dc:Bounds x="451" y="263" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="WaitForConfirmation_di" bpmnElement="WaitForConfirmation"><dc:Bounds x="536" y="270" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Confirmed_di" bpmnElement="Confirmed"><dc:Bounds x="648" y="270" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ConfirmationDeadline_di" bpmnElement="ConfirmationDeadline"><dc:Bounds x="458" y="352" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="FollowUp_di" bpmnElement="FollowUp"><dc:Bounds x="540" y="330" width="126" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="FollowedUp_di" bpmnElement="FollowedUp"><dc:Bounds x="714" y="352" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Review_di" bpmnElement="Review"><di:waypoint x="136" y="288" /><di:waypoint x="166" y="288" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Send_di" bpmnElement="Send"><di:waypoint x="282" y="288" /><di:waypoint x="312" y="288" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Wait_di" bpmnElement="Wait"><di:waypoint x="418" y="288" /><di:waypoint x="451" y="288" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_di" bpmnElement="Message"><di:waypoint x="501" y="288" /><di:waypoint x="536" y="288" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Finish_di" bpmnElement="Finish"><di:waypoint x="572" y="288" /><di:waypoint x="648" y="288" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Deadline_di" bpmnElement="Deadline"><di:waypoint x="476" y="313" /><di:waypoint x="476" y="352" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Escalate_di" bpmnElement="Escalate"><di:waypoint x="494" y="370" /><di:waypoint x="540" y="370" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="FinishFollowUp_di" bpmnElement="FinishFollowUp"><di:waypoint x="666" y="370" /><di:waypoint x="714" y="370" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="SubmitRequest_di" bpmnElement="SubmitRequest"><di:waypoint x="118" y="116" /><di:waypoint x="118" y="270" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="IssueOrder_di" bpmnElement="IssueOrder"><di:waypoint x="365" y="248" /><di:waypoint x="365" y="116" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="ConfirmOrder_di" bpmnElement="ConfirmOrder"><di:waypoint x="554" y="116" /><di:waypoint x="554" y="270" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

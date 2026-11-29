@@ -91,6 +91,17 @@ The review reads the current revision before tallying. The caller catches
 resubmission opens fresh review tasks with the updated amount and revision,
 and that both calls use the same originally bound review version.
 
+## Purchase order messages
+
+Run `pnpm example:purchase-order-messages` to start a local Effect server
+and run one confirmed order and one timeout. The ERP starts each instance
+with a versioned message. A reviewer approves it through the Worklist API
+and Getriebe sends the order to the simulated supplier. Check the printed
+receipt, winner and follow-up task for each run.
+
+For the browser Worklist walkthrough and the three deployable files, see
+the [purchase order example](apps/server/examples/purchase-order/README.md).
+
 ## Develop locally
 
 Use [Node.js](https://nodejs.org/) 26.13.1 and [pnpm](https://pnpm.io/) 12.23.0.

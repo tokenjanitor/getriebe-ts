@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface WorklistProps {
   readonly client: GetriebeClient;
+  readonly taskTitle?: (task: TaskSummary) => string;
   readonly onOpenTask: (task: TaskSummary) => void;
   readonly onSessionExpired: () => void;
   readonly refreshIntervalMs?: number;
@@ -31,6 +32,7 @@ const localDeadline = new Intl.DateTimeFormat(undefined, {
 export function Worklist({
   client,
   onOpenTask,
+  taskTitle,
   onSessionExpired,
   refreshIntervalMs = 30_000,
   pageSize = 25,
@@ -293,7 +295,7 @@ export function Worklist({
                 <li className="gt-worklist__item" key={item.id}>
                   <div>
                     <h3>
-                      {item.bpmnElementId}
+                      {taskTitle?.(item) ?? item.bpmnElementId}
                       {item.multiInstance === undefined
                         ? ""
                         : ` · ${item.multiInstance.item}`}
