@@ -28,6 +28,13 @@ test("the Effect worklist opens one outer task after both internal role tasks", 
   const origin = await startCli(t, await sqliteStorage(t));
   const admin = await signIn(origin, "admin");
   const requester = await signIn(origin, "requester");
+  const { features } = await json<{
+    features: { id: string; status: string }[];
+  }>(await admin("GET", "/capabilities"));
+  assert.equal(
+    features.find(({ id }) => id === "embedded-subprocess")?.status,
+    "supported",
+  );
   const actors = [];
   for (const role of ["budget-reviewer", "purchasing-reviewer"]) {
     await json(await admin("POST", "/roles", { key: role, name: role }), 201);
