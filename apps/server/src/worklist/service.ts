@@ -14,7 +14,7 @@ import {
   captureDataVersion,
   frozenInputs,
 } from "../instances/data.ts";
-import { compileVersion } from "../instances/execution.ts";
+import { loadModelExecution } from "../instances/execution.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
@@ -102,15 +102,21 @@ export const executionContext = Effect.fn("Worklist.executionContext")(
   function* (tx: StorageTransaction, task: UserTask) {
     const instance = yield* getProcessInstance(tx, task.instanceId);
     const version = yield* getModelVersion(tx, task.versionId);
+    const rootVersion =
+      instance === undefined
+        ? undefined
+        : instance.versionId === version?.id
+          ? version
+          : yield* getModelVersion(tx, instance.versionId);
     if (
       instance === undefined ||
       version === undefined ||
-      instance.versionId !== version.id
+      rootVersion === undefined
     )
       return yield* Effect.die(
         new TypeError("Task has no compatible workflow instance"),
       );
-    return { instance, version };
+    return { instance, version, rootVersion };
   },
 );
 
@@ -125,15 +131,17 @@ export const startTaskAttempt = Effect.fn("Worklist.startAttempt")(function* (
     return yield* new AttemptNotCurrent({ reason: "missing" });
   if (task.conflictedAttemptId !== previous.id)
     return yield* new TaskAttemptUnneeded();
-  const { instance, version } = yield* executionContext(tx, task);
+  const { instance, version, rootVersion } = yield* executionContext(tx, task);
   const node = findBpmnNode(version.definition, task.bpmnElementId);
   if (node?.kind !== "userTask")
     return yield* Effect.die(
       new TypeError("Task does not refer to a User Task"),
     );
-  const workflow = compileVersion(version).restore(instance.workflowSnapshot);
+  const execution = yield* loadModelExecution(tx, rootVersion);
+  const workflow = execution.workflow.restore(instance.workflowSnapshot);
   const active = workflow.activities.find(({ id }) => id === task.activityId);
-  if (!active) return yield* new TaskInputsMissing();
+  if (!active || execution.findElement(active.nodeId).version.id !== version.id)
+    return yield* new TaskInputsMissing();
   const data = activityData(instance, workflow, active.scopeExecutionId);
   if (
     node.multiInstance !== undefined &&
@@ -149,6 +157,7 @@ export const startTaskAttempt = Effect.fn("Worklist.startAttempt")(function* (
     instance,
     node.inputs,
     node.outputs,
+    task.scopePath,
   );
   const attempt: TaskAttempt = {
     id: randomUUID(),

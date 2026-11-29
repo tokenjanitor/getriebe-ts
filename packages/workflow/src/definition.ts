@@ -12,6 +12,7 @@ import {
   MAX_TIMER_DURATION_MS,
   type ValueKind,
 } from "@getriebe/process-values";
+import { qualifyCallScope, validateCallBindings } from "./call.js";
 import { validateGraphLoops } from "./graph-loops.js";
 
 export interface WorkflowExpression {
@@ -52,6 +53,20 @@ export interface WorkflowScriptTask {
   ];
 }
 
+export interface WorkflowCallBinding {
+  readonly source: string;
+  readonly target: string;
+  readonly kind: ValueKind;
+}
+
+export interface WorkflowCallActivity {
+  readonly id: string;
+  readonly kind: "callActivity";
+  readonly target: WorkflowDefinition;
+  readonly inputs: readonly WorkflowCallBinding[];
+  readonly outputs: readonly WorkflowCallBinding[];
+}
+
 export interface WorkflowDecisionTable {
   readonly tableId: string;
   readonly inputField: string;
@@ -83,6 +98,7 @@ export type WorkflowNode = FlowNode &
         readonly decision: WorkflowDecisionTable;
       }
     | WorkflowScriptTask
+    | WorkflowCallActivity
     | {
         readonly kind: "subProcess";
         readonly scope: WorkflowScope;
@@ -127,6 +143,7 @@ export type WorkflowDefinitionErrorCode =
   | "invalid-loop"
   | "invalid-activity"
   | "invalid-timer"
+  | "invalid-call-binding"
   | "invalid-multi-instance"
   | "disconnected";
 
@@ -239,6 +256,9 @@ type Step =
 export interface ScopePlan {
   readonly nodeId: string;
   readonly parentNodeId?: string;
+  readonly call?: Pick<WorkflowCallActivity, "inputs" | "outputs"> & {
+    readonly targetVersionId: string;
+  };
   readonly waiting: string;
   readonly timer?: TimerPlan;
   readonly childPlaces: readonly string[];
@@ -406,6 +426,7 @@ function compileScope(
       kind !== "intermediateTimer" &&
       kind !== "terminateEnd" &&
       kind !== "subProcess" &&
+      kind !== "callActivity" &&
       kind !== "businessRuleTask" &&
       kind !== "scriptTask" &&
       !isActivityKind(kind)
@@ -728,7 +749,7 @@ function compileScope(
           ownerExit.outputs,
         ),
       });
-    } else if (node.kind === "subProcess") {
+    } else if (node.kind === "subProcess" || node.kind === "callActivity") {
       const waiting = `scope:${nodeId}`;
       const childEntry = `scope-start:${nodeId}`;
       const enter = addTransition(inputs, [waiting, childEntry]);
@@ -739,12 +760,17 @@ function compileScope(
         transitionId: enter,
         emptyPlaces: [waiting],
       });
+      const isCall = node.kind === "callActivity";
+      const childScope = isCall
+        ? qualifyCallScope(nodeId, node.target)
+        : node.scope;
+      if (isCall) validateCallBindings(node, fields);
       const childPlaces = compileScope(
-        node.scope,
-        compilation,
+        childScope,
+        isCall ? { ...compilation, fieldIds: new Set() } : compilation,
         childEntry,
         nodeId,
-        fields,
+        isCall ? {} : fields,
         { waiting, outputs },
       );
       const timer = timers.get(nodeId);
@@ -762,7 +788,16 @@ function compileScope(
         ...(owner === undefined ? {} : { parentNodeId: owner }),
         waiting,
         childPlaces,
-        fields: Object.freeze({ ...node.scope.fields }),
+        fields: Object.freeze({ ...childScope.fields }),
+        ...(isCall
+          ? {
+              call: {
+                inputs: node.inputs,
+                outputs: node.outputs,
+                targetVersionId: node.target.id,
+              },
+            }
+          : {}),
       });
       places.push(waiting, ...childPlaces);
       steps.push({

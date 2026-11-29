@@ -90,7 +90,9 @@ export async function inspectModel(
     };
   }
   const interchange = await checkDecisionInterchange(bpmnNodes(imported.model));
-  const behavior = checkModelBehavior(imported.model, limits);
+  const behavior = imported.model.requiredCapabilities.includes("call-activity")
+    ? undefined
+    : checkModelBehavior(imported.model, limits);
   const policy = deploymentDecision("valid", behavior);
   const unavailable: Diagnostic[] = imported.model.requiredCapabilities
     .filter((capability) => !availableCapabilities.has(capability))
@@ -123,9 +125,9 @@ export async function inspectModel(
         unavailable.length === 0 &&
         interchange.length === 0,
       diagnostics: [...unavailable, ...interchange, ...policy.diagnostics],
-      checkerVersion: behavior.checkerVersion,
+      checkerVersion,
       structure: "valid",
-      behavioralChecks: behavior.behavioralChecks,
+      behavioralChecks: behavior?.behavioralChecks ?? [],
     },
   };
 }

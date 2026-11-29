@@ -94,9 +94,36 @@ const versionFields = {
 
 export const versionSummaryBody = Schema.Struct(versionFields);
 
+const processPort = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals([
+    "string",
+    "boolean",
+    "long",
+    "decimal",
+    "string-list",
+    "boolean-list",
+  ]),
+});
+
 export const versionBody = Schema.Struct({
   ...versionFields,
   validation: modelValidationBody,
+  processInterface: Schema.optionalKey(
+    Schema.Struct({
+      inputs: Schema.Array(processPort),
+      outputs: Schema.Array(processPort),
+    }),
+  ),
+  callBindings: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        callActivityId: Schema.String,
+        targetVersionId: Schema.String,
+      }),
+    ),
+  ),
   roleBindings: Schema.Array(
     Schema.Struct({
       bpmnResourceId: Schema.String,
@@ -166,6 +193,7 @@ export const capabilityIds = [
   "terminate-end",
   "parallel-multi-instance",
   "embedded-subprocess",
+  "call-activity",
   "business-rule-task",
   "script-task-expression",
   "script-task-javascript",

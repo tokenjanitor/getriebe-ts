@@ -6,6 +6,7 @@ import type {
   BpmnDataOutput,
   BpmnDiagnostic,
   BpmnExpression,
+  BpmnProcessPort,
 } from "./model.js";
 import {
   attr,
@@ -459,18 +460,13 @@ export function readRecipientField(
   return field;
 }
 
-interface TaskPort {
-  readonly id: string;
-  readonly name: string;
-  readonly kind: ValueKind;
-}
-
 function readPorts(
   io: Element | undefined,
   direction: "input" | "output",
   context: ReadContext,
-): Map<string, TaskPort> {
-  const ports = new Map<string, TaskPort>();
+  explicitNames: boolean,
+): Map<string, BpmnProcessPort> {
+  const ports = new Map<string, BpmnProcessPort>();
   if (!io) return ports;
   const names = new Set<string>();
   const portName = direction === "input" ? "dataInput" : "dataOutput";
@@ -483,7 +479,9 @@ function readPorts(
     checkChildren(node, ["documentation"], context.issues);
     const id = required(node, "id", context.issues);
     const kind = fieldType(node, context);
-    const name = attr(node, "name") ?? id;
+    const name = explicitNames
+      ? required(node, "name", context.issues)
+      : (attr(node, "name") ?? id);
     if (!name || names.has(name)) {
       error(
         context.issues,
@@ -593,15 +591,21 @@ function association(
   return { source, target };
 }
 
-export function readTaskData(task: Element, context: ReadContext) {
-  const specifications = named(task, "ioSpecification");
+export function readPortSpecification(
+  owner: Element,
+  context: ReadContext,
+  explicit: boolean,
+) {
+  const specifications = named(owner, "ioSpecification");
   const io = specifications[0];
-  if (specifications.length > 1)
+  if (specifications.length > 1 || (explicit && io === undefined))
     error(
       context.issues,
       "invalid-task-io-set",
-      "A task may have one I/O specification",
-      task,
+      explicit
+        ? "Expected one I/O specification"
+        : "A task may have one I/O specification",
+      owner,
     );
   if (io) {
     checkAttributes(io, ["id"], context.issues);
@@ -611,8 +615,22 @@ export function readTaskData(task: Element, context: ReadContext) {
       context.issues,
     );
   }
-  const inputPorts = readPorts(io, "input", context);
-  const outputPorts = readPorts(io, "output", context);
+  return {
+    inputPorts: readPorts(io, "input", context, explicit),
+    outputPorts: readPorts(io, "output", context, explicit),
+  };
+}
+
+export function readTaskData(
+  task: Element,
+  context: ReadContext,
+  explicit = false,
+) {
+  const { inputPorts, outputPorts } = readPortSpecification(
+    task,
+    context,
+    explicit,
+  );
   const inputs: BpmnDataInput[] = [];
   const outputs: BpmnDataOutput[] = [];
   const seenInputs = new Set<string>();

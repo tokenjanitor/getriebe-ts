@@ -1,6 +1,10 @@
 import { findBpmnNode } from "@getriebe/bpmn";
 import { decodeProcessValue } from "@getriebe/process-values";
-import type { WorkflowActivity, WorkflowInstance } from "@getriebe/workflow";
+import {
+  splitCalledElementId,
+  type WorkflowActivity,
+  type WorkflowInstance,
+} from "@getriebe/workflow";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
 import {
@@ -35,7 +39,10 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
         throw new TypeError("Invalid task for activation");
       return Effect.void;
     }
-    const node = findBpmnNode(version.definition, activity.nodeId);
+    const node = findBpmnNode(
+      version.definition,
+      splitCalledElementId(activity.nodeId)?.elementId ?? activity.nodeId,
+    );
     if (node?.kind !== "userTask")
       throw new TypeError("User activity does not match its model version");
     const multiInstance = node.multiInstance;
@@ -71,7 +78,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
       tx,
       {
         instanceId: process.id,
-        modelId: process.modelId,
+        modelId: version.modelId,
         versionId: version.id,
         activityId: activity.id,
         bpmnElementId: node.id,
@@ -111,7 +118,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
       multiInstance !== undefined && member !== undefined
         ? { ...inputs, [multiInstance.inputItem]: member.item }
         : inputs,
-      captureDataVersion(process, node.inputs, node.outputs),
+      captureDataVersion(process, node.inputs, node.outputs, scopePath),
       recipient,
     ).pipe(
       Effect.flatMap((task) => {

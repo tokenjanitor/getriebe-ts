@@ -14,7 +14,7 @@ import {
   captureDataVersion,
   validateResult,
 } from "../instances/data.ts";
-import { compileVersion, driveInstance } from "../instances/execution.ts";
+import { driveInstance, loadModelExecution } from "../instances/execution.ts";
 import { saveProcessInstance } from "../instances/repository.ts";
 import {
   type StorageTransaction,
@@ -74,14 +74,21 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     if (attempt.id !== request.attemptId)
       return yield* new AttemptNotCurrent({ reason: "superseded" });
 
-    const { instance, version } = yield* executionContext(tx, task);
+    const { instance, version, rootVersion } = yield* executionContext(
+      tx,
+      task,
+    );
     const node = findBpmnNode(version.definition, task.bpmnElementId);
     if (node?.kind !== "userTask") return yield* new CompletionRejected();
     const multiInstance = node.multiInstance;
-    const workflow = compileVersion(version);
+    const { workflow, findElement } = yield* loadModelExecution(
+      tx,
+      rootVersion,
+    );
     const before = workflow.restore(instance.workflowSnapshot);
     const active = before.activities.find(({ id }) => id === task.activityId);
-    if (!active) return yield* new CompletionRejected();
+    if (!active || findElement(active.nodeId).version.id !== version.id)
+      return yield* new CompletionRejected();
     const data = activityData(instance, before, active.scopeExecutionId);
     if (task.conflictedAttemptId === attempt.id)
       return { status: "data-conflict" } satisfies Completion;
@@ -89,7 +96,12 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       multiInstance === undefined
         ? attempt.datasetVersion !== undefined &&
           attempt.datasetVersion !==
-            captureDataVersion(instance, node.inputs, node.outputs)
+            captureDataVersion(
+              instance,
+              node.inputs,
+              node.outputs,
+              task.scopePath,
+            )
         : !matchesRoundInputs(node, task, attempt, data)
     ) {
       yield* recordEvent(
@@ -127,7 +139,7 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       workflowSnapshot: completed.instance.snapshot(),
     };
     if (multiInstance === undefined) {
-      if (completed.executedNodeId !== task.bpmnElementId)
+      if (completed.executedNodeId !== active.nodeId)
         return yield* new CompletionRejected();
       changed = applyResult(
         instance,
@@ -154,7 +166,7 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
           active.scopeExecutionId,
         );
     }
-    const progressed = yield* driveInstance(tx, changed, version).pipe(
+    const progressed = yield* driveInstance(tx, changed, rootVersion).pipe(
       Effect.catchIf(
         (error) => error instanceof RecipientResolutionError,
         (error) =>

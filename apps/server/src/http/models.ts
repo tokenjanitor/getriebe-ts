@@ -8,6 +8,7 @@ import {
   HttpApiSchema,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
+import { bindModelCalls } from "../models/calls.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
 import {
   bindModelRoles,
@@ -400,10 +401,13 @@ export function modelHandlers(
     }
     const result = yield* asModelManager(request, (tx, actor) =>
       Effect.gen(function* () {
-        const { validation, roleBindings } = yield* bindModelRoles(
+        const { validation: roleValidation, roleBindings } =
+          yield* bindModelRoles(tx, inspection, serviceHandlerContracts);
+        const { validation, boundCalls } = yield* bindModelCalls(
           tx,
-          inspection,
-          serviceHandlerContracts,
+          inspection.model,
+          roleValidation,
+          availableCapabilities,
         );
         const version =
           deploy && validation.deployable
@@ -413,6 +417,7 @@ export function modelHandlers(
                 validation,
                 roleBindings,
                 actor,
+                boundCalls,
               )
             : undefined;
         return { validation, version };
@@ -643,6 +648,12 @@ export function modelHandlers(
             ...versionView(version),
             validation: version.validation,
             roleBindings: version.roleBindings,
+            ...(version.boundCalls === undefined
+              ? {}
+              : { callBindings: version.boundCalls.callBindings }),
+            ...(version.definition.processInterface === undefined
+              ? {}
+              : { processInterface: version.definition.processInterface }),
           })),
         ),
       )

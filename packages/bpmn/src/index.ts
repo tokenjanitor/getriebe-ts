@@ -13,6 +13,7 @@ import type {
   BpmnImportResult,
   BpmnModel,
   BpmnNode,
+  BpmnProcessInterface,
   BpmnScope,
 } from "./model.js";
 import { readMultiInstance } from "./multi-instance.js";
@@ -23,6 +24,7 @@ import {
   readExpression,
   readFields,
   readItemTypes,
+  readPortSpecification,
   readRecipientField,
   readResource,
   readTaskData,
@@ -71,6 +73,7 @@ const vertexElements = [
   "boundaryEvent",
   "intermediateCatchEvent",
   "subProcess",
+  "callActivity",
 ];
 const scopeElements = [
   ...drawingElements,
@@ -88,6 +91,7 @@ const taskDataElements = [
 interface ReadNodeContext extends ReadContext {
   readonly scriptEvaluators: NonNullable<BpmnImportOptions["scriptEvaluators"]>;
   readonly locations: ReadonlyMap<string, Element>;
+  readonly imports: readonly Element[];
   readonly capabilities: Set<BpmnCapability>;
 }
 
@@ -242,6 +246,56 @@ function readNode(
             ...(defaultFlowId === undefined ? {} : { defaultFlowId }),
           }
         : { id, kind: "and" },
+    };
+  }
+  if (bpmn(element, "callActivity")) {
+    checkAttributes(element, [...common, "calledElement"], issues);
+    checkChildren(element, [...flowNodeChildren, ...taskDataElements], issues);
+    const called = attr(element, "calledElement") ?? "";
+    const reference = called.includes(":")
+      ? qname(called, element, null)
+      : undefined;
+    if (!reference?.namespace) {
+      error(
+        issues,
+        "invalid-called-element",
+        "Expected a namespace-qualified calledElement",
+        element,
+      );
+      return;
+    }
+    const importLocation = context.imports
+      .filter(
+        (entry) =>
+          attr(entry, "namespace")?.trim() === reference.namespace &&
+          attr(entry, "importType")?.trim() === BPMN_NAMESPACE,
+      )
+      .map((entry) => attr(entry, "location")?.trim())
+      .find((location) => location);
+    if (importLocation === undefined) {
+      error(
+        issues,
+        "missing-call-import",
+        "Expected a BPMN Import with a location for the calledElement namespace",
+        element,
+      );
+      return;
+    }
+    const { inputs, outputs } = readTaskData(element, context, true);
+    context.capabilities.add("call-activity");
+    return {
+      element,
+      node: {
+        id,
+        kind: "callActivity",
+        target: {
+          targetNamespace: reference.namespace,
+          processId: reference.local,
+        },
+        importLocation,
+        inputs,
+        outputs,
+      },
     };
   }
   if (bpmn(element, "scriptTask")) {
@@ -814,8 +868,12 @@ function collectCapabilities(
   }
 }
 
-function readScope(process: Element, parent: ReadNodeContext): BpmnScope {
-  const fields = readFields(process, parent);
+function readScope(
+  process: Element,
+  parent: ReadNodeContext,
+  interfaceFields: BpmnScope["fields"] = {},
+): BpmnScope {
+  const fields = { ...readFields(process, parent), ...interfaceFields };
   const context = { ...parent, fields: { ...parent.fields, ...fields } };
   const nodes = children(process).flatMap((element) => {
     if (
@@ -886,6 +944,7 @@ function readDefinition(
       [
         "process",
         "itemDefinition",
+        "import",
         "resource",
         "documentation",
         "category",
@@ -931,7 +990,7 @@ function readDefinition(
     return;
   }
   checkAttributes(process, ["id", "name", "isExecutable"], issues);
-  checkChildren(process, scopeElements, issues);
+  checkChildren(process, [...scopeElements, "ioSpecification"], issues);
   const processId = required(process, "id", issues);
   return targetNamespace === undefined || processId === undefined
     ? undefined
@@ -1005,16 +1064,43 @@ export function importBpmn(
   const contextBase = { issues, namespace: targetNamespace, itemTypes };
   const { resources, resourceParameters } = readResources(root, contextBase);
   const required = new Set<BpmnCapability>(["sequence"]);
-  const scope = readScope(process, {
+  const context: ReadNodeContext = {
     ...contextBase,
     fields: {},
     locations,
+    imports: named(root, "import"),
     capabilities: required,
     scriptEvaluators: options.scriptEvaluators ?? [],
     resourceIds: new Set(resources.map(({ id }) => id)),
     resourceParameters,
     language: attr(root, "expressionLanguage"),
-  });
+  };
+  for (const entry of context.imports) {
+    checkAttributes(entry, ["namespace", "location", "importType"], issues);
+    checkChildren(entry, [], issues);
+  }
+  let processInterface: BpmnProcessInterface | undefined;
+  if (named(process, "ioSpecification").length > 0) {
+    const { inputPorts, outputPorts } = readPortSpecification(
+      process,
+      context,
+      true,
+    );
+    processInterface = {
+      inputs: [...inputPorts.values()],
+      outputs: [...outputPorts.values()],
+    };
+  }
+  const scope = readScope(
+    process,
+    context,
+    Object.fromEntries(
+      [
+        ...(processInterface?.inputs ?? []),
+        ...(processInterface?.outputs ?? []),
+      ].map(({ id, kind }) => [id, kind]),
+    ),
+  );
   if (issues.length > 0) return { status: "invalid", diagnostics: issues };
   const capabilities = [...required].sort();
   if (options.availableCapabilities) {
@@ -1053,6 +1139,7 @@ export function importBpmn(
           element.localName === "BPMNDiagram",
       ),
       ...scope,
+      ...(processInterface === undefined ? {} : { processInterface }),
       resources,
       requiredCapabilities: capabilities,
     },

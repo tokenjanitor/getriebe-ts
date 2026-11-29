@@ -43,6 +43,7 @@ const decisionEventBody = Schema.Struct({
       Schema.Struct({
         id: Schema.String,
         bpmnElementId: Schema.String,
+        targetVersionId: Schema.optionalKey(Schema.String),
       }),
     ),
   ),

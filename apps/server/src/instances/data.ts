@@ -7,10 +7,11 @@ import {
   type ProcessData,
   ValueError,
 } from "@getriebe/process-values";
-import type {
-  Workflow,
-  WorkflowInstance,
-  WorkflowScopeExecution,
+import {
+  splitCalledElementId,
+  type Workflow,
+  type WorkflowInstance,
+  type WorkflowScopeExecution,
 } from "@getriebe/workflow";
 import type {
   InstanceData,
@@ -48,10 +49,14 @@ export function activityData(
   scopeExecutionId: string | undefined,
 ): InstanceData {
   if (scopeExecutionId === undefined) return process.data;
+  const scopes = lineage(instance, scopeExecutionId);
+  const boundary = scopes.findIndex(
+    ({ targetVersionId }) => targetVersionId !== undefined,
+  );
   return Object.fromEntries([
-    ...Object.entries(process.data),
-    ...lineage(instance, scopeExecutionId).flatMap(({ data }) =>
-      Object.entries(canonicalData(data)),
+    ...Object.entries(boundary === -1 ? process.data : {}),
+    ...(boundary === -1 ? scopes : scopes.slice(0, boundary + 1)).flatMap(
+      ({ data }) => Object.entries(canonicalData(data)),
     ),
   ]);
 }
@@ -63,13 +68,21 @@ export function subProcessPath(
   if (scopeExecutionId === undefined) return undefined;
   return lineage(instance, scopeExecutionId)
     .toReversed()
-    .map(({ id, nodeId }) => ({ id, bpmnElementId: nodeId }));
+    .map(({ id, nodeId, targetVersionId }) => ({
+      id,
+      bpmnElementId: splitCalledElementId(nodeId)?.elementId ?? nodeId,
+      ...(targetVersionId === undefined ? {} : { targetVersionId }),
+    }));
 }
+
+const fieldVersionKey = (field: string, callId: string | undefined) =>
+  callId === undefined ? field : `${callId}/${field}`;
 
 export function captureDataVersion(
   instance: ProcessInstance,
   inputs: readonly BpmnDataInput[],
   outputs: readonly BpmnDataOutput[],
+  path?: SubProcessPath,
 ): number | undefined {
   if (inputs.length === 0 && outputs.length === 0) return undefined;
   const { fieldVersions } = instance;
@@ -78,10 +91,14 @@ export function captureDataVersion(
     ...inputs.map(({ source }) => source),
     ...outputs.map(({ target }) => target),
   ];
+  const callId = path?.findLast(
+    ({ targetVersionId }) => targetVersionId !== undefined,
+  )?.id;
   return Math.max(
-    ...fields.map((field) =>
-      Object.hasOwn(fieldVersions, field) ? (fieldVersions[field] ?? 0) : 0,
-    ),
+    ...fields.map((field) => {
+      const key = fieldVersionKey(field, callId);
+      return Object.hasOwn(fieldVersions, key) ? (fieldVersions[key] ?? 0) : 0;
+    }),
   );
 }
 
@@ -134,19 +151,27 @@ export function applyResult(
     instance.fieldVersions === undefined
       ? undefined
       : new Map(Object.entries(instance.fieldVersions));
-  const scopes = lineage(after, scopeExecutionId);
+  const chain = lineage(after, scopeExecutionId);
+  const boundary = chain.findIndex(
+    ({ targetVersionId }) => targetVersionId !== undefined,
+  );
+  const scopes = boundary === -1 ? chain : chain.slice(0, boundary + 1);
+  const callId = boundary === -1 ? undefined : chain[boundary]?.id;
   let progressed = after;
   for (const { name, target, kind } of ports) {
     const value = Object.hasOwn(result, name) ? result[name] : undefined;
     if (value === undefined)
       throw new ValueError("invalid_value", "Validated result is incomplete");
     const owner = scopes.find((scope) => Object.hasOwn(scope.fields, target));
-    if (owner === undefined) entries.set(target, value);
-    else
+    if (owner === undefined) {
+      if (callId !== undefined)
+        throw new TypeError("Called process result has no local field");
+      entries.set(target, value);
+    } else
       progressed = workflow.writeScopeData(progressed, owner.id, {
         [target]: decodeProcessValue(kind, value),
       });
-    fields?.set(target, version);
+    fields?.set(fieldVersionKey(target, callId), version);
   }
   return {
     ...instance,

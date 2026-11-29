@@ -37,6 +37,7 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "typed-data",
   "user-task",
   "embedded-subprocess",
+  "call-activity",
   "terminate-end",
   "business-rule-task",
   "script-task-expression",

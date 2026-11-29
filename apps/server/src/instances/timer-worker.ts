@@ -13,7 +13,7 @@ import {
   clearAssignmentIssue,
   recordAssignmentIssue,
 } from "./assignment-issues.ts";
-import { compileVersion, driveInstance } from "./execution.ts";
+import { driveInstance, loadModelExecution } from "./execution.ts";
 import { getProcessInstance, saveProcessInstance } from "./repository.ts";
 
 const batchSize = 32;
@@ -29,7 +29,7 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
     const version = yield* getModelVersion(tx, record.versionId);
     if (version === undefined)
       throw new TypeError("Timer model version is unavailable");
-    const workflow = compileVersion(version);
+    const { workflow } = yield* loadModelExecution(tx, version);
     const instance = workflow.restore(record.workflowSnapshot);
     if (instance.status !== "running") return;
     const active = [
@@ -62,8 +62,11 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
       new TypeError("Timer index disagrees with the stored task"),
     );
   if (task.state !== "open") return;
-  const { instance: record, version } = yield* executionContext(tx, task);
-  const workflow = compileVersion(version);
+  const { instance: record, rootVersion: version } = yield* executionContext(
+    tx,
+    task,
+  );
+  const { workflow } = yield* loadModelExecution(tx, version);
   const instance = workflow.restore(record.workflowSnapshot);
   if (instance.status !== "running") return;
   const active = instance.activities.find(({ id }) => id === timer.activityId);

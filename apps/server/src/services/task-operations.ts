@@ -2,7 +2,7 @@ import { Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { canReadProcessInstance } from "../instances/access.ts";
 import { activityData } from "../instances/data.ts";
-import { compileVersion } from "../instances/execution.ts";
+import { loadModelExecution } from "../instances/execution.ts";
 import { getProcessInstance } from "../instances/repository.ts";
 import { getModelVersion } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
@@ -39,13 +39,20 @@ export const retryServiceExecution = Effect.fn("ServiceTask.retryExecution")(
     if (!actor.permissions.includes("admin"))
       return yield* new ServiceRetryForbidden();
     const { execution, instance } = yield* readableExecution(tx, id, actor);
-    const version = yield* getModelVersion(tx, execution.versionId);
-    const workflow =
-      version && compileVersion(version).restore(instance.workflowSnapshot);
+    const version = yield* getModelVersion(tx, instance.versionId);
+    const model =
+      version === undefined
+        ? undefined
+        : yield* loadModelExecution(tx, version);
+    const workflow = model?.workflow.restore(instance.workflowSnapshot);
     const active = workflow?.activities.find(
       ({ id }) => id === execution.activityId,
     );
-    if (workflow?.status !== "running" || !active)
+    if (
+      workflow?.status !== "running" ||
+      !active ||
+      model?.findElement(active.nodeId).version.id !== execution.versionId
+    )
       return yield* new ServiceRetryRejected({ reason: "service-not-active" });
     return yield* retryServiceTask(
       tx,

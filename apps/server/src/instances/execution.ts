@@ -1,9 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  type BpmnCapability,
-  type BpmnScope,
-  findBpmnNode,
-} from "@getriebe/bpmn";
+import type { BpmnCapability, BpmnScope } from "@getriebe/bpmn";
 import {
   decodeProcessData,
   type ProcessData,
@@ -13,6 +9,7 @@ import {
   EXPRESSION_SCRIPT_FORMAT,
   JAVASCRIPT_SCRIPT_FORMAT,
   type ScriptEvaluator,
+  splitCalledElementId,
   Workflow,
   type WorkflowAdvance,
   type WorkflowFailure,
@@ -21,6 +18,11 @@ import {
   WorkflowTimeError,
 } from "@getriebe/workflow";
 import { Clock, Context, Data, Effect } from "effect";
+import {
+  boundVersion,
+  executionElement,
+  loadBoundVersions,
+} from "../models/calls.ts";
 import { type StoredModelVersion, startFields } from "../models/versions.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import {
@@ -33,10 +35,44 @@ import { clearAssignmentIssue } from "./assignment-issues.ts";
 import { applyResult, canonicalData, subProcessPath } from "./data.ts";
 import type { InstanceIssue, ProcessInstance } from "./repository.ts";
 
-function compileScope(scope: BpmnScope): WorkflowScope {
+function compileScope(
+  version: StoredModelVersion,
+  scope: BpmnScope,
+  versions: ReadonlyMap<string, StoredModelVersion>,
+): WorkflowScope {
   const nodes = scope.nodes.map((node): WorkflowNode => {
     if (node.kind === "subProcess")
-      return { id: node.id, kind: node.kind, scope: compileScope(node.scope) };
+      return {
+        id: node.id,
+        kind: node.kind,
+        scope: compileScope(version, node.scope, versions),
+      };
+    if (node.kind === "callActivity") {
+      const target = boundVersion(versions, version, node.id);
+      const ports = target.definition.processInterface;
+      if (ports === undefined)
+        throw new TypeError("Called process has no I/O specification");
+      return {
+        id: node.id,
+        kind: node.kind,
+        target: {
+          id: target.id,
+          ...compileScope(target, target.definition, versions),
+        },
+        inputs: node.inputs.map(({ name, kind, source }) => {
+          const port = ports.inputs.find((port) => port.name === name);
+          if (port === undefined)
+            throw new TypeError("Bound process input is missing");
+          return { source, kind, target: port.id };
+        }),
+        outputs: node.outputs.map(({ name, kind, target }) => {
+          const port = ports.outputs.find((port) => port.name === name);
+          if (port === undefined)
+            throw new TypeError("Bound process output is missing");
+          return { source: port.id, kind, target };
+        }),
+      };
+    }
     if (node.kind === "businessRuleTask") {
       return {
         id: node.id,
@@ -107,13 +143,33 @@ export function configuredScriptEvaluators(
 export function compileVersion(
   version: StoredModelVersion,
   scriptEvaluators: readonly ScriptEvaluator[] = defaultScriptEvaluators,
+  versions: ReadonlyMap<string, StoredModelVersion> = new Map(),
 ): Workflow {
   const { id, definition } = version;
   return new Workflow(
-    { ...compileScope(definition), id, fields: definition.fields },
+    {
+      ...compileScope(version, definition, versions),
+      id,
+      fields: definition.fields,
+    },
     { scriptEvaluators },
   );
 }
+
+export const loadModelExecution = Effect.fn("Instances.loadModelExecution")(
+  function* (tx: StorageTransaction, version: StoredModelVersion) {
+    const versions = yield* loadBoundVersions(tx, version);
+    const workflow = compileVersion(
+      version,
+      yield* ScriptTaskEvaluators,
+      versions,
+    );
+    return {
+      workflow,
+      findElement: (id: string) => executionElement(versions, version, id),
+    };
+  },
+);
 
 export class InvalidStartData extends Data.TaggedError("InvalidStartData")<{
   readonly reason?: string;
@@ -138,6 +194,7 @@ export function initializeInstance(
   startedBy: string,
   startData: unknown,
   createdAt = new Date().toISOString(),
+  workflow = compileVersion(version),
 ): ProcessInstance {
   const data = canonicalData(dataFor(version, startData));
   return {
@@ -149,12 +206,14 @@ export function initializeInstance(
     updatedAt: createdAt,
     data,
     dataVersion: 0,
-    ...(version.definition.requiredCapabilities.includes("embedded-subprocess")
+    ...(version.definition.requiredCapabilities.includes(
+      "embedded-subprocess",
+    ) || version.boundCalls !== undefined
       ? { fieldVersions: {} }
       : {}),
     issues: [],
     status: "active",
-    workflowSnapshot: compileVersion(version).start().snapshot(),
+    workflowSnapshot: workflow.start().snapshot(),
   };
 }
 
@@ -194,6 +253,19 @@ function executionIssue(
         detail: failure.message,
         lastOccurredAt,
         bpmnElementId: failure.nodeId,
+      };
+    case "invalid-call-input":
+    case "invalid-call-output":
+      return {
+        type,
+        title:
+          failure.code === "invalid-call-input"
+            ? "Invalid Call Activity input"
+            : "Invalid Call Activity output",
+        detail: failure.message,
+        lastOccurredAt,
+        bpmnElementId:
+          splitCalledElementId(failure.nodeId)?.elementId ?? failure.nodeId,
       };
     case "invalid-decision-input":
       return {
@@ -311,7 +383,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     );
   }
 
-  const workflow = compileVersion(version, yield* ScriptTaskEvaluators);
+  const { workflow, findElement } = yield* loadModelExecution(tx, version);
   let current = record;
   let data = decodeProcessData(version.definition.fields, current.data);
   const now = yield* Clock.currentTimeMillis;
@@ -333,7 +405,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     const automatic = next.script ?? next.decision;
     if (automatic !== undefined) {
       const { nodeId, scopeExecutionId } = automatic;
-      const node = findBpmnNode(version.definition, nodeId);
+      const { node } = findElement(nodeId);
       if (node?.kind !== "scriptTask" && node?.kind !== "businessRuleTask")
         throw new TypeError(
           "Automatic task execution does not match the published model",
@@ -355,6 +427,32 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       instance = workflow.restore(current.workflowSnapshot);
       data = decodeProcessData(version.definition.fields, current.data);
     }
+    if (next.callReturn !== undefined) {
+      const { node } = findElement(next.callReturn.nodeId);
+      if (node?.kind !== "callActivity")
+        throw new TypeError("Missing Call Activity for return");
+      const updates = canonicalData(next.dataUpdates ?? {});
+      const result = Object.fromEntries(
+        node.outputs.map(({ name, target }) => {
+          const value = Object.hasOwn(updates, target)
+            ? updates[target]
+            : undefined;
+          if (value === undefined)
+            throw new TypeError("Missing validated Call Activity output");
+          return [name, value];
+        }),
+      );
+      current = applyResult(
+        current,
+        node.outputs,
+        result,
+        workflow,
+        instance,
+        next.callReturn.scopeExecutionId,
+      );
+      instance = workflow.restore(current.workflowSnapshot);
+      data = decodeProcessData(version.definition.fields, current.data);
+    }
     if (next.decision !== undefined) {
       const { executionId, nodeId, ruleId, tableId, scopeExecutionId } =
         next.decision;
@@ -365,7 +463,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
           ...(current.decisionHistory ?? []),
           {
             executionId,
-            bpmnElementId: nodeId,
+            bpmnElementId: splitCalledElementId(nodeId)?.elementId ?? nodeId,
             decisionTableId: tableId,
             ruleId,
             at: new Date(now).toISOString(),
@@ -384,7 +482,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       const activate = yield* prepareUserTask(
         tx,
         current,
-        version,
+        findElement(activity.nodeId).version,
         instance,
         activity,
       );
@@ -427,13 +525,33 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       const activate = userTasks.get(activity.id);
       if (activate !== undefined) yield* activate;
     } else if (activity.kind === "serviceTask")
-      yield* openServiceTask(tx, current, version, instance, activity);
+      yield* openServiceTask(
+        tx,
+        current,
+        findElement(activity.nodeId).version,
+        instance,
+        activity,
+      );
   }
 
   const updatedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+  const scopedVersions = new Set(instance.scopeExecutions.map(({ id }) => id));
+  const fieldVersions = current.fieldVersions;
   return {
     ...current,
     updatedAt,
+    ...(fieldVersions === undefined
+      ? {}
+      : {
+          fieldVersions: Object.fromEntries(
+            Object.entries(fieldVersions).filter(([key]) => {
+              const separator = key.indexOf("/");
+              return (
+                separator === -1 || scopedVersions.has(key.slice(0, separator))
+              );
+            }),
+          ),
+        }),
     status: instance.status === "completed" ? "completed" : "active",
     workflowSnapshot: instance.snapshot(),
     issues:

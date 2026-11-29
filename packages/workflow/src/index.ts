@@ -38,11 +38,14 @@ export {
   JAVASCRIPT_SCRIPT_FORMAT,
   type ScriptEvaluator,
 } from "@getriebe/expressions";
+export { splitCalledElementId } from "./call.js";
 export type {
   ActivityLoop,
   ParallelMultiInstance,
   SequenceFlow,
   WorkflowActivityKind,
+  WorkflowCallActivity,
+  WorkflowCallBinding,
   WorkflowDecisionTable,
   WorkflowDefinition,
   WorkflowDefinitionErrorCode,
@@ -64,7 +67,9 @@ export type WorkflowFailure =
         | "condition-error"
         | "invalid-multi-instance-input"
         | "invalid-decision-input"
-        | "script-task-error";
+        | "script-task-error"
+        | "invalid-call-input"
+        | "invalid-call-output";
       readonly nodeId: string;
       readonly message: string;
     };
@@ -90,6 +95,7 @@ export interface WorkflowScopeExecution {
   readonly id: string;
   readonly nodeId: string;
   readonly parentId?: string;
+  readonly targetVersionId?: string;
   readonly fields: Readonly<Record<string, ValueKind>>;
   readonly data: ProcessData;
 }
@@ -312,6 +318,12 @@ export interface WorkflowAdvance {
   readonly dataUpdates?: ProcessData;
   readonly decision?: WorkflowDecision;
   readonly script?: WorkflowScriptCompletion;
+  readonly callReturn?: {
+    readonly nodeId: string;
+    readonly executionId: string;
+    readonly targetVersionId: string;
+    readonly scopeExecutionId?: string;
+  };
   readonly termination?: ScopeWithdrawal;
 }
 
@@ -377,7 +389,9 @@ function restoreProgress(value: unknown): Progress {
         (value.failure.code === "condition-error" ||
           value.failure.code === "invalid-multi-instance-input" ||
           value.failure.code === "invalid-decision-input" ||
-          value.failure.code === "script-task-error") &&
+          value.failure.code === "script-task-error" ||
+          value.failure.code === "invalid-call-input" ||
+          value.failure.code === "invalid-call-output") &&
         typeof value.failure.nodeId === "string" &&
         typeof value.failure.message === "string"
       ) {
@@ -508,15 +522,67 @@ export class Workflow {
               : {
                   activityId: `scope:${state.marking.tokens(scope.waiting)[0]}`,
                 };
-        return this.#fire(
-          state,
+        const call = scope.call;
+        const parent = instance.scopeExecutions.find(
+          ({ nodeId }) => nodeId === scope.parentNodeId,
+        );
+        const leaving = step.stage === "leave";
+        const executionId = `scope:${leaving ? state.marking.tokens(scope.waiting)[0] : state.marking.nextTokenId}`;
+        const callData = leaving
+          ? (state.scopeData.get(executionId) ?? {})
+          : parent === undefined
+            ? rootData
+            : this.#visibleScopeData(instance, parent, rootData);
+        const updates = new Map<string, NonNullable<ProcessData[string]>>();
+        if (call !== undefined) {
+          for (const { source, target, kind } of leaving
+            ? call.outputs
+            : call.inputs) {
+            const value = Object.hasOwn(callData, source)
+              ? callData[source]
+              : undefined;
+            if (value?.kind !== kind) {
+              return this.#fail(state, {
+                code: leaving ? "invalid-call-output" : "invalid-call-input",
+                nodeId: step.nodeId,
+                message: `Expected ${kind} for ${source}`,
+              });
+            }
+            updates.set(target, value);
+          }
+        }
+        const scopeData =
+          call === undefined || leaving
+            ? state.scopeData
+            : new Map(state.scopeData).set(
+                executionId,
+                Object.freeze(Object.fromEntries(updates)),
+              );
+        const advance = this.#fire(
+          { ...state, scopeData },
           step.nodeId,
           step.transitionId,
           state.loopIterations,
-          step.stage === "leave",
+          leaving,
           undefined,
           deadlineChange,
         );
+        if (
+          call === undefined ||
+          !leaving ||
+          advance.instance.status === "failed"
+        )
+          return advance;
+        return {
+          ...advance,
+          dataUpdates: Object.fromEntries(updates),
+          callReturn: {
+            nodeId: step.nodeId,
+            executionId,
+            targetVersionId: call.targetVersionId,
+            ...(parent === undefined ? {} : { scopeExecutionId: parent.id }),
+          },
+        };
       }
       const scopeNodeId = this.#scopeByNode.get(step.nodeId);
       let data = rootData;
@@ -848,18 +914,26 @@ export class Workflow {
     scope: WorkflowScopeExecution,
     rootData: ProcessData,
   ): ProcessData {
-    const visible = Object.entries(rootData).filter(([id]) =>
-      Object.hasOwn(this.#rootFields, id),
-    );
+    const local: [string, ProcessData[string]][] = [];
+    let isolated = false;
     for (
       let execution: WorkflowScopeExecution | undefined = scope;
       execution !== undefined;
     ) {
-      visible.push(...Object.entries(execution.data));
+      local.push(...Object.entries(execution.data));
+      if (execution.targetVersionId !== undefined) {
+        isolated = true;
+        break;
+      }
       const parentId: string | undefined = execution.parentId;
       execution = instance.scopeExecutions.find(({ id }) => id === parentId);
     }
-    return Object.fromEntries(visible);
+    const root = isolated
+      ? []
+      : Object.entries(rootData).filter(([id]) =>
+          Object.hasOwn(this.#rootFields, id),
+        );
+    return Object.fromEntries([...root, ...local]);
   }
 
   writeScopeData(
@@ -1348,6 +1422,9 @@ export class Workflow {
           id,
           nodeId: plan.nodeId,
           fields: plan.fields,
+          ...(plan.call === undefined
+            ? {}
+            : { targetVersionId: plan.call.targetVersionId }),
           data: data ?? Object.freeze({}),
           ...(parent === undefined ? {} : { parentId: parent.id }),
         }),

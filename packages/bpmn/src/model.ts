@@ -39,6 +39,31 @@ export interface BpmnDataOutput {
   readonly target: string;
 }
 
+export interface BpmnProcessPort {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: ValueKind;
+}
+
+export interface BpmnProcessInterface {
+  readonly inputs: readonly BpmnProcessPort[];
+  readonly outputs: readonly BpmnProcessPort[];
+}
+
+export interface BpmnProcessReference {
+  readonly targetNamespace: string;
+  readonly processId: string;
+}
+
+export interface BpmnCallActivity {
+  readonly id: string;
+  readonly kind: "callActivity";
+  readonly target: BpmnProcessReference;
+  readonly importLocation: string;
+  readonly inputs: readonly BpmnDataInput[];
+  readonly outputs: readonly BpmnDataOutput[];
+}
+
 export interface BpmnParallelMultiInstance {
   readonly inputCollection: BpmnDataInput;
   readonly outputCollection: BpmnDataOutput;
@@ -67,6 +92,7 @@ export interface BpmnDecisionTable {
 }
 
 export type BpmnNode =
+  | BpmnCallActivity
   | BpmnBoundaryTimer
   | BpmnIntermediateTimer
   | { readonly id: string; readonly kind: "terminateEnd" }
@@ -114,6 +140,7 @@ export interface BpmnFlow {
 export type BpmnCapability =
   | "sequence"
   | "embedded-subprocess"
+  | "call-activity"
   | "xor"
   | "and"
   | "graph-loop"
@@ -135,6 +162,7 @@ export type BpmnCapability =
 export interface BpmnModel extends BpmnScope {
   readonly targetNamespace: string;
   readonly processId: string;
+  readonly processInterface?: BpmnProcessInterface;
   readonly originalXml: string;
   readonly hasDiagram: boolean;
   readonly resources: readonly {

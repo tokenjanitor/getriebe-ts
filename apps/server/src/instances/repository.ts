@@ -10,6 +10,7 @@ export type InstanceData = Readonly<Record<string, EncodedProcessValue>>;
 export type SubProcessPath = readonly {
   readonly id: string;
   readonly bpmnElementId: string;
+  readonly targetVersionId?: string;
 }[];
 
 export interface InstanceIssue {
@@ -122,7 +123,13 @@ function readDecisionEvent(value: JsonValue): DecisionEvent {
         typeof scope.bpmnElementId !== "string"
       )
         throw new TypeError("Invalid stored decision scope");
-      return { id: scope.id, bpmnElementId: scope.bpmnElementId };
+      return {
+        id: scope.id,
+        bpmnElementId: scope.bpmnElementId,
+        ...(typeof scope.targetVersionId === "string"
+          ? { targetVersionId: scope.targetVersionId }
+          : {}),
+      };
     }),
   };
 }

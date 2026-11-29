@@ -401,7 +401,8 @@ function* dataAccesses(
       node.kind === "userTask" ||
       node.kind === "serviceTask" ||
       node.kind === "businessRuleTask" ||
-      node.kind === "scriptTask"
+      node.kind === "scriptTask" ||
+      node.kind === "callActivity"
     ) {
       const review = node.kind === "userTask" ? node.multiInstance : undefined;
       yield {

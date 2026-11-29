@@ -23,7 +23,7 @@ import {
   captureDataVersion,
   validateResult,
 } from "../instances/data.ts";
-import { compileVersion, driveInstance } from "../instances/execution.ts";
+import { driveInstance, loadModelExecution } from "../instances/execution.ts";
 import {
   getProcessInstance,
   type InstanceData,
@@ -185,11 +185,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             const attempt = currentAttempt(execution);
             if (attempt.state !== "pending") continue;
             const process = yield* getProcessInstance(tx, execution.instanceId);
-            if (
-              !process ||
-              process.versionId !== execution.versionId ||
-              process.status !== "active"
-            ) {
+            if (process?.status !== "active") {
               yield* endAttempt(
                 tx,
                 execution,
@@ -202,22 +198,33 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             if (
               attempt.capturedVersion !== undefined &&
               attempt.capturedVersion !==
-                captureDataVersion(process, execution.inputs, execution.outputs)
+                captureDataVersion(
+                  process,
+                  execution.inputs,
+                  execution.outputs,
+                  execution.scopePath,
+                )
             ) {
               yield* endAttempt(tx, execution, attempt, "conflict", conflict);
               continue;
             }
-            const version = yield* getModelVersion(tx, execution.versionId);
+            const version = yield* getModelVersion(tx, process.versionId);
             if (!version)
               return yield* Effect.die(
                 new TypeError("Service task model version is unavailable"),
               );
-            const instance = compileVersion(version).restore(
-              process.workflowSnapshot,
+            const { workflow, findElement } = yield* loadModelExecution(
+              tx,
+              version,
             );
+            const instance = workflow.restore(process.workflowSnapshot);
             if (
               instance.status !== "running" ||
-              !instance.activities.some(({ id }) => id === execution.activityId)
+              !instance.activities.some(
+                ({ id, nodeId }) =>
+                  id === execution.activityId &&
+                  findElement(nodeId).version.id === execution.versionId,
+              )
             ) {
               yield* endAttempt(
                 tx,
@@ -335,13 +342,11 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               return;
 
             const process = yield* getProcessInstance(tx, execution.instanceId);
-            const version = yield* getModelVersion(tx, execution.versionId);
-            if (
-              !process ||
-              !version ||
-              process.versionId !== version.id ||
-              process.status !== "active"
-            ) {
+            const version =
+              process === undefined
+                ? undefined
+                : yield* getModelVersion(tx, process.versionId);
+            if (!process || !version || process.status !== "active") {
               yield* endAttempt(
                 tx,
                 execution,
@@ -354,18 +359,27 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             if (
               attempt.capturedVersion !== undefined &&
               attempt.capturedVersion !==
-                captureDataVersion(process, execution.inputs, execution.outputs)
+                captureDataVersion(
+                  process,
+                  execution.inputs,
+                  execution.outputs,
+                  execution.scopePath,
+                )
             ) {
               yield* endAttempt(tx, execution, attempt, "conflict", conflict);
               return;
             }
-            const workflow = compileVersion(version);
+            const { workflow, findElement } = yield* loadModelExecution(
+              tx,
+              version,
+            );
             const before = workflow.restore(process.workflowSnapshot);
             const active = before.activities.find(
               ({ id }) => id === execution.activityId,
             );
             if (
               active === undefined ||
+              findElement(active.nodeId).version.id !== execution.versionId ||
               active.scopeExecutionId !== execution.scopePath?.at(-1)?.id
             ) {
               yield* endAttempt(
@@ -378,7 +392,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               return;
             }
             const next = workflow.completeActivity(before, active.id);
-            if (next.executedNodeId !== execution.bpmnElementId)
+            if (next.executedNodeId !== active.nodeId)
               return yield* Effect.die(
                 new Error("Workflow did not accept the service result"),
               );

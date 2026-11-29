@@ -47,6 +47,31 @@ local demo server. The browser libraries and lab live under `client/`.
 For the full Docker Compose walkthrough with Modeler and Getriebe Admin,
 see the [Getriebe integration example](https://github.com/tokenjanitor/getriebe-integration-example).
 
+## Call Activity example
+
+Deploy [Call review](apps/server/examples/call-review.bpmn) and then
+[Call request](apps/server/examples/call-request.bpmn) through
+`POST /api/v1/deployments`. Start the request with `requestAmount` set to a
+decimal string such as `"9500"`. The reviewer completes the called task with
+`approved: true` or `approved: false`. The requester can then acknowledge
+the result. Both tasks use the request's instance ID.
+
+A Call Activity uses an explicit namespace-qualified `calledElement` and a
+BPMN Import with the same namespace, BPMN Import Type and a nonempty Location.
+Location is interchange metadata, for example `call-review.bpmn`. The server
+resolves the expanded QName in its model registry. The called process declares
+required ports in its `ioSpecification`; their XML IDs are the fields available
+to the target's tasks. The Call Activity binds its corresponding required ports
+to caller fields using direct Data Associations.
+
+The server advertises `call-activity`. Preflight and deployment report
+`invalid-called-element`, `missing-call-import`, `call-target-not-found`,
+`call-target-not-startable` and `call-interface-mismatch` at the call as
+applicable. Deployment pins the newest startable target before checking the
+interface. Model version details expose `processInterface` for the target and
+`callBindings` for the caller. Redeploying the caller creates a new version
+and selects the target again.
+
 ## Develop locally
 
 Use [Node.js](https://nodejs.org/) 26.13.1 and [pnpm](https://pnpm.io/) 12.23.0.

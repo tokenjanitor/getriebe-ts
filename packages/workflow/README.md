@@ -79,6 +79,28 @@ ancestor data. The embedding supplies process-level data to `advance`.
 On exit, the execution and its local values are removed. The embedding can
 retain any needed task results in its own history.
 
+## Call Activities
+
+A `callActivity` node contains an already bound `target` workflow definition,
+whose ID identifies its version. Its `inputs` and `outputs` map source fields to
+target fields with matching value kinds. The target graph can reuse IDs from
+the caller because it runs in its own model and data scope.
+
+On entry, the workflow copies the declared inputs into a new execution.
+`scopeExecutions` identifies this execution by an opaque ID and its
+`targetVersionId`. Target activities use qualified runtime node IDs.
+`splitCalledElementId` gives the calling node and the original element ID for
+looking up the activity in the bound model. The active execution and local
+inputs are part of the snapshot.
+
+The caller waits until the target finishes. A successful advance returns
+`callReturn`, the typed `dataUpdates` for caller fields, and the next instance.
+Apply the update before advancing again. Root fields go into the data passed
+to `advance`, and scoped fields go to the owning execution using
+`writeScopeData`. Persist the update and the snapshot in one transaction.
+An invalid required output raises `invalid-call-output` at the call and
+produces no data update or outgoing token.
+
 ## Activity boundary
 
 A `userTask` or `serviceTask` node requires an explicit companion to carry out its work. Call `advance(instance, processData)` to progress the workflow. When a task can start, `activatedActivity` identifies the node, kind, one-based iteration and opaque occurrence ID. A task with missing `requiredInputs` waits for data. Other enabled branches can still advance, and a workflow waiting for work remains running. `instance.activities` lists the current occurrences and keeps their identity across snapshot restore.

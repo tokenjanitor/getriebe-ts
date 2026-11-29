@@ -1,19 +1,29 @@
 import { createHash, randomUUID } from "node:crypto";
-import { type BpmnCapability, type BpmnModel, bpmnNodes } from "@getriebe/bpmn";
+import {
+  type BpmnCapability,
+  type BpmnModel,
+  type BpmnProcessReference,
+  bpmnNodes,
+} from "@getriebe/bpmn";
 import type { JsonValue } from "@getriebe/persistence";
 import { Clock, Data, Effect } from "effect";
 import { retainRoleReference } from "../auth/references.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import type { ModelRoleBinding, ModelValidationReport } from "./validation.ts";
 
-interface BpmnIdentity {
-  readonly targetNamespace: string;
-  readonly processId: string;
+export interface ModelCallBinding {
+  readonly callActivityId: string;
+  readonly targetVersionId: string;
+}
+
+export interface BoundModelCalls {
+  readonly callBindings: readonly ModelCallBinding[];
+  readonly effectiveCapabilities: readonly BpmnCapability[];
 }
 
 export interface StoredModel {
   readonly id: string;
-  readonly bpmnIdentity: BpmnIdentity;
+  readonly bpmnIdentity: BpmnProcessReference;
   readonly versionIds: readonly string[];
 }
 
@@ -27,6 +37,7 @@ export interface StoredModelVersion {
   readonly validation: ModelValidationReport;
   readonly definition: BpmnModel;
   readonly roleBindings: readonly ModelRoleBinding[];
+  readonly boundCalls?: BoundModelCalls;
 }
 
 export interface ModelActor {
@@ -91,7 +102,8 @@ function readVersion(id: string, record: JsonValue): StoredModelVersion {
     typeof record.deployedAt !== "string" ||
     typeof record.definition !== "string" ||
     typeof record.validation !== "string" ||
-    typeof record.roleBindings !== "string"
+    typeof record.roleBindings !== "string" ||
+    (record.boundCalls !== undefined && typeof record.boundCalls !== "string")
   ) {
     throw new Error("Invalid stored model version");
   }
@@ -107,6 +119,9 @@ function readVersion(id: string, record: JsonValue): StoredModelVersion {
     definition,
     validation,
     roleBindings,
+    ...(record.boundCalls === undefined
+      ? {}
+      : { boundCalls: JSON.parse(record.boundCalls) as BoundModelCalls }),
     modelId: record.modelId,
     deploymentId: record.deploymentId,
     versionNumber: record.versionNumber,
@@ -122,6 +137,28 @@ export const getModel = Effect.fn("Models.getModel")(function* (
   const record = yield* tx.get("models", id);
   return record === undefined ? undefined : readModel(id, record);
 });
+
+const identityKey = ({ targetNamespace, processId }: BpmnProcessReference) =>
+  createHash("sha256")
+    .update(JSON.stringify([targetNamespace, processId]))
+    .digest("hex");
+
+export const getModelByIdentity = Effect.fn("Models.getModelByIdentity")(
+  function* (tx: StorageTransaction, identity: BpmnProcessReference) {
+    const indexed = yield* tx.get("model-identities", identityKey(identity));
+    if (indexed === undefined) return undefined;
+    if (typeof indexed !== "string")
+      throw new Error("Invalid model identity index");
+    const model = yield* getModel(tx, indexed);
+    if (
+      !model ||
+      model.bpmnIdentity.targetNamespace !== identity.targetNamespace ||
+      model.bpmnIdentity.processId !== identity.processId
+    )
+      throw new Error("Model identity index mismatch");
+    return model;
+  },
+);
 
 export const listModels = Effect.fn("Models.listModels")(function* (
   tx: StorageTransaction,
@@ -172,9 +209,10 @@ export function hasVersionCapabilities(
 ): boolean {
   return (
     availableCapabilities === undefined ||
-    version.definition.requiredCapabilities.every((capability) =>
-      availableCapabilities.has(capability),
-    )
+    (
+      version.boundCalls?.effectiveCapabilities ??
+      version.definition.requiredCapabilities
+    ).every((capability) => availableCapabilities.has(capability))
   );
 }
 
@@ -248,6 +286,9 @@ const saveVersion = Effect.fn("Models.saveVersion")(function* (
     definition: JSON.stringify(version.definition),
     validation: JSON.stringify(version.validation),
     roleBindings: JSON.stringify(version.roleBindings),
+    ...(version.boundCalls === undefined
+      ? {}
+      : { boundCalls: JSON.stringify(version.boundCalls) }),
   });
 });
 
@@ -320,26 +361,17 @@ export const recordDeployment = Effect.fn("Models.recordDeployment")(function* (
   validation: ModelValidationReport,
   roleBindings: readonly ModelRoleBinding[],
   actor?: ModelActor,
+  boundCalls?: BoundModelCalls,
 ) {
   if (!validation.deployable)
     throw new TypeError("Cannot record a rejected model");
   const { targetNamespace, processId } = definition;
-  const key = createHash("sha256")
-    .update(JSON.stringify([targetNamespace, processId]))
-    .digest("hex");
-  const indexed = yield* tx.get("model-identities", key);
-  if (indexed !== undefined && typeof indexed !== "string")
-    throw new Error("Invalid model identity index");
-  const current =
-    indexed === undefined ? undefined : yield* getModel(tx, indexed);
+  const current = yield* getModelByIdentity(tx, definition);
   if (
-    indexed !== undefined &&
-    (!current ||
-      current.bpmnIdentity.targetNamespace !== targetNamespace ||
-      current.bpmnIdentity.processId !== processId)
-  ) {
-    throw new Error("Model identity index mismatch");
-  }
+    definition.requiredCapabilities.includes("call-activity") &&
+    boundCalls === undefined
+  )
+    throw new TypeError("Cannot record a model with unbound Call Activities");
   const modelId = current?.id ?? randomUUID();
   const versionIds = current?.versionIds ?? [];
   const versionNumber = versionIds.length + 1;
@@ -353,13 +385,15 @@ export const recordDeployment = Effect.fn("Models.recordDeployment")(function* (
     definition,
     validation,
     roleBindings,
+    ...(boundCalls === undefined ? {} : { boundCalls }),
   };
   yield* tx.put("models", modelId, {
     targetNamespace,
     processId,
     versionIds: [...versionIds, version.id],
   });
-  if (indexed === undefined) yield* tx.put("model-identities", key, modelId);
+  if (current === undefined)
+    yield* tx.put("model-identities", identityKey(definition), modelId);
   yield* saveVersion(tx, version);
   yield* tx.put("deployment-versions", version.deploymentId, version.id);
   for (const { roleKey } of roleBindings)

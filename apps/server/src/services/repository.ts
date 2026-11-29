@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { BpmnDataInput, BpmnDataOutput } from "@getriebe/bpmn";
 import { findBpmnNode } from "@getriebe/bpmn";
 import type { JsonValue } from "@getriebe/persistence";
-import type { WorkflowActivity, WorkflowInstance } from "@getriebe/workflow";
+import {
+  splitCalledElementId,
+  type WorkflowActivity,
+  type WorkflowInstance,
+} from "@getriebe/workflow";
 import { Clock, Data, Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
 import { retainUserReference } from "../auth/references.ts";
@@ -145,7 +149,10 @@ const retryCaution = {
 } satisfies ServiceDiagnostic;
 
 function prepareAttempt(
-  execution: Pick<ServiceExecution, "id" | "versionId" | "inputs" | "outputs">,
+  execution: Pick<
+    ServiceExecution,
+    "id" | "versionId" | "inputs" | "outputs" | "scopePath"
+  >,
   instance: ProcessInstance,
   data: InstanceData,
   createdAt: string,
@@ -157,6 +164,7 @@ function prepareAttempt(
     instance,
     execution.inputs,
     execution.outputs,
+    execution.scopePath,
   );
   return {
     id: randomUUID(),
@@ -182,7 +190,10 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
 ) {
   const key = [process.id, activity.id].join(":");
   if ((yield* tx.get(activationIndex, key)) !== undefined) return;
-  const node = findBpmnNode(version.definition, activity.nodeId);
+  const node = findBpmnNode(
+    version.definition,
+    splitCalledElementId(activity.nodeId)?.elementId ?? activity.nodeId,
+  );
   if (node?.kind !== "serviceTask")
     throw new TypeError("Active service task has no model binding");
   const scopePath = subProcessPath(instance, activity.scopeExecutionId);
@@ -261,10 +272,7 @@ export const retryServiceTask = Effect.fn("ServiceTask.retryAttempt")(
       return yield* new ServiceRetryRejected({
         reason: "service-already-complete",
       });
-    if (
-      instance.versionId !== execution.versionId ||
-      instance.status !== "active"
-    )
+    if (instance.status !== "active")
       return yield* new ServiceRetryRejected({ reason: "service-not-active" });
     const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
     const attempt = prepareAttempt(execution, instance, data, createdAt, actor);

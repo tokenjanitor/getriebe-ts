@@ -8,6 +8,7 @@ import {
   driveInstance,
   InvalidStartData,
   initializeInstance,
+  loadModelExecution,
 } from "./execution.ts";
 import { saveProcessInstance } from "./repository.ts";
 
@@ -35,8 +36,16 @@ export const startProcessInstance = Effect.fn("Instances.start")(function* (
     capabilities,
   );
   const startedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+  const { workflow } = yield* loadModelExecution(tx, version);
   const started = yield* Effect.try({
-    try: () => initializeInstance(version, actor.id, requested.data, startedAt),
+    try: () =>
+      initializeInstance(
+        version,
+        actor.id,
+        requested.data,
+        startedAt,
+        workflow,
+      ),
     catch: (cause) => cause,
   }).pipe(
     Effect.catch((cause) =>
