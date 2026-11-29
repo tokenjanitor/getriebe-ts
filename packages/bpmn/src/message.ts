@@ -1,9 +1,9 @@
+import type { MessageContract, MessageField } from "@getriebe/process-values";
 import type {
-  MessageBinding,
-  MessageContract,
-  MessageField,
-} from "@getriebe/process-values";
-import type { BpmnMessageStart } from "./model.js";
+  BpmnMessageCatch,
+  BpmnMessageStart,
+  BpmnSendTask,
+} from "./model.js";
 import {
   isScalarKind,
   localRef,
@@ -269,9 +269,10 @@ export function readMessages(
   return messages;
 }
 
-function formalExpression(
+export function formalMessageExpression(
   element: Element | undefined,
-  context: ReadContext,
+  context: Pick<ReadContext, "issues" | "language">,
+  typed = false,
 ): string | undefined {
   if (element === undefined) return;
   checkAttributes(element, ["id", "language"], context.issues, [
@@ -284,24 +285,33 @@ function formalExpression(
     : undefined;
   const language = attr(element, "language") ?? context.language;
   if (
-    type?.local !== "tFormalExpression" ||
-    type.namespace !== BPMN_NAMESPACE ||
+    ((!typed || xsiType !== null) &&
+      (type?.local !== "tFormalExpression" ||
+        type.namespace !== BPMN_NAMESPACE)) ||
     (language !== undefined && !xpathLanguages.has(language))
   )
     return;
   return element.textContent?.trim();
 }
 
-export function readMessageStart(
+export function readMessageEvent<K extends "messageStart" | "messageCatch">(
   element: Element,
   id: string,
   context: ReadContext,
   messages: ReadonlyMap<string, MessageDeclaration>,
-): BpmnMessageStart | undefined {
-  const { issues, namespace, fields } = context;
+  kind: K,
+):
+  | (Omit<BpmnMessageStart | BpmnMessageCatch, "kind"> & { kind: K })
+  | undefined {
+  const { issues, namespace } = context;
   checkAttributes(
     element,
-    ["id", "name", "isInterrupting", "parallelMultiple"],
+    [
+      "id",
+      "name",
+      "parallelMultiple",
+      ...(kind === "messageStart" ? ["isInterrupting"] : []),
+    ],
     issues,
   );
   if (
@@ -311,8 +321,8 @@ export function readMessageStart(
   )
     error(
       issues,
-      "unsupported-message-start",
-      "Expected one regular top-level Message Start Event",
+      "unsupported-message-event",
+      "Expected one regular Message Event Definition",
       element,
     );
   checkChildren(
@@ -402,9 +412,39 @@ export function readMessageStart(
   checkAttributes(set, ["id", "name"], issues);
   checkChildren(set, ["documentation", "dataOutputRefs"], issues);
 
-  const bindings: MessageBinding[] = [];
+  const bindings = messageAssignments(
+    element,
+    context,
+    message,
+    portId,
+    "output",
+  ).map(({ name, source }) => ({ field: name, target: source }));
+  return { kind, id, message: message.contract, bindings };
+}
+
+function messageAssignments(
+  element: Element,
+  context: ReadContext,
+  message: MessageDeclaration,
+  portId: string,
+  direction: "input" | "output",
+): {
+  name: string;
+  source: string;
+  kind: BpmnSendTask["inputs"][number]["kind"];
+}[] {
+  const { issues, namespace, fields } = context;
+  const inbound = direction === "input";
+  const bindings: {
+    name: string;
+    source: string;
+    kind: BpmnSendTask["inputs"][number]["kind"];
+  }[] = [];
   const targets = new Set<string>();
-  for (const association of named(element, "dataOutputAssociation")) {
+  for (const association of named(
+    element,
+    inbound ? "dataInputAssociation" : "dataOutputAssociation",
+  )) {
     checkAttributes(association, ["id"], issues);
     checkChildren(
       association,
@@ -421,42 +461,181 @@ export function readMessageStart(
     }
     const from = assignment ? named(assignment, "from") : [];
     const to = assignment ? named(assignment, "to") : [];
-    const expression = formalExpression(from[0], context);
+    const expression = formalMessageExpression(
+      inbound ? to[0] : from[0],
+      context,
+    );
     const prefix: string = `$${portId}/`;
     const field = expression?.startsWith(prefix)
       ? expression.slice(prefix.length)
       : undefined;
     const target = localRef(
-      destinations[0]?.textContent ?? "",
+      (inbound ? sources[0] : destinations[0])?.textContent ?? "",
       association,
       namespace,
     );
+    const payloadField =
+      field !== undefined && Object.hasOwn(message.contract.fields, field)
+        ? message.contract.fields[field]
+        : undefined;
+    const bindingKey = inbound ? field : target;
     if (
       sources.length !== 1 ||
       destinations.length !== 1 ||
-      localRef(sources[0]?.textContent ?? "", association, namespace) !==
-        portId ||
+      localRef(
+        (inbound ? destinations[0] : sources[0])?.textContent ?? "",
+        association,
+        namespace,
+      ) !== portId ||
       assignments.length !== 1 ||
       from.length !== 1 ||
       to.length !== 1 ||
       target === undefined ||
-      targets.has(target) ||
-      formalExpression(to[0], context) !== `$${target}` ||
+      bindingKey === undefined ||
+      targets.has(bindingKey) ||
+      formalMessageExpression(inbound ? from[0] : to[0], context) !==
+        `$${target}` ||
       field === undefined ||
-      !Object.hasOwn(message.contract.fields, field) ||
+      payloadField === undefined ||
       !Object.hasOwn(fields, target) ||
-      message.contract.fields[field]?.kind !== fields[target]
+      payloadField.kind !== fields[target]
     ) {
       error(
         issues,
         "invalid-message-binding",
-        "Expected a direct type-compatible XPath assignment from one payload field to a process field",
+        "Expected a direct type-compatible XPath assignment between one payload field and a process field",
         association,
       );
       continue;
     }
-    targets.add(target);
-    bindings.push({ field, target });
+    targets.add(bindingKey);
+    bindings.push({ name: field, source: target, kind: payloadField.kind });
   }
-  return { kind: "messageStart", id, message: message.contract, bindings };
+  return bindings;
+}
+
+export function readSendTask(
+  element: Element,
+  id: string,
+  context: ReadContext,
+  messages: ReadonlyMap<string, MessageDeclaration>,
+): BpmnSendTask | undefined {
+  const { issues, namespace } = context;
+  checkAttributes(
+    element,
+    ["id", "name", "messageRef", "implementation"],
+    issues,
+  );
+  checkChildren(
+    element,
+    [
+      "documentation",
+      "incoming",
+      "outgoing",
+      "ioSpecification",
+      "dataInputAssociation",
+    ],
+    issues,
+  );
+  const implementation = attr(element, "implementation");
+  if (implementation !== undefined && implementation !== "##unspecified")
+    error(
+      issues,
+      "unsupported-send-implementation",
+      "Send Tasks use the registered message transport",
+      element,
+    );
+
+  const reference = attr(element, "messageRef");
+  const messageId = reference && localRef(reference, element, namespace);
+  const message = messageId ? messages.get(messageId) : undefined;
+  if (message === undefined) {
+    error(
+      issues,
+      "invalid-send-message",
+      "Expected a local versioned Message reference",
+      element,
+    );
+    return;
+  }
+
+  const specifications = named(element, "ioSpecification");
+  const specification = specifications[0];
+  if (specification === undefined || specifications.length !== 1) {
+    error(
+      issues,
+      "invalid-send-input",
+      "Expected one Send Task IO Specification",
+      element,
+    );
+    return;
+  }
+  checkAttributes(specification, ["id"], issues);
+  checkChildren(
+    specification,
+    ["documentation", "dataInput", "inputSet", "outputSet"],
+    issues,
+  );
+  const ports = named(specification, "dataInput");
+  const port = ports[0];
+  const idRef = port && attr(port, "id");
+  const subject = port && attr(port, "itemSubjectRef");
+  if (
+    !port ||
+    ports.length !== 1 ||
+    !idRef ||
+    !subject ||
+    localRef(subject, port, namespace) !== message.itemId ||
+    xmlBoolean(port, "isCollection", issues)
+  ) {
+    error(
+      issues,
+      "invalid-send-input",
+      "Expected one Data Input with the Message ItemDefinition",
+      element,
+    );
+    return;
+  }
+  checkAttributes(
+    port,
+    ["id", "name", "itemSubjectRef", "isCollection"],
+    issues,
+  );
+  checkChildren(port, ["documentation"], issues);
+  const inputSets = named(specification, "inputSet");
+  const outputSets = named(specification, "outputSet");
+  const inputSet = inputSets[0];
+  const outputSet = outputSets[0];
+  const refs = inputSet ? named(inputSet, "dataInputRefs") : [];
+  if (
+    !inputSet ||
+    inputSets.length !== 1 ||
+    !outputSet ||
+    outputSets.length !== 1 ||
+    refs.length !== 1 ||
+    localRef(refs[0]?.textContent ?? "", inputSet, namespace) !== idRef
+  ) {
+    error(
+      issues,
+      "invalid-send-input",
+      "Expected one Input Set referencing the Data Input and one empty Output Set",
+      element,
+    );
+    return;
+  }
+  checkAttributes(inputSet, ["id", "name"], issues);
+  checkChildren(inputSet, ["documentation", "dataInputRefs"], issues);
+  checkAttributes(outputSet, ["id", "name"], issues);
+  checkChildren(outputSet, ["documentation"], issues);
+  const inputs = messageAssignments(element, context, message, idRef, "input");
+  const bindings = new Set(inputs.map(({ name }) => name));
+  for (const [name, { required }] of Object.entries(message.contract.fields))
+    if (required && !bindings.has(name))
+      error(
+        issues,
+        "missing-send-binding",
+        `Send Task requires a process binding for ${name}`,
+        element,
+      );
+  return { id, kind: "sendTask", message: message.contract, inputs };
 }

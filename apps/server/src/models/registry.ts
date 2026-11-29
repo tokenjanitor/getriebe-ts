@@ -3,6 +3,7 @@ import type { BehaviorLimits } from "@getriebe/model-check";
 import type { ScriptEvaluator } from "@getriebe/workflow";
 import { Effect } from "effect";
 import type { Account } from "../auth/accounts.ts";
+import type { MessageAdapter } from "../messages/adapter.ts";
 import type {
   StorageFailure,
   StorageTransaction,
@@ -24,6 +25,7 @@ type VersionVisibility = (
 export interface ModelRegistryConfiguration
   extends Omit<ModelRegistryOptions, "authorizedVersionIds"> {
   readonly authorizedVersionIds: VersionVisibility;
+  readonly messageAdapters: ReadonlyMap<string, MessageAdapter>;
   readonly availableCapabilities: ReadonlySet<BpmnCapability>;
   readonly serviceHandlerContracts: ReadonlyMap<string, ServiceContract>;
   readonly javascriptEvaluator?: ScriptEvaluator;
@@ -53,6 +55,7 @@ export function configureModelRegistry(
   builtInVisibility: VersionVisibility,
   supportsTimers = false,
   javascriptEvaluator?: ScriptEvaluator,
+  messageAdapters: ReadonlyMap<string, MessageAdapter> = new Map(),
 ): ModelRegistryConfiguration {
   const availableCapabilities = new Set(
     options.availableCapabilities ?? defaultCapabilities,
@@ -61,6 +64,10 @@ export function configureModelRegistry(
     availableCapabilities.delete("script-task-javascript");
   else if (options.availableCapabilities === undefined)
     availableCapabilities.add("script-task-javascript");
+  if (messageAdapters.size === 0)
+    availableCapabilities.delete("correlated-messages");
+  else if (options.availableCapabilities === undefined)
+    availableCapabilities.add("correlated-messages");
   const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
   for (const capability of [
     "boundary-timer",
@@ -86,6 +93,7 @@ export function configureModelRegistry(
     availableCapabilities,
     serviceHandlerContracts,
     authorizedVersionIds,
+    messageAdapters,
     ...(javascriptEvaluator !== undefined &&
     availableCapabilities.has("script-task-javascript")
       ? { javascriptEvaluator }

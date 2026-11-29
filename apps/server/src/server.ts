@@ -20,6 +20,7 @@ import { browserGuard } from "./http/api-support.ts";
 import { authHandlers, type LoginIdentityProvider } from "./http/auth.ts";
 import { healthHandlers } from "./http/health.ts";
 import { instanceHandlers } from "./http/instances.ts";
+import { dispatchHandlers } from "./http/message-dispatches.ts";
 import { messageHandlers } from "./http/messages.ts";
 import {
   configureModelRegistry,
@@ -37,9 +38,15 @@ import {
 } from "./instances/execution.ts";
 import { makeTimerWorker } from "./instances/timer-worker.ts";
 import {
+  configureMessageAdapters,
+  type MessageAdapter,
+  MessageAdapters,
+} from "./messages/adapter.ts";
+import {
   type MessageSenderGrants,
   messagePermissions,
 } from "./messages/inbox.ts";
+import { makeMessageWorker } from "./messages/worker.ts";
 import { openPostgres } from "./persistence/postgres.ts";
 import { openSqlite } from "./persistence/sqlite.ts";
 import {
@@ -63,6 +70,7 @@ export interface ServerOptions {
   readonly loginIdentityProvider?: LoginIdentityProvider;
   readonly modelRegistry?: ModelRegistryOptions;
   readonly messageSenderGrants?: MessageSenderGrants;
+  readonly messageAdapters?: readonly MessageAdapter[];
   readonly serviceHandlers?: ReadonlyMap<string, ServiceHandler>;
   readonly javascriptScripts?: { readonly timeoutMs?: number };
 }
@@ -148,11 +156,13 @@ export const makeServer = Effect.fn("Server.make")(function* (
   const supportsTimers = yield* storageTransactions.run((tx) =>
     Effect.succeed(tx.timers !== undefined),
   );
+  const messageAdapters = configureMessageAdapters(options.messageAdapters);
   const modelRegistry = configureModelRegistry(
     { ...options.modelRegistry, serviceHandlerContracts: handlers },
     authorizedProcessVersionIds,
     supportsTimers,
     javascriptEvaluator,
+    messageAdapters,
   );
   const scriptEvaluators = configuredScriptEvaluators(
     modelRegistry.availableCapabilities,
@@ -161,7 +171,10 @@ export const makeServer = Effect.fn("Server.make")(function* (
   const transactions: TransactionService = {
     run(work) {
       return storageTransactions.run((tx) =>
-        Effect.provideService(work(tx), ScriptTaskEvaluators, scriptEvaluators),
+        work(tx).pipe(
+          Effect.provideService(ScriptTaskEvaluators, scriptEvaluators),
+          Effect.provideService(MessageAdapters, messageAdapters),
+        ),
       );
     },
   };
@@ -170,6 +183,12 @@ export const makeServer = Effect.fn("Server.make")(function* (
   const timers = supportsTimers
     ? yield* makeTimerWorker(transactions, runner.wake)
     : undefined;
+  if (modelRegistry.availableCapabilities.has("correlated-messages"))
+    yield* makeMessageWorker(
+      transactions,
+      messageAdapters,
+      runner.wake.pipe(Effect.andThen(timers?.wake ?? Effect.void)),
+    );
   const browser = yield* makeBrowserTransport(
     options.secureCookies ?? false,
     runner.wake.pipe(Effect.andThen(timers?.wake ?? Effect.void)),
@@ -190,6 +209,7 @@ export const makeServer = Effect.fn("Server.make")(function* (
       messagePermissions(options.messageSenderGrants),
       modelRegistry.availableCapabilities,
     ),
+    dispatchHandlers(transactions, messageAdapters),
     instanceHandlers(transactions, modelRegistry),
     serviceTaskHandlers(transactions),
     worklistHandlers(transactions),

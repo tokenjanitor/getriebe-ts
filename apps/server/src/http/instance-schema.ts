@@ -67,12 +67,19 @@ const decisionEventBody = Schema.Struct({
   ),
 });
 
+const messageDispatchSummary = Schema.Struct({
+  id: Schema.String,
+  messageId: Schema.String,
+  status: Schema.String,
+  attempt: Schema.Int,
+});
 export const instanceDetailBody = Schema.Struct({
   ...instanceFields,
   data: processData,
   issues: Schema.Array(instanceIssue),
   userTasks: Schema.Array(TaskSummaryBody),
   serviceTasks: Schema.Array(ServiceExecutionBody),
+  messageDispatches: Schema.optionalKey(Schema.Array(messageDispatchSummary)),
   decisionHistory: Schema.optionalKey(Schema.Array(decisionEventBody)),
   modeledErrors: Schema.optionalKey(Schema.Array(modeledErrorBody)),
   callHistory: Schema.optionalKey(

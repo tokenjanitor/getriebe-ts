@@ -3,13 +3,15 @@ import {
   expressionScriptEvaluator,
   JAVASCRIPT_SCRIPT_FORMAT,
 } from "@getriebe/expressions";
+import { readMessageExchanges } from "./conversation.js";
 import { readDecisionTable } from "./decision.js";
 import { readBoundaryError, readErrorCode } from "./error-event.js";
 import { validateGraph } from "./graph.js";
 import {
   type MessageDeclaration,
-  readMessageStart,
+  readMessageEvent,
   readMessages,
+  readSendTask,
 } from "./message.js";
 import type {
   BpmnCapability,
@@ -74,6 +76,7 @@ const vertexElements = [
   "parallelGateway",
   "userTask",
   "serviceTask",
+  "sendTask",
   "businessRuleTask",
   "scriptTask",
   "boundaryEvent",
@@ -120,6 +123,8 @@ export function nodeUsesCapability(
 ): boolean {
   return (
     (capability === "message-start" && node.kind === "messageStart") ||
+    (capability === "correlated-messages" &&
+      (node.kind === "sendTask" || node.kind === "messageCatch")) ||
     (capability === "bpmn-error" &&
       (node.kind === "errorEnd" || node.kind === "boundaryError")) ||
     (node.kind === "scriptTask" &&
@@ -209,12 +214,26 @@ function readNode(
     return;
   }
   if (bpmn(element, "intermediateCatchEvent")) {
-    const node = readIntermediateTimer(element, context);
+    const id = attr(element, "id");
+    const node =
+      named(element, "messageEventDefinition").length > 0 && id !== undefined
+        ? readMessageEvent(
+            element,
+            id,
+            context,
+            context.messages,
+            "messageCatch",
+          )
+        : readIntermediateTimer(element, context);
     return node === undefined ? undefined : { node, element };
   }
   const { issues, namespace } = context;
   const id = required(element, "id", issues);
   if (id === undefined) return;
+  if (bpmn(element, "sendTask")) {
+    const node = readSendTask(element, id, context, context.messages);
+    return node === undefined ? undefined : { element, node };
+  }
   const common = ["id", "name"];
   const flowNodeChildren = ["incoming", "outgoing", "documentation"];
   if (bpmn(element, "subProcess")) {
@@ -255,7 +274,13 @@ function readNode(
         );
         return;
       }
-      const node = readMessageStart(element, id, context, context.messages);
+      const node = readMessageEvent(
+        element,
+        id,
+        context,
+        context.messages,
+        "messageStart",
+      );
       return node === undefined ? undefined : { element, node };
     }
     checkAttributes(element, common, issues);
@@ -983,6 +1008,8 @@ function collectCapabilities(
     }
     if (node.kind === "serviceTask") required.add("service-task");
     if (node.kind === "messageStart") required.add("message-start");
+    if (node.kind === "sendTask" || node.kind === "messageCatch")
+      required.add("correlated-messages");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");
     if (node.kind === "terminateEnd") required.add("terminate-end");
     if (node.kind === "errorEnd" || node.kind === "boundaryError")
@@ -1090,6 +1117,8 @@ function readDefinition(
         "process",
         "itemDefinition",
         "message",
+        "collaboration",
+        "correlationProperty",
         "import",
         "resource",
         "documentation",
@@ -1273,6 +1302,13 @@ export function importBpmn(
     ),
   );
   if (issues.length > 0) return { status: "invalid", diagnostics: issues };
+  const messageExchanges = readMessageExchanges(
+    root,
+    scope,
+    processId,
+    locations,
+    context,
+  );
   const capabilities = [...required].sort();
   if (options.availableCapabilities) {
     for (const capability of capabilities) {
@@ -1296,6 +1332,7 @@ export function importBpmn(
       processId,
       targetNamespace,
       originalXml: xml,
+      ...(messageExchanges.length === 0 ? {} : { messageExchanges }),
       ...(messages.size === 0
         ? {}
         : { messages: [...messages.values()].map(({ contract }) => contract) }),

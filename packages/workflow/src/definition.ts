@@ -29,7 +29,11 @@ export interface ActivityLoop {
   readonly maximum?: number;
 }
 
-export type WorkflowActivityKind = "userTask" | "serviceTask";
+export type WorkflowActivityKind =
+  | "userTask"
+  | "serviceTask"
+  | "sendTask"
+  | "messageCatch";
 
 export interface ParallelMultiInstance {
   readonly inputField: string;
@@ -209,7 +213,12 @@ interface ActivityPlan {
 export function isActivityKind(
   kind: WorkflowNode["kind"],
 ): kind is WorkflowActivityKind {
-  return kind === "userTask" || kind === "serviceTask";
+  return (
+    kind === "userTask" ||
+    kind === "serviceTask" ||
+    kind === "sendTask" ||
+    kind === "messageCatch"
+  );
 }
 
 type Step =
@@ -521,7 +530,7 @@ function compileScope(
     }
     if (
       loop !== undefined &&
-      ((kind !== "step" && !isActivityKind(kind)) ||
+      ((kind !== "step" && kind !== "userTask" && kind !== "serviceTask") ||
         typeof loop.testBefore !== "boolean" ||
         (loop.maximum !== undefined &&
           (!Number.isSafeInteger(loop.maximum) || loop.maximum <= 0)))

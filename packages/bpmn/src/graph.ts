@@ -397,7 +397,7 @@ function* dataAccesses(
         { ...fields, ...node.scope.fields },
         position ?? node.id,
       );
-    } else if (node.kind === "messageStart") {
+    } else if (node.kind === "messageStart" || node.kind === "messageCatch") {
       yield {
         id: node.id,
         position: node.id,
@@ -407,6 +407,7 @@ function* dataAccesses(
     } else if (
       node.kind === "userTask" ||
       node.kind === "serviceTask" ||
+      node.kind === "sendTask" ||
       node.kind === "businessRuleTask" ||
       node.kind === "scriptTask" ||
       node.kind === "callActivity"
@@ -422,7 +423,10 @@ function* dataAccesses(
             ? [node.recipientField]
             : []),
         ],
-        writes: node.outputs.map(({ target }) => target),
+        writes:
+          node.kind === "sendTask"
+            ? []
+            : node.outputs.map(({ target }) => target),
         ...(review === undefined ? {} : { review }),
       };
     }
@@ -578,7 +582,9 @@ export function validateGraph(
         ({ kind }) =>
           kind !== "userTask" &&
           kind !== "serviceTask" &&
-          kind !== "intermediateTimer",
+          kind !== "intermediateTimer" &&
+          kind !== "sendTask" &&
+          kind !== "messageCatch",
       )
       .map(({ id }) => id),
   );

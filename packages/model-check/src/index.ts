@@ -187,6 +187,10 @@ export function checkModelBehavior(
     modelAssumptions.push(
       "The check explores each Start Event as an alternative trigger. Message payloads and authorization are outside the control-flow abstraction.",
     );
+  if (nodes.some(({ kind }) => kind === "sendTask" || kind === "messageCatch"))
+    modelAssumptions.push(
+      "A Send Task can obtain transport acceptance, and a Message Catch Event can receive a matching reply. The check omits dispatch and correlation state.",
+    );
   if (usesParallelReview)
     modelAssumptions.push(
       "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",

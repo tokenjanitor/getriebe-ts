@@ -149,6 +149,29 @@ process series and requires an event for the exact message type in that version.
 Changing the grants requires restarting the server. Removing a grant also
 removes access to existing receipts for that type.
 
+## Correlated messages
+
+Register an outgoing transport with `defineMessageAdapter` and pass it in
+`ServerOptions.messageAdapters`. The adapter defines the exact message
+contract and maps values in a required recipient field to account IDs.
+Getriebe stores the activation, outgoing message ID, selected account and
+reply correlation before invoking the adapter. The adapter receives the
+typed payload and the outgoing ID when it submits the message.
+
+An accepted transport result includes a reference and completes the Send
+Task. A confirmed rejection leaves a retryable dispatch. An uncertain
+result remains visible in the administrator's instance view. The dispatch
+stays open until a configured adapter verifies a transport acceptance.
+
+Use `GET /api/v1/message-dispatches/{dispatchId}` as an administrator to
+inspect the dispatch and its history. Post to its `attempts` subresource to
+retry a confirmed rejection with the original outgoing ID. Post a
+`{ "reference": "..." }` object to its `acceptance` subresource to verify
+an uncertain result with the adapter. Only the account selected for an
+exchange and authorized for the exact reply type may submit the reply.
+The receipt reports `buffered` before the catch becomes active and
+`consumed` after the reply advances the instance.
+
 ## User Task deadlines
 
 The Effect server advertises `boundary-timer` for new SQLite and PostgreSQL

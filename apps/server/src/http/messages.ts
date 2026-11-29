@@ -8,11 +8,10 @@ import {
 } from "effect/http-api";
 import {
   getMessageReceipt,
-  MessageDelivery,
   type MessagePermissions,
   receiveMessage,
-  StartedReceipt,
 } from "../messages/inbox.ts";
+import { MessageDelivery, MessageReceipt } from "../messages/receipts.ts";
 import type { TransactionService } from "../persistence/transactions.ts";
 import {
   apiIdentifier,
@@ -39,12 +38,12 @@ export const messageGroup = HttpApiGroup.make("messages")
   .add(
     HttpApiEndpoint.post("receive", path, {
       payload: MessageDelivery,
-      success: jsonSuccess(StartedReceipt),
+      success: jsonSuccess(MessageReceipt),
       error: [...errors, problem(422)],
     }),
     HttpApiEndpoint.get("receipt", `${path}/:receiptId`, {
       params: { receiptId: Schema.String },
-      success: jsonSuccess(StartedReceipt),
+      success: jsonSuccess(MessageReceipt),
       error: errors,
     }),
   )
@@ -104,6 +103,24 @@ export function messageHandlers(
                         409,
                         "message-delivery-conflict",
                         "Message ID was already used with different content",
+                      );
+                    case "UnknownMessageCorrelation":
+                      return new HttpProblem(
+                        404,
+                        "unknown-message-correlation",
+                        "No matching outgoing message",
+                      );
+                    case "ConfirmationAlreadyReceived":
+                      return new HttpProblem(
+                        409,
+                        "confirmation-already-received",
+                        "An earlier confirmation already reserved this exchange",
+                      );
+                    case "MessageCorrelationClosed":
+                      return new HttpProblem(
+                        409,
+                        "message-correlation-closed",
+                        "The message exchange is closed",
                       );
                     case "InvalidStartData":
                       return new HttpProblem(

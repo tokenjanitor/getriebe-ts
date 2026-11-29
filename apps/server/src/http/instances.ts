@@ -15,6 +15,7 @@ import {
   type ProcessInstance,
 } from "../instances/repository.ts";
 import { startProcessInstance } from "../instances/start-instance.ts";
+import { listDispatches } from "../messages/dispatch.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
 import type { TransactionService } from "../persistence/transactions.ts";
 import {
@@ -281,6 +282,11 @@ export function instanceHandlers(
                 return issue === undefined || represented ? [] : [issue];
               });
               const tasks = yield* listTasks(tx);
+              const dispatches = actor.permissions.includes("admin")
+                ? (yield* listDispatches(tx)).filter(
+                    ({ instanceId }) => instanceId === record.id,
+                  )
+                : [];
               return {
                 ...viewOf(record),
                 data: record.data,
@@ -309,6 +315,18 @@ export function instanceHandlers(
                   )
                   .map((task) => taskSummary(task, actor)),
                 serviceTasks: services.map(serviceExecutionView),
+                ...(dispatches.length === 0
+                  ? {}
+                  : {
+                      messageDispatches: dispatches.map(
+                        ({ id, messageId, status, attempt }) => ({
+                          id,
+                          messageId,
+                          status,
+                          attempt,
+                        }),
+                      ),
+                    }),
               };
             }),
           )

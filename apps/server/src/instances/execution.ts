@@ -22,6 +22,11 @@ import {
 } from "@getriebe/workflow";
 import { Clock, Context, Data, Effect } from "effect";
 import {
+  consumeBufferedReply,
+  MessageDispatchRejected,
+  openDispatch,
+} from "../messages/dispatch.ts";
+import {
   boundVersion,
   executionElement,
   loadBoundVersions,
@@ -93,6 +98,15 @@ function compileScope(
         },
       };
     }
+    if (node.kind === "sendTask")
+      return {
+        id: node.id,
+        kind: node.kind,
+        requiredInputs: node.inputs
+          .filter(({ name }) => node.message.fields[name]?.required)
+          .map(({ source }) => source),
+      };
+    if (node.kind === "messageCatch") return { id: node.id, kind: node.kind };
     if (node.kind === "userTask" || node.kind === "serviceTask") {
       return {
         id: node.id,
@@ -446,6 +460,28 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   for (const call of initialTermination?.withdrawnCalls ?? [])
     recordCall("withdrawn", call);
   while (instance.status === "running") {
+    let consumed = false;
+    for (const activity of instance.activities) {
+      if (activity.kind !== "messageCatch") continue;
+      const { node } = findElement(activity.nodeId);
+      if (node?.kind !== "messageCatch")
+        throw new TypeError("Published Message Catch Event is missing");
+      const received = yield* consumeBufferedReply(
+        tx,
+        current,
+        workflow,
+        instance,
+        activity,
+        node,
+      );
+      if (received === undefined) continue;
+      current = received;
+      instance = workflow.restore(current.workflowSnapshot);
+      data = decodeProcessData(version.definition.fields, current.data);
+      consumed = true;
+      break;
+    }
+    if (consumed) continue;
     const next = yield* Effect.try({
       try: () => workflow.advance(instance, data, { now }),
       catch: (cause) => {
@@ -630,6 +666,33 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       );
   }
 
+  const dispatchIssues: ProcessInstance["issues"][number][] = [];
+  for (const activity of instance.activities) {
+    if (activity.kind !== "sendTask") continue;
+    const { node, version: definingVersion } = findElement(activity.nodeId);
+    if (node?.kind !== "sendTask")
+      throw new TypeError("Published Send Task is missing");
+    const outcome = yield* openDispatch(
+      tx,
+      current,
+      definingVersion,
+      instance,
+      activity,
+      node,
+    ).pipe(
+      Effect.catchTag("MessageDispatchRejected", (failure) =>
+        Effect.succeed(failure),
+      ),
+    );
+    if (outcome instanceof MessageDispatchRejected)
+      dispatchIssues.push({
+        type: `https://tokenjanitor.github.io/getriebe/problems/${outcome.kind}`,
+        title: "Send Task could not open its message dispatch",
+        bpmnElementId: outcome.nodeId,
+        lastOccurredAt: at,
+      });
+  }
+
   const updatedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
   const scopedVersions = new Set(instance.scopeExecutions.map(({ id }) => id));
   const fieldVersions = current.fieldVersions;
@@ -657,9 +720,11 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
           ? "completed"
           : "active",
     workflowSnapshot: instance.snapshot(),
-    issues:
-      instance.failure === undefined
+    issues: [
+      ...dispatchIssues,
+      ...(instance.failure === undefined
         ? []
-        : [executionIssue(instance.failure, updatedAt)],
+        : [executionIssue(instance.failure, updatedAt)]),
+    ],
   } satisfies ProcessInstance;
 });

@@ -193,6 +193,7 @@ export const startSchemaBody = Schema.Struct({
 export const capabilityIds = [
   "sequence",
   "message-start",
+  "correlated-messages",
   "xor",
   "and",
   "expressions",

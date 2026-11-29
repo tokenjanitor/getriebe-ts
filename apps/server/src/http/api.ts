@@ -7,6 +7,7 @@ import { browserSessionGroup, cookieHeader } from "./auth.ts";
 import { cookieName } from "./browser-session.ts";
 import { healthGroup } from "./health.ts";
 import { instanceGroup } from "./instances.ts";
+import { dispatchGroup } from "./message-dispatches.ts";
 import { messageGroup } from "./messages.ts";
 import { modelGroup } from "./models.ts";
 import { serviceTaskGroup } from "./service-tasks.ts";
@@ -70,6 +71,7 @@ export const getriebeApi = HttpApi.make(apiIdentifier)
     adminOperationsGroup,
     modelGroup,
     messageGroup,
+    dispatchGroup,
     instanceGroup,
     serviceTaskGroup,
     worklistGroup,

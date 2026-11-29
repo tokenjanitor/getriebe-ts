@@ -23,6 +23,28 @@ export interface BpmnMessageStart {
   readonly bindings: readonly MessageBinding[];
 }
 
+export interface BpmnSendTask {
+  readonly id: string;
+  readonly kind: "sendTask";
+  readonly message: MessageContract;
+  readonly inputs: readonly BpmnDataInput[];
+}
+
+export interface BpmnMessageCatch {
+  readonly id: string;
+  readonly kind: "messageCatch";
+  readonly message: MessageContract;
+  readonly bindings: readonly MessageBinding[];
+}
+
+export interface BpmnMessageExchange {
+  readonly keyId: string;
+  readonly sendTaskId: string;
+  readonly catchEventId: string;
+  readonly outgoingField: string;
+  readonly incomingField: string;
+}
+
 export interface BpmnErrorEnd {
   readonly id: string;
   readonly kind: "errorEnd";
@@ -118,6 +140,8 @@ export interface BpmnDecisionTable {
 export type BpmnNode =
   | BpmnCallActivity
   | BpmnMessageStart
+  | BpmnSendTask
+  | BpmnMessageCatch
   | BpmnErrorEnd
   | BpmnBoundaryError
   | BpmnBoundaryTimer
@@ -167,6 +191,7 @@ export interface BpmnFlow {
 export type BpmnCapability =
   | "sequence"
   | "message-start"
+  | "correlated-messages"
   | "embedded-subprocess"
   | "call-activity"
   | "bpmn-error"
@@ -195,6 +220,7 @@ export interface BpmnModel extends BpmnScope {
   readonly originalXml: string;
   readonly schemaFiles?: Readonly<Record<string, string>>;
   readonly messages?: readonly MessageContract[];
+  readonly messageExchanges?: readonly BpmnMessageExchange[];
   readonly hasDiagram: boolean;
   readonly resources: readonly {
     readonly id: string;

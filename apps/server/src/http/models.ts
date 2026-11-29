@@ -8,6 +8,7 @@ import {
   HttpApiSchema,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
+import { checkMessageAdapters } from "../messages/adapter.ts";
 import { checkMessageContracts } from "../messages/registry.ts";
 import { bindModelCalls } from "../models/calls.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
@@ -348,6 +349,7 @@ export function modelHandlers(
     serviceHandlerContracts,
     behaviorLimits,
     javascriptEvaluator,
+    messageAdapters,
   } = modelRegistry;
 
   function forActor<T, E extends ModelRouteFailure>(
@@ -428,10 +430,10 @@ export function modelHandlers(
       Effect.gen(function* () {
         const { validation: roleValidation, roleBindings } =
           yield* bindModelRoles(tx, inspection, serviceHandlerContracts);
-        const messageDiagnostics = yield* checkMessageContracts(
-          tx,
-          inspection.model,
-        );
+        const messageDiagnostics = [
+          ...checkMessageAdapters(inspection.model, messageAdapters),
+          ...(yield* checkMessageContracts(tx, inspection.model)),
+        ];
         const { validation, boundCalls } = yield* bindModelCalls(
           tx,
           inspection.model,

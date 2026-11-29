@@ -220,3 +220,21 @@ BPMN document using the [normative BPMN schemas](https://www.omg.org/spec/BPMN/2
 ```sh
 xmllint --nonet --noout --schema "$schema_dir/BPMN20.xsd" packages/bpmn/fixtures/purchase-request-start.bpmn
 ```
+
+## Correlated Send Tasks and Message Catch Events
+
+A native Send Task uses a typed Data Input and direct XPath Assignments from
+process fields to message fields. An Intermediate Message Catch Event uses
+the same Data Output profile as the Message Start Event.
+
+A Conversation groups the outgoing and incoming Message Flows. Its
+CorrelationKey references one CorrelationProperty. Each of the two
+Retrieval Expressions selects a required string from the corresponding
+message payload. The Message Flows connect a Send Task and a later Message
+Catch Event in the same execution scope to the same external participant.
+
+The [purchase order exchange](fixtures/purchase-order-exchange.bpmn) uses a
+Sub-Conversation to group the two Message Flows. The normative BPMN schema
+allows one explicit Message Flow reference per Conversation node. Each
+child Conversation references its own flow and the parent holds the key.
+See [BPMN 2.0.2 §9.5](https://www.omg.org/spec/BPMN/2.0.2/PDF).

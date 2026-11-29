@@ -1,6 +1,7 @@
 import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { StartupConfigurationError } from "./auth/bootstrap.ts";
-import { MessageIdentity, type MessageSenderGrants } from "./messages/inbox.ts";
+import type { MessageSenderGrants } from "./messages/inbox.ts";
+import { MessageIdentity } from "./messages/receipts.ts";
 import type { StorageOptions } from "./server.ts";
 
 function text(name: string, fallback: string) {

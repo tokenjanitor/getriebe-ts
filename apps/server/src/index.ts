@@ -11,6 +11,12 @@ export {
 } from "./auth/identity.ts";
 export { getriebeApi, getriebeOpenApi } from "./http/api.ts";
 export type { ModelRegistryOptions } from "./http/models.ts";
+export {
+  defineMessageAdapter,
+  type MessageAdapter,
+  type OutgoingMessage,
+  type TransportDecision,
+} from "./messages/adapter.ts";
 export type { MessageSenderGrants } from "./messages/inbox.ts";
 export {
   CommitUnknown,
