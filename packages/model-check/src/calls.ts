@@ -1,8 +1,9 @@
-import type {
-  BpmnCallActivity,
-  BpmnModel,
-  BpmnNode,
-  BpmnScope,
+import {
+  type BpmnCallActivity,
+  type BpmnModel,
+  type BpmnNode,
+  type BpmnScope,
+  noneStartScope,
 } from "@getriebe/bpmn";
 import type { CheckStep } from "./compile.js";
 
@@ -38,7 +39,7 @@ export function expandCalls(model: BpmnModel, resolve?: ResolveBehaviorCall) {
         versions.add(target.versionId);
         const occurrence = ++nextOccurrence;
         const targetScope = expand(
-          target.model,
+          noneStartScope(target.model),
           [...path, target.versionId],
           (elementId) => {
             const key = `#${occurrence}:${elementId}`;

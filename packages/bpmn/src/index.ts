@@ -6,6 +6,11 @@ import {
 import { readDecisionTable } from "./decision.js";
 import { readBoundaryError, readErrorCode } from "./error-event.js";
 import { validateGraph } from "./graph.js";
+import {
+  type MessageDeclaration,
+  readMessageStart,
+  readMessages,
+} from "./message.js";
 import type {
   BpmnCapability,
   BpmnDiagnostic,
@@ -94,6 +99,7 @@ interface ReadNodeContext extends ReadContext {
   readonly locations: ReadonlyMap<string, Element>;
   readonly imports: readonly Element[];
   readonly errors: ReadonlyMap<string, Element>;
+  readonly messages: ReadonlyMap<string, MessageDeclaration>;
   readonly capabilities: Set<BpmnCapability>;
 }
 
@@ -113,6 +119,7 @@ export function nodeUsesCapability(
   capability: BpmnCapability,
 ): boolean {
   return (
+    (capability === "message-start" && node.kind === "messageStart") ||
     (capability === "bpmn-error" &&
       (node.kind === "errorEnd" || node.kind === "boundaryError")) ||
     (node.kind === "scriptTask" &&
@@ -137,6 +144,36 @@ export function findBpmnNode(
     if (node.id === id) return node;
   }
   return undefined;
+}
+
+/** The part of a process that can execute through its None Start Event. */
+export function noneStartScope(scope: BpmnScope): BpmnScope {
+  if (!scope.nodes.some(({ kind }) => kind === "messageStart")) return scope;
+  const nextByNode = new Map<string, string[]>();
+  function connect(source: string, target: string): void {
+    const targets = nextByNode.get(source) ?? [];
+    targets.push(target);
+    nextByNode.set(source, targets);
+  }
+  for (const { source, target } of scope.flows) connect(source, target);
+  for (const node of scope.nodes)
+    if (node.kind === "boundaryTimer" || node.kind === "boundaryError")
+      connect(node.attachedTo, node.id);
+  const none = scope.nodes.find(({ kind }) => kind === "start");
+  const active = new Set<string>();
+  const pending = none === undefined ? [] : [none.id];
+  for (const id of pending) {
+    if (active.has(id)) continue;
+    active.add(id);
+    pending.push(...(nextByNode.get(id) ?? []));
+  }
+  return {
+    ...scope,
+    nodes: scope.nodes.filter(({ id }) => active.has(id)),
+    flows: scope.flows.filter(
+      ({ source, target }) => active.has(source) && active.has(target),
+    ),
+  };
 }
 
 interface LocatedNode {
@@ -206,8 +243,22 @@ function readNode(
     return { element, node: { id, kind: "subProcess", scope } };
   }
   if (bpmn(element, "startEvent") || bpmn(element, "endEvent")) {
-    checkAttributes(element, common, issues);
     const start = bpmn(element, "startEvent");
+    if (start && named(element, "messageEventDefinition").length > 0) {
+      const parent = element.parentNode;
+      if (parent?.nodeType !== 1 || !bpmn(parent as Element, "process")) {
+        error(
+          issues,
+          "unsupported-message-start",
+          "A Message Start Event must belong to the top-level process",
+          element,
+        );
+        return;
+      }
+      const node = readMessageStart(element, id, context, context.messages);
+      return node === undefined ? undefined : { element, node };
+    }
+    checkAttributes(element, common, issues);
     if (!start && named(element, "errorEventDefinition").length > 0) {
       checkChildren(
         element,
@@ -641,15 +692,16 @@ function checkNodeFlows(
   const order = checkReferences(element, "outgoing", outgoing, context);
   const inputs = incoming.length;
   const outputs = outgoing.length;
+  const start = node.kind === "start" || node.kind === "messageStart";
   if (
-    node.kind === "start" ||
+    start ||
     node.kind === "end" ||
     node.kind === "terminateEnd" ||
     node.kind === "errorEnd"
   ) {
     if (
-      (node.kind === "start" && (inputs !== 0 || outputs !== 1)) ||
-      (node.kind !== "start" && (inputs !== 1 || outputs !== 0))
+      (start && (inputs !== 0 || outputs !== 1)) ||
+      (!start && (inputs !== 1 || outputs !== 0))
     )
       error(
         issues,
@@ -754,13 +806,17 @@ function inspectGraph(
 ): boolean {
   const { issues } = context;
   const ids = new Map(nodes.map((entry) => [entry.node.id, entry]));
-  const starts = nodes.filter(({ node }) => node.kind === "start");
-  const start = starts[0];
-  if (starts.length !== 1 || !start)
+  const starts = nodes.filter(
+    ({ node }) => node.kind === "start" || node.kind === "messageStart",
+  );
+  if (
+    starts.length === 0 ||
+    starts.filter(({ node }) => node.kind === "start").length > 1
+  )
     error(
       issues,
       "invalid-start-count",
-      "Each executable scope requires exactly one None Start Event",
+      "Expected at least one Start Event and at most one None Start Event",
       process,
     );
   if (
@@ -777,6 +833,19 @@ function inspectGraph(
       "Each executable scope requires an End Event",
       process,
     );
+  const messageStarts = new Set<string>();
+  for (const { node, element } of starts) {
+    if (node.kind !== "messageStart") continue;
+    const { id } = node.message.type;
+    if (messageStarts.has(id))
+      error(
+        issues,
+        "duplicate-message-start",
+        `The process already starts on ${id}`,
+        element,
+      );
+    messageStarts.add(id);
+  }
   const edges = new Set<string>();
   const incoming = new Map<string, LocatedFlow[]>();
   const outgoing = new Map<string, LocatedFlow[]>();
@@ -875,12 +944,12 @@ function inspectGraph(
       context,
     );
   }
-  if (issues.length !== 0 || !start) return false;
+  if (issues.length !== 0) return false;
   return validateGraph(
     nodes.map(({ node }) => node),
     flows.map(({ flow }) => flow),
     context.fields,
-    start.node.id,
+    starts.map(({ node }) => node.id),
     (code, message, id) =>
       error(
         issues,
@@ -913,6 +982,7 @@ function collectCapabilities(
         required.add("personal-assignment");
     }
     if (node.kind === "serviceTask") required.add("service-task");
+    if (node.kind === "messageStart") required.add("message-start");
     if (node.kind === "businessRuleTask") required.add("business-rule-task");
     if (node.kind === "terminateEnd") required.add("terminate-end");
     if (node.kind === "errorEnd" || node.kind === "boundaryError")
@@ -1019,6 +1089,7 @@ function readDefinition(
       [
         "process",
         "itemDefinition",
+        "message",
         "import",
         "resource",
         "documentation",
@@ -1136,7 +1207,18 @@ export function importBpmn(
     return { status: "invalid", diagnostics: issues };
 
   const { targetNamespace, processId, process } = definition;
-  const itemTypes = readItemTypes(root, issues);
+  const messages = readMessages(
+    root,
+    targetNamespace,
+    locations,
+    options.schemaFiles ?? {},
+    issues,
+  );
+  const itemTypes = readItemTypes(
+    root,
+    issues,
+    new Set([...messages.values()].map(({ itemId }) => itemId)),
+  );
   const contextBase = { issues, namespace: targetNamespace, itemTypes };
   const { resources, resourceParameters } = readResources(root, contextBase);
   const required = new Set<BpmnCapability>(["sequence"]);
@@ -1145,6 +1227,7 @@ export function importBpmn(
     fields: {},
     locations,
     imports: named(root, "import"),
+    messages,
     errors: new Map(
       named(root, "error").flatMap((element) => {
         checkAttributes(
@@ -1213,6 +1296,12 @@ export function importBpmn(
       processId,
       targetNamespace,
       originalXml: xml,
+      ...(messages.size === 0
+        ? {}
+        : { messages: [...messages.values()].map(({ contract }) => contract) }),
+      ...(options.schemaFiles === undefined
+        ? {}
+        : { schemaFiles: { ...options.schemaFiles } }),
       hasDiagram: children(root).some(
         (element) =>
           element.namespaceURI === BPMN_DI_NAMESPACE &&

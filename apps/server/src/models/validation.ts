@@ -70,8 +70,10 @@ export async function inspectModel(
   availableCapabilities: ReadonlySet<BpmnCapability>,
   limits?: Partial<BehaviorLimits>,
   javascriptEvaluator?: ScriptEvaluator,
+  schemaFiles?: Readonly<Record<string, string>>,
 ): Promise<ModelInspection> {
   const imported = importBpmn(xml, {
+    ...(schemaFiles === undefined ? {} : { schemaFiles }),
     scriptEvaluators:
       javascriptEvaluator === undefined ? [] : [javascriptEvaluator],
   });

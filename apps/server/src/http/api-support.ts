@@ -118,7 +118,7 @@ interface Input {
 
 interface RequestOptions<G extends Input> {
   readonly bodyLimit?: number;
-  readonly input?: "xml";
+  readonly input?: "xml" | "model";
   readonly schema?: Schema.ConstraintDecoder<G["Body"]>;
 }
 

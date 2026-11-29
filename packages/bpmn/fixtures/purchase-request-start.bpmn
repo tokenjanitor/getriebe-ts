@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  xmlns:procurement="urn:example:procurement"
+  xmlns:payloads="urn:example:procurement:payloads"
+  targetNamespace="urn:example:procurement">
+  <bpmn:import namespace="urn:example:procurement:payloads" location="purchase-request.xsd"
+    importType="http://www.w3.org/2001/XMLSchema" />
+  <bpmn:itemDefinition id="PurchaseRequestPayload" structureRef="payloads:PurchaseRequest" />
+  <bpmn:itemDefinition id="Text" structureRef="xs:string" />
+  <bpmn:itemDefinition id="Money" structureRef="xs:decimal" />
+  <bpmn:itemDefinition id="Flag" structureRef="xs:boolean" />
+  <bpmn:message id="PurchaseRequestSubmitted.V1" name="Purchase request submitted"
+    itemRef="procurement:PurchaseRequestPayload" />
+  <bpmn:resource id="reviewer" name="Reviewer" />
+  <bpmn:process id="PurchaseApproval" name="Purchase approval" isExecutable="true">
+    <bpmn:property id="requestId" itemSubjectRef="procurement:Text" />
+    <bpmn:property id="amount" itemSubjectRef="procurement:Money" />
+    <bpmn:property id="expedited" itemSubjectRef="procurement:Flag" />
+    <bpmn:startEvent id="RequestSubmittedV1">
+      <bpmn:dataOutput id="RequestPayloadV1" itemSubjectRef="procurement:PurchaseRequestPayload" />
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>RequestPayloadV1</bpmn:sourceRef>
+        <bpmn:targetRef>requestId</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$RequestPayloadV1/requestId</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$requestId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>RequestPayloadV1</bpmn:sourceRef>
+        <bpmn:targetRef>amount</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$RequestPayloadV1/amount</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$amount</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>RequestPayloadV1</bpmn:sourceRef>
+        <bpmn:targetRef>expedited</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$RequestPayloadV1/expedited</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$expedited</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+      <bpmn:outputSet><bpmn:dataOutputRefs>RequestPayloadV1</bpmn:dataOutputRefs></bpmn:outputSet>
+      <bpmn:messageEventDefinition messageRef="procurement:PurchaseRequestSubmitted.V1" />
+    </bpmn:startEvent>
+    <bpmn:userTask id="ApproveRequest" name="Approve purchase request">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="AmountInput" name="amount" itemSubjectRef="procurement:Money" />
+        <bpmn:inputSet><bpmn:dataInputRefs>AmountInput</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet />
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>amount</bpmn:sourceRef>
+        <bpmn:targetRef>AmountInput</bpmn:targetRef>
+      </bpmn:dataInputAssociation>
+      <bpmn:potentialOwner><bpmn:resourceRef>procurement:reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="Approved" />
+    <bpmn:sequenceFlow id="ReviewV1" sourceRef="RequestSubmittedV1" targetRef="ApproveRequest" />
+    <bpmn:sequenceFlow id="FinishApproval" sourceRef="ApproveRequest" targetRef="Approved" />
+  </bpmn:process>
+</bpmn:definitions>

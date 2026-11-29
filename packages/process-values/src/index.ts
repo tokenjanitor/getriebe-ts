@@ -276,3 +276,13 @@ export function compareNumbers(
 ): -1 | 0 | 1 {
   return asDecimal(left).cmp(asDecimal(right));
 }
+
+export {
+  bindMessagePayload,
+  decodeMessagePayload,
+  type MessageBinding,
+  type MessageContract,
+  type MessageField,
+  type MessageType,
+  messageTypeKey,
+} from "./message.js";

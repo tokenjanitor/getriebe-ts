@@ -34,7 +34,7 @@ export interface ReadContext {
   readonly resourceParameters: ReadonlyMap<string, string>;
 }
 
-function isScalarKind(type: string): type is ScalarKind {
+export function isScalarKind(type: string): type is ScalarKind {
   return (
     type === "long" ||
     type === "decimal" ||
@@ -88,6 +88,7 @@ export function xmlBoolean(
 export function readItemTypes(
   definitions: Element,
   issues: BpmnDiagnostic[],
+  structuredItems: ReadonlySet<string>,
 ): ReadonlyMap<string, ValueKind> {
   const types = new Map<string, ValueKind>();
   for (const item of named(definitions, "itemDefinition")) {
@@ -104,6 +105,7 @@ export function readItemTypes(
         ? undefined
         : qname(ref, item, item.lookupNamespaceURI(null));
     const itemKind = attr(item, "itemKind");
+    if (id !== undefined && structuredItems.has(id)) continue;
     const collection = xmlBoolean(item, "isCollection", issues);
     if (
       type?.namespace !== XSD_NAMESPACE ||

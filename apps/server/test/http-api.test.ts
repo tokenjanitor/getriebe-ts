@@ -62,8 +62,10 @@ test("OpenAPI describes the server surface and its browser requirements", () => 
       "GET /health/ready",
       "GET /instances",
       "GET /instances/{instanceId}",
+      "GET /messages/{receiptId}",
       "GET /model-versions/{versionId}",
       "GET /model-versions/{versionId}/bpmn",
+      "GET /model-versions/{versionId}/schema-files",
       "GET /model-versions/{versionId}/start-data-schema",
       "GET /models",
       "GET /models/{modelId}",
@@ -84,6 +86,7 @@ test("OpenAPI describes the server surface and its browser requirements", () => 
       "POST /deployments",
       "POST /login",
       "POST /logout",
+      "POST /messages",
       "POST /model-validations",
       "POST /model-versions/{versionId}/archive",
       "POST /model-versions/{versionId}/reactivate",
@@ -134,6 +137,12 @@ test("OpenAPI describes the server surface and its browser requirements", () => 
 
   const deploy = spec.paths["/api/v1/deployments"]?.post;
   assert.ok(deploy?.requestBody?.content["application/xml"]);
+  assert.ok(deploy.requestBody?.content["application/json"]);
+  assert.ok(
+    spec.paths["/api/v1/messages"]?.post?.requestBody?.content[
+      "application/json"
+    ],
+  );
   assert.ok(deploy.responses[201]?.headers?.location);
   assert.ok(deploy.responses[201]?.headers?.["cache-control"]);
   assert.ok(deploy.responses[422]?.content?.["application/problem+json"]);

@@ -1,0 +1,164 @@
+import type { BpmnCapability } from "@getriebe/bpmn";
+import { Effect, Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+} from "effect/http-api";
+import {
+  getMessageReceipt,
+  MessageDelivery,
+  type MessagePermissions,
+  receiveMessage,
+  StartedReceipt,
+} from "../messages/inbox.ts";
+import type { TransactionService } from "../persistence/transactions.ts";
+import {
+  apiIdentifier,
+  BrowserGuard,
+  browserHandler,
+  jsonSuccess,
+  problem,
+} from "./api-support.ts";
+import { requireActorEffect } from "./auth.ts";
+import { startProblem } from "./instances.ts";
+import { HttpProblem, httpFailure } from "./problems.ts";
+import type { RequestContext } from "./transport.ts";
+
+const path = "/api/v1/messages";
+const errors = [
+  problem(401),
+  problem(403),
+  problem(404),
+  problem(409),
+  problem(503),
+] as const;
+
+export const messageGroup = HttpApiGroup.make("messages")
+  .add(
+    HttpApiEndpoint.post("receive", path, {
+      payload: MessageDelivery,
+      success: jsonSuccess(StartedReceipt),
+      error: [...errors, problem(422)],
+    }),
+    HttpApiEndpoint.get("receipt", `${path}/:receiptId`, {
+      params: { receiptId: Schema.String },
+      success: jsonSuccess(StartedReceipt),
+      error: errors,
+    }),
+  )
+  .middleware(BrowserGuard);
+
+const messageApi = HttpApi.make(apiIdentifier).add(messageGroup);
+
+export function messageHandlers(
+  transactions: TransactionService,
+  permissions: MessagePermissions,
+  capabilities: ReadonlySet<BpmnCapability>,
+) {
+  return HttpApiBuilder.group(messageApi, "messages", (handlers) =>
+    handlers
+      .handleRaw(
+        "receive",
+        browserHandler(
+          (request: RequestContext<{ Body: typeof MessageDelivery.Type }>) =>
+            transactions
+              .run((tx) =>
+                requireActorEffect(tx, request).pipe(
+                  Effect.flatMap((sender) =>
+                    receiveMessage(
+                      tx,
+                      sender,
+                      permissions,
+                      request.body,
+                      capabilities,
+                    ),
+                  ),
+                ),
+              )
+              .pipe(
+                Effect.retry({
+                  times: 3,
+                  while: (error) =>
+                    "_tag" in error && error._tag === "StorageConflict",
+                }),
+                Effect.mapError((error) => {
+                  if (error instanceof HttpProblem || !("_tag" in error))
+                    return startProblem(error);
+                  switch (error._tag) {
+                    case "MessageForbidden":
+                      return new HttpProblem(
+                        403,
+                        "message-forbidden",
+                        "Sender is not allowed to submit this message type",
+                      );
+                    case "MessageStartNotFound":
+                      return new HttpProblem(
+                        404,
+                        "message-start-not-found",
+                        "No current start for this message type",
+                      );
+                    case "MessageDeliveryConflict":
+                      return new HttpProblem(
+                        409,
+                        "message-delivery-conflict",
+                        "Message ID was already used with different content",
+                      );
+                    case "InvalidStartData":
+                      return new HttpProblem(
+                        422,
+                        "invalid-message-payload",
+                        error.reason ??
+                          "Payload does not match the message contract",
+                      );
+                    default:
+                      return startProblem(error);
+                  }
+                }),
+              ),
+          { schema: MessageDelivery },
+        ),
+      )
+      .handle(
+        "receipt",
+        browserHandler(
+          (request: RequestContext<{ Params: { receiptId: string } }>) =>
+            transactions
+              .run((tx) =>
+                requireActorEffect(tx, request).pipe(
+                  Effect.flatMap((sender) =>
+                    getMessageReceipt(
+                      tx,
+                      sender,
+                      permissions,
+                      request.params.receiptId,
+                    ),
+                  ),
+                ),
+              )
+              .pipe(
+                Effect.mapError((error) => {
+                  if (error instanceof HttpProblem) return error;
+                  switch (error._tag) {
+                    case "MessageReceiptNotFound":
+                      return new HttpProblem(
+                        404,
+                        "message-receipt-not-found",
+                        "Message receipt not found",
+                      );
+                    case "MessageForbidden":
+                      return new HttpProblem(
+                        403,
+                        "message-forbidden",
+                        "Sender is not allowed to read this message type",
+                      );
+                    default:
+                      return httpFailure(error);
+                  }
+                }),
+              ),
+        ),
+      ),
+  );
+}

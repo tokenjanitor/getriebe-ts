@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { BpmnCapability, BpmnScope } from "@getriebe/bpmn";
+import { noneStartScope } from "@getriebe/bpmn";
 import {
   decodeProcessData,
+  type MessageType,
   type ProcessData,
   ValueError,
 } from "@getriebe/process-values";
@@ -63,7 +65,7 @@ function compileScope(
         kind: node.kind,
         target: {
           id: target.id,
-          ...compileScope(target, target.definition, versions),
+          ...compileScope(target, noneStartScope(target.definition), versions),
         },
         inputs: node.inputs.map(({ name, kind, source }) => {
           const port = ports.inputs.find((port) => port.name === name);
@@ -201,8 +203,13 @@ export function initializeInstance(
   startData: unknown,
   createdAt = new Date().toISOString(),
   workflow = compileVersion(version),
+  message?: MessageType,
 ): ProcessInstance {
-  const data = canonicalData(dataFor(version, startData));
+  const start =
+    message === undefined
+      ? { instance: workflow.start(), data: dataFor(version, startData) }
+      : workflow.startMessage(message, startData);
+  const data = canonicalData(start.data);
   return {
     id: randomUUID(),
     modelId: version.modelId,
@@ -219,7 +226,7 @@ export function initializeInstance(
       : {}),
     issues: [],
     status: "active",
-    workflowSnapshot: workflow.start().snapshot(),
+    workflowSnapshot: start.instance.snapshot(),
   };
 }
 

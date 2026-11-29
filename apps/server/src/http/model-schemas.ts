@@ -192,6 +192,7 @@ export const startSchemaBody = Schema.Struct({
 
 export const capabilityIds = [
   "sequence",
+  "message-start",
   "xor",
   "and",
   "expressions",
@@ -228,9 +229,15 @@ export const capabilitiesBody = Schema.Struct({
   ),
 });
 
-export const bpmnSubmission = Schema.String.pipe(
-  HttpApiSchema.asText({ contentType: "application/xml" }),
-);
+export const bpmnBundle = Schema.Struct({
+  bpmn: Schema.String,
+  schemaFiles: Schema.Record(Schema.String, Schema.String),
+});
+
+export const bpmnSubmission = [
+  Schema.String.pipe(HttpApiSchema.asText({ contentType: "application/xml" })),
+  bpmnBundle,
+] as const;
 
 export const bpmnResponse = HttpApiSchema.WithHeaders(
   Schema.String.pipe(

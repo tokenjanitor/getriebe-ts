@@ -102,7 +102,7 @@ function viewOf(instance: ProcessInstance) {
   return { id, modelId, versionId, status, createdAt };
 }
 
-function startProblem(
+export function startProblem(
   error: Effect.Error<ReturnType<typeof startProcessInstance>> | HttpProblem,
 ): HttpProblem {
   if (error instanceof RecipientResolutionError)

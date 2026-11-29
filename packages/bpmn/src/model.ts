@@ -1,5 +1,9 @@
 import type { DecisionRule, ScriptEvaluator } from "@getriebe/expressions";
-import type { ValueKind } from "@getriebe/process-values";
+import type {
+  MessageBinding,
+  MessageContract,
+  ValueKind,
+} from "@getriebe/process-values";
 
 export interface BpmnExpression {
   readonly source: string;
@@ -10,6 +14,13 @@ export interface BpmnActivityLoop {
   readonly testBefore: boolean;
   readonly maximum?: number;
   readonly condition: BpmnExpression;
+}
+
+export interface BpmnMessageStart {
+  readonly id: string;
+  readonly kind: "messageStart";
+  readonly message: MessageContract;
+  readonly bindings: readonly MessageBinding[];
 }
 
 export interface BpmnErrorEnd {
@@ -106,6 +117,7 @@ export interface BpmnDecisionTable {
 
 export type BpmnNode =
   | BpmnCallActivity
+  | BpmnMessageStart
   | BpmnErrorEnd
   | BpmnBoundaryError
   | BpmnBoundaryTimer
@@ -154,6 +166,7 @@ export interface BpmnFlow {
 
 export type BpmnCapability =
   | "sequence"
+  | "message-start"
   | "embedded-subprocess"
   | "call-activity"
   | "bpmn-error"
@@ -180,6 +193,8 @@ export interface BpmnModel extends BpmnScope {
   readonly processId: string;
   readonly processInterface?: BpmnProcessInterface;
   readonly originalXml: string;
+  readonly schemaFiles?: Readonly<Record<string, string>>;
+  readonly messages?: readonly MessageContract[];
   readonly hasDiagram: boolean;
   readonly resources: readonly {
     readonly id: string;
@@ -210,6 +225,7 @@ export type BpmnImportResult =
     };
 
 export interface BpmnImportOptions {
+  readonly schemaFiles?: Readonly<Record<string, string>>;
   readonly scriptEvaluators?: readonly ScriptEvaluator[];
   readonly availableCapabilities?: ReadonlySet<BpmnCapability>;
 }

@@ -20,6 +20,7 @@ import { browserGuard } from "./http/api-support.ts";
 import { authHandlers, type LoginIdentityProvider } from "./http/auth.ts";
 import { healthHandlers } from "./http/health.ts";
 import { instanceHandlers } from "./http/instances.ts";
+import { messageHandlers } from "./http/messages.ts";
 import {
   configureModelRegistry,
   type ModelRegistryOptions,
@@ -35,6 +36,10 @@ import {
   ScriptTaskEvaluators,
 } from "./instances/execution.ts";
 import { makeTimerWorker } from "./instances/timer-worker.ts";
+import {
+  type MessageSenderGrants,
+  messagePermissions,
+} from "./messages/inbox.ts";
 import { openPostgres } from "./persistence/postgres.ts";
 import { openSqlite } from "./persistence/sqlite.ts";
 import {
@@ -57,6 +62,7 @@ export interface ServerOptions {
   readonly secureCookies?: boolean;
   readonly loginIdentityProvider?: LoginIdentityProvider;
   readonly modelRegistry?: ModelRegistryOptions;
+  readonly messageSenderGrants?: MessageSenderGrants;
   readonly serviceHandlers?: ReadonlyMap<string, ServiceHandler>;
   readonly javascriptScripts?: { readonly timeoutMs?: number };
 }
@@ -179,6 +185,11 @@ export const makeServer = Effect.fn("Server.make")(function* (
     adminProblemHandlers(transactions),
     adminOperationsHandlers(transactions),
     modelHandlers(transactions, modelRegistry),
+    messageHandlers(
+      transactions,
+      messagePermissions(options.messageSenderGrants),
+      modelRegistry.availableCapabilities,
+    ),
     instanceHandlers(transactions, modelRegistry),
     serviceTaskHandlers(transactions),
     worklistHandlers(transactions),

@@ -8,6 +8,7 @@ import {
   HttpApiSchema,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
+import { checkMessageContracts } from "../messages/registry.ts";
 import { bindModelCalls } from "../models/calls.ts";
 import type { ModelRegistryConfiguration } from "../models/registry.ts";
 import {
@@ -19,6 +20,7 @@ import {
   getDeployment,
   getModel,
   getModelVersion,
+  hasNoneStart,
   hasVersionCapabilities,
   listModelHistory,
   listModels,
@@ -26,7 +28,7 @@ import {
   ModelNotFound,
   type ModelVersionFailure,
   ModelVersionNotFound,
-  newestStartableVersion,
+  newestManualStartableVersion,
   recordDeployment,
   type StoredModel,
   type StoredModelVersion,
@@ -51,6 +53,7 @@ import {
 } from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
 import {
+  bpmnBundle,
   bpmnResponse,
   bpmnSubmission,
   capabilitiesBody,
@@ -145,6 +148,15 @@ export const modelGroup = HttpApiGroup.make("models")
       success: bpmnResponse,
       error: itemErrors,
     }),
+    HttpApiEndpoint.get(
+      "getSchemaFiles",
+      `${prefix}/model-versions/:versionId/schema-files`,
+      {
+        params: versionParams,
+        success: jsonSuccess(Schema.Record(Schema.String, Schema.String)),
+        error: itemErrors,
+      },
+    ),
     HttpApiEndpoint.get(
       "getStartSchema",
       `${prefix}/model-versions/:versionId/start-data-schema`,
@@ -252,7 +264,7 @@ function modelView(
   versions: readonly StoredModelVersion[],
   capabilities: ReadonlySet<BpmnCapability>,
 ) {
-  const latest = newestStartableVersion(versions, capabilities);
+  const latest = newestManualStartableVersion(versions, capabilities);
   return {
     id: model.id,
     bpmnIdentity: model.bpmnIdentity,
@@ -261,23 +273,34 @@ function modelView(
   };
 }
 
-function readXml(request: RequestContext<{ Body: string }>): string {
+const decodeBpmnBundle = Schema.decodeUnknownEffect(bpmnBundle, {
+  onExcessProperty: "error",
+});
+
+function readSubmission(request: RequestContext<{ Body: unknown }>) {
   if (
-    request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
+    request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() ===
     "application/xml"
   )
-    throw new HttpProblem(
-      415,
-      "unsupported-media-type",
-      "BPMN submission requires application/xml",
-    );
-  if (typeof request.body !== "string")
-    throw new HttpProblem(
-      400,
-      "invalid-xml",
-      "A BPMN XML document is required",
-    );
-  return request.body;
+    return typeof request.body === "string"
+      ? Effect.succeed({ bpmn: request.body, schemaFiles: undefined })
+      : Effect.fail(
+          new HttpProblem(
+            400,
+            "invalid-xml",
+            "A BPMN XML document is required",
+          ),
+        );
+  return decodeBpmnBundle(request.body).pipe(
+    Effect.mapError(
+      () =>
+        new HttpProblem(
+          400,
+          "invalid-model-bundle",
+          "Expected BPMN XML and a map of local XSD files",
+        ),
+    ),
+  );
 }
 
 type ModelRouteFailure = ModelVersionFailure | StorageFailure | HttpProblem;
@@ -371,6 +394,7 @@ export function modelHandlers(
             versions.has(version.id) ||
             (canStart &&
               !version.archived &&
+              hasNoneStart(version) &&
               hasVersionCapabilities(version, availableCapabilities)),
         );
       }),
@@ -378,18 +402,19 @@ export function modelHandlers(
   }
 
   const submit = Effect.fn("Http.Models.submit")(function* (
-    request: RequestContext<{ Body: string }>,
+    request: RequestContext<{ Body: unknown }>,
     deploy: boolean,
   ) {
-    const xml = yield* httpEffect(() => readXml(request));
+    const { bpmn, schemaFiles } = yield* readSubmission(request);
     yield* asModelManager(request, () => Effect.void);
     // Keep potentially expensive parsing and checking outside the write tx.
     const inspection = yield* Effect.promise(() =>
       inspectModel(
-        xml,
+        bpmn,
         availableCapabilities,
         behaviorLimits,
         javascriptEvaluator,
+        schemaFiles,
       ),
     );
     if (inspection.status === "rejected") {
@@ -403,10 +428,19 @@ export function modelHandlers(
       Effect.gen(function* () {
         const { validation: roleValidation, roleBindings } =
           yield* bindModelRoles(tx, inspection, serviceHandlerContracts);
+        const messageDiagnostics = yield* checkMessageContracts(
+          tx,
+          inspection.model,
+        );
         const { validation, boundCalls } = yield* bindModelCalls(
           tx,
           inspection.model,
-          roleValidation,
+          {
+            ...roleValidation,
+            deployable:
+              roleValidation.deployable && messageDiagnostics.length === 0,
+            diagnostics: [...roleValidation.diagnostics, ...messageDiagnostics],
+          },
           availableCapabilities,
           behaviorLimits,
         );
@@ -477,20 +511,20 @@ export function modelHandlers(
       .handleRaw(
         "validateModel",
         browserHandler(
-          (request: RequestContext<{ Body: string }>) =>
+          (request: RequestContext<{ Body: unknown }>) =>
             Effect.gen(function* () {
               const { malformed, validation } = yield* submit(request, false);
               return malformed
                 ? yield* reportProblem(400, validation)
                 : validation;
             }),
-          { input: "xml" },
+          { input: "model" },
         ),
       )
       .handleRaw(
         "deployModel",
         browserHandler(
-          (request: RequestContext<{ Body: string }>) =>
+          (request: RequestContext<{ Body: unknown }>) =>
             Effect.gen(function* () {
               const { malformed, validation, version } = yield* submit(
                 request,
@@ -505,7 +539,7 @@ export function modelHandlers(
                 headers: { location: `${prefix}/deployments/${view.id}` },
               });
             }),
-          { input: "xml" },
+          { input: "model" },
         ),
       )
       .handle(
@@ -669,6 +703,15 @@ export function modelHandlers(
                 "x-content-type-options": "nosniff",
               } as const,
             }),
+          ),
+        ),
+      )
+      .handle(
+        "getSchemaFiles",
+        browserHandler((request: RequestContext<{ Params: VersionParams }>) =>
+          readVersion(
+            request,
+            ({ definition }) => definition.schemaFiles ?? {},
           ),
         ),
       )

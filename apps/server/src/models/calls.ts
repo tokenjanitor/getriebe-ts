@@ -21,7 +21,7 @@ import {
   getModelVersion,
   listModelVersions,
   type ModelCallBinding,
-  newestStartableVersion,
+  newestManualStartableVersion,
   type StoredModelVersion,
 } from "./versions.ts";
 
@@ -46,7 +46,7 @@ export const bindModelCalls = Effect.fn("Models.bindCalls")(function* (
     const version =
       model === undefined
         ? undefined
-        : newestStartableVersion(
+        : newestManualStartableVersion(
             yield* listModelVersions(tx, model),
             availableCapabilities,
           );

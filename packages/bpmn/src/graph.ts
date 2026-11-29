@@ -397,6 +397,13 @@ function* dataAccesses(
         { ...fields, ...node.scope.fields },
         position ?? node.id,
       );
+    } else if (node.kind === "messageStart") {
+      yield {
+        id: node.id,
+        position: node.id,
+        reads: [],
+        writes: node.bindings.map(({ target }) => target),
+      };
     } else if (
       node.kind === "userTask" ||
       node.kind === "serviceTask" ||
@@ -503,7 +510,7 @@ export function validateGraph(
   nodes: readonly BpmnNode[],
   flows: readonly BpmnFlow[],
   fields: BpmnModel["fields"],
-  start: string,
+  starts: readonly string[],
   issue: Issue,
 ): boolean {
   if (nodes.length > MAX_VERTICES) {
@@ -537,6 +544,13 @@ export function validateGraph(
       target: id,
     })),
   ];
+  const start = starts.length === 1 ? starts[0] : ":start";
+  if (start === undefined) return false;
+  if (starts.length > 1) {
+    vertices.set(start, "xor");
+    for (const target of starts)
+      edges.push({ id: `:start:${target}`, source: start, target });
+  }
   const graph = connect(edges);
   const reachable = walk(start, (id) =>
     (graph.outgoing.get(id) ?? []).map(({ target }) => target),

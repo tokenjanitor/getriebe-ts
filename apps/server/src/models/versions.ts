@@ -8,6 +8,7 @@ import {
 import type { JsonValue } from "@getriebe/persistence";
 import { Clock, Data, Effect } from "effect";
 import { retainRoleReference } from "../auth/references.ts";
+import { registerMessageContracts } from "../messages/registry.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
 import type { ModelRoleBinding, ModelValidationReport } from "./validation.ts";
 
@@ -227,6 +228,17 @@ export function newestStartableVersion(
   );
 }
 
+export function hasNoneStart(version: StoredModelVersion): boolean {
+  return version.definition.nodes.some(({ kind }) => kind === "start");
+}
+
+export function newestManualStartableVersion(
+  versions: readonly StoredModelVersion[],
+  capabilities?: ReadonlySet<BpmnCapability>,
+): StoredModelVersion | undefined {
+  return newestStartableVersion(versions.filter(hasNoneStart), capabilities);
+}
+
 export class ModelNotFound extends Data.TaggedError("ModelNotFound") {}
 export class ModelVersionNotFound extends Data.TaggedError(
   "ModelVersionNotFound",
@@ -262,12 +274,15 @@ export const selectStartableVersion = Effect.fn(
     const version = yield* getModelVersion(tx, requestedVersionId);
     if (version?.modelId !== model.id) return yield* new ModelVersionNotFound();
     if (version.archived) return yield* new ModelVersionArchived();
-    if (!hasVersionCapabilities(version, availableCapabilities))
+    if (
+      !hasNoneStart(version) ||
+      !hasVersionCapabilities(version, availableCapabilities)
+    )
       return yield* new ModelVersionNotStartable();
     return version;
   }
   const versions = yield* listModelVersions(tx, model);
-  const version = newestStartableVersion(versions, availableCapabilities);
+  const version = newestManualStartableVersion(versions, availableCapabilities);
   if (!version) return yield* new NoStartableVersion();
   return version;
 });
@@ -394,6 +409,7 @@ export const recordDeployment = Effect.fn("Models.recordDeployment")(function* (
   });
   if (current === undefined)
     yield* tx.put("model-identities", identityKey(definition), modelId);
+  yield* registerMessageContracts(tx, definition);
   yield* saveVersion(tx, version);
   yield* tx.put("deployment-versions", version.deploymentId, version.id);
   for (const { roleKey } of roleBindings)

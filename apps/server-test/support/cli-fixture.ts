@@ -15,6 +15,10 @@ interface ProcessOptions {
   readonly secureCookies?: boolean;
   readonly javascriptScripts?: boolean;
   readonly javascriptTimeoutMs?: number;
+  readonly messageSenderGrants?: readonly {
+    readonly accountId: string;
+    readonly messages: readonly { namespace: string; id: string }[];
+  }[];
 }
 
 const memory = { kind: "sqlite", path: ":memory:" } as const;
@@ -36,6 +40,7 @@ export function launchCli(
     secureCookies = false,
     javascriptScripts = false,
     javascriptTimeoutMs,
+    messageSenderGrants,
   }: ProcessOptions = {},
 ) {
   const child = spawn(process.execPath, [entry], {
@@ -51,6 +56,10 @@ export function launchCli(
         javascriptTimeoutMs === undefined
           ? undefined
           : String(javascriptTimeoutMs),
+      GETRIEBE_MESSAGE_SENDER_GRANTS:
+        messageSenderGrants === undefined
+          ? undefined
+          : JSON.stringify(messageSenderGrants),
       GETRIEBE_ADMIN_USERNAME: "admin",
       GETRIEBE_ADMIN_PASSWORD: "admin",
       GETRIEBE_STORAGE: storage.kind,

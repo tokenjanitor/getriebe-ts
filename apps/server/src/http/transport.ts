@@ -181,7 +181,7 @@ const decodeJson = Schema.decodeUnknownEffect(
 export function readInput(
   request: HttpServerRequest.HttpServerRequest,
   limit: number,
-  input?: "xml",
+  input?: "xml" | "model",
 ) {
   return Effect.gen(function* () {
     if (request.method === "GET" || request.method === "HEAD") return undefined;
@@ -199,7 +199,11 @@ export function readInput(
           : invalidRequest(),
       ),
     );
-    if (input === "xml" && mediaType(request) !== "application/xml") {
+    const contentType = mediaType(request);
+    const xml =
+      input === "xml" ||
+      (input === "model" && contentType === "application/xml");
+    if (input === "xml" && contentType !== "application/xml") {
       return yield* Effect.fail(
         new HttpProblem(
           415,
@@ -209,7 +213,7 @@ export function readInput(
       );
     }
     if (data.byteLength === 0) return undefined;
-    if (input !== "xml" && mediaType(request) !== "application/json") {
+    if (!xml && contentType !== "application/json") {
       return yield* Effect.fail(
         new HttpProblem(
           415,
@@ -225,11 +229,11 @@ export function readInput(
           ignoreBOM: true,
         }).decode(data),
       catch: () =>
-        input === "xml"
+        xml
           ? new HttpProblem(400, "invalid-xml", "BPMN XML must be UTF-8")
           : invalidRequest(),
     });
-    return input === "xml"
+    return xml
       ? text
       : yield* decodeJson(text).pipe(Effect.mapError(invalidRequest));
   });

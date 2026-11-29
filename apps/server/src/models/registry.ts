@@ -31,6 +31,7 @@ export interface ModelRegistryConfiguration
 
 const defaultCapabilities: readonly BpmnCapability[] = [
   "sequence",
+  "message-start",
   "xor",
   "and",
   "expressions",

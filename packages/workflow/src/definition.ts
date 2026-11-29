@@ -10,6 +10,9 @@ import type { NetDefinition, TransitionDefinition } from "@getriebe/petri";
 import {
   decodeProcessValue,
   MAX_TIMER_DURATION_MS,
+  type MessageBinding,
+  type MessageContract,
+  messageTypeKey,
   type ValueKind,
 } from "@getriebe/process-values";
 import { qualifyCallScope, validateCallBindings } from "./call.js";
@@ -82,6 +85,13 @@ interface FlowNode {
   readonly multiInstance?: ParallelMultiInstance;
 }
 
+export interface WorkflowMessageStart {
+  readonly id: string;
+  readonly kind: "messageStart";
+  readonly message: MessageContract;
+  readonly bindings: readonly MessageBinding[];
+}
+
 export type WorkflowNode = FlowNode &
   (
     | {
@@ -97,6 +107,7 @@ export type WorkflowNode = FlowNode &
         readonly kind: "businessRuleTask";
         readonly decision: WorkflowDecisionTable;
       }
+    | WorkflowMessageStart
     | WorkflowScriptTask
     | WorkflowCallActivity
     | {
@@ -294,6 +305,11 @@ interface ParallelJoinPlan {
 }
 
 interface CompiledDefinition {
+  readonly hasNoneStart: boolean;
+  readonly messageStarts: ReadonlyMap<
+    string,
+    { readonly place: string; readonly node: WorkflowMessageStart }
+  >;
   readonly parallelJoins: readonly ParallelJoinPlan[];
   readonly scopes: ReadonlyMap<string, ScopePlan>;
   readonly scopeByNode: ReadonlyMap<string, string>;
@@ -356,6 +372,10 @@ export function compileDefinition(
     elementIds.add(id);
   }
 
+  const messageStarts = new Map<
+    string,
+    { place: string; node: WorkflowMessageStart }
+  >();
   const places = compileScope(
     definition,
     {
@@ -370,10 +390,13 @@ export function compileDefinition(
       activities,
       parallelJoins,
       scriptEvaluators,
+      messageStarts,
     },
     initialPlace,
   );
   return {
+    hasNoneStart: definition.nodes.some(({ kind }) => kind === "start"),
+    messageStarts,
     key: JSON.stringify({
       id: definition.id,
       nodes: definition.nodes,
@@ -395,6 +418,10 @@ export function compileDefinition(
 }
 
 interface Compilation {
+  readonly messageStarts: Map<
+    string,
+    { place: string; node: WorkflowMessageStart }
+  >;
   readonly fieldIds: Set<string>;
   readonly scopes: Map<string, ScopePlan>;
   readonly scopeByNode: Map<string, string>;
@@ -443,7 +470,8 @@ function compileScope(
   const fields = { ...inheritedFields, ...ownFields };
   const nodes = new Map<string, NodeConnections>();
   const places = [entryPlace];
-  let startId: string | undefined;
+  const starts = new Set<string>();
+  let noneStart: string | undefined;
   let hasEnd = false;
   for (const node of scope.nodes) {
     const { id, kind, loop, multiInstance } = node;
@@ -451,6 +479,7 @@ function compileScope(
     if (owner !== undefined) scopeByNode.set(id, owner);
     if (
       kind !== "start" &&
+      kind !== "messageStart" &&
       kind !== "step" &&
       kind !== "end" &&
       kind !== "xor" &&
@@ -522,13 +551,43 @@ function compileScope(
         id,
       );
     if (kind === "start") {
-      if (startId !== undefined)
+      if (noneStart !== undefined)
         throw new WorkflowDefinitionError(
           "invalid-start",
           "A workflow requires exactly one start node",
           id,
         );
-      startId = id;
+      noneStart = id;
+      starts.add(id);
+    }
+    if (node.kind === "messageStart") {
+      const key = messageTypeKey(node.message.type);
+      const assigned = new Set<string>();
+      if (
+        owner !== undefined ||
+        compilation.messageStarts.has(key) ||
+        node.bindings.some(({ field, target }) => {
+          if (assigned.has(target)) return true;
+          assigned.add(target);
+          return (
+            !Object.hasOwn(node.message.fields, field) ||
+            !Object.hasOwn(fields, target) ||
+            node.message.fields[field]?.kind !== fields[target]
+          );
+        })
+      )
+        throw new WorkflowDefinitionError(
+          "invalid-start",
+          "A distinct top-level Message Start requires type-compatible bindings to distinct fields",
+          id,
+        );
+      const place = `message-start:${id}`;
+      compilation.messageStarts.set(key, {
+        place,
+        node: structuredClone(node),
+      });
+      places.push(place);
+      starts.add(id);
     }
     if (
       node.kind === "intermediateTimer" &&
@@ -562,10 +621,10 @@ function compileScope(
     }
     nodes.set(id, { node, incoming: [], outgoing: [] });
   }
-  if (startId === undefined)
+  if (starts.size === 0)
     throw new WorkflowDefinitionError(
       "invalid-start",
-      "A workflow requires exactly one start node",
+      "A workflow requires a Start Event",
     );
 
   if (owner !== undefined && !hasEnd)
@@ -604,6 +663,7 @@ function compileScope(
   for (const { node, incoming, outgoing } of nodes.values()) {
     const expectedIn =
       node.kind === "start" ||
+      node.kind === "messageStart" ||
       node.kind === "boundaryTimer" ||
       node.kind === "boundaryError"
         ? 0
@@ -733,7 +793,7 @@ function compileScope(
     graph.set(node.id, { node, outgoing, incoming: [attachment] });
   }
   const visited = new Set<string>();
-  const next = [startId];
+  const next = [...starts];
   for (let id = next.pop(); id !== undefined; id = next.pop()) {
     if (visited.has(id)) continue;
     visited.add(id);
@@ -747,7 +807,7 @@ function compileScope(
     );
   }
 
-  validateGraphLoops(graph, startId);
+  validateGraphLoops(graph, starts);
 
   const loopPlaces: string[] = [];
   const activityPlaces: string[] = [];
@@ -821,7 +881,11 @@ function compileScope(
       continue;
     const nodeId = node.id;
     const inputs =
-      node.kind === "start" ? [entryPlace] : incoming.map(flowPlace);
+      node.kind === "start"
+        ? [entryPlace]
+        : node.kind === "messageStart"
+          ? [`message-start:${nodeId}`]
+          : incoming.map(flowPlace);
     const outputs = outgoing.map(flowPlace);
     if (node.kind === "errorEnd") {
       steps.push({

@@ -190,3 +190,33 @@ undecided diagnostic. The XML parser does not fetch resources. Structure
 validation does not run the process or check whether a branch condition
 can be true. Separate behavior checks address properties such as possible
 completion and reachable deadlocks.
+
+## Message Start Events
+
+Use a top-level Message Start Event with a versioned Message ID such as
+`PurchaseRequestSubmitted.V1`. The Message references an ItemDefinition,
+which references a named complex type from a local XSD import. The supported
+payload type is a flat sequence of named `string`, `boolean`, `long` and
+`decimal` elements. Each field occurs once or is optional. JSON carries
+`long` and `decimal` as strings.
+
+The event's Data Output uses the Message ItemDefinition. The
+Data Output Association connects the event output to a process property of
+the same scalar type as the selected payload field. Use an XPath Assignment
+from `$OutputId/fieldName` to `$ProcessPropertyId`. Only a supplied optional
+field is copied. Separate Start Events may bind different versions of a
+message. The top-level process may also retain a None Start Event.
+
+Pass the XSD text to `importBpmn(xml, { schemaFiles })`, keyed by its import
+location. The importer resolves files from this map. The normalized Message
+Start nodes can be passed to the workflow definition. Use
+`workflow.startMessage(messageType, payload)` to obtain the instance and its
+bound process values, then pass those values to `workflow.advance`.
+
+The [BPMN fixture](fixtures/purchase-request-start.bpmn) and its
+[XSD](fixtures/purchase-request.xsd) demonstrate the profile. Verify the
+BPMN document using the [normative BPMN schemas](https://www.omg.org/spec/BPMN/2.0.2/About-BPMN#Normative-Machine-Readable-Documents):
+
+```sh
+xmllint --nonet --noout --schema "$schema_dir/BPMN20.xsd" packages/bpmn/fixtures/purchase-request-start.bpmn
+```

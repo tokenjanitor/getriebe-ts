@@ -94,6 +94,61 @@ add `X-CSRF-Token` to writes. Read the token from the session handshake and
 refresh it after login, when the session rotates. OpenAPI is available through
 the package export.
 
+## Message Start Events
+
+The [purchase request BPMN](../../packages/bpmn/fixtures/purchase-request-start.bpmn)
+and its [XSD](../../packages/bpmn/fixtures/purchase-request.xsd) open an approval
+task for the Reviewer role. Send both files to `POST /api/v1/model-validations`
+or `POST /api/v1/deployments` with `Content-Type: application/json`. The body
+has a `bpmn` string and a `schemaFiles` object mapping each BPMN Import location
+to its XSD text. Fetch a version's files from
+`GET /api/v1/model-versions/{versionId}/schema-files`. BPMN-only submissions
+can still use `application/xml`.
+
+Authorize an integration's account for each exact message type. Read the
+account ID through `GET /api/v1/profile` on its session. Configure
+`GETRIEBE_MESSAGE_SENDER_GRANTS` before starting the CLI:
+
+```json
+[
+  {
+    "accountId": "00000000-0000-4000-8000-000000000001",
+    "messages": [
+      {
+        "namespace": "urn:example:procurement",
+        "id": "PurchaseRequestSubmitted.V1"
+      }
+    ]
+  }
+]
+```
+
+Replace the sample UUID with the actual account ID. An embedded server can
+supply the same mapping through `ServerOptions.messageSenderGrants`.
+Use that account's authenticated session and CSRF token for
+`POST /api/v1/messages`:
+
+```json
+{
+  "message": {
+    "namespace": "urn:example:procurement",
+    "id": "PurchaseRequestSubmitted.V1"
+  },
+  "messageId": "erp-request-4711",
+  "payload": { "requestId": "ERP-4711", "amount": "1000.25" }
+}
+```
+
+The response identifies the receipt, process instance and published version.
+Use `GET /api/v1/messages/{receiptId}` with the sending account to read it back.
+Keep the same message ID, type and JSON payload when retrying. A duplicate
+returns the first receipt, even if a later deployment has removed that Start
+Event. Different content under the same sender and message ID returns a
+conflict. A new delivery selects the latest startable version of the owning
+process series and requires an event for the exact message type in that version.
+Changing the grants requires restarting the server. Removing a grant also
+removes access to existing receipts for that type.
+
 ## User Task deadlines
 
 The Effect server advertises `boundary-timer` for new SQLite and PostgreSQL

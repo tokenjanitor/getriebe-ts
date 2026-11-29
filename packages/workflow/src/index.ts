@@ -10,12 +10,16 @@ import {
   type TokenId,
 } from "@getriebe/petri";
 import {
+  bindMessagePayload,
+  decodeMessagePayload,
   decodeProcessData,
   decodeProcessValue,
   type EncodedProcessValue,
   encodeProcessValue,
   MAX_UTC_TIMESTAMP_MS,
+  type MessageType,
   MIN_UTC_TIMESTAMP_MS,
+  messageTypeKey,
   type ProcessData,
   ValueError,
   type ValueKind,
@@ -479,6 +483,8 @@ export interface WorkflowOptions {
 }
 
 export class Workflow {
+  readonly #hasNoneStart: boolean;
+  readonly #messageStarts: CompiledDefinition["messageStarts"];
   readonly #definitionKey: string;
   readonly #endIds: ReadonlySet<string>;
   readonly #net: PetriNet;
@@ -497,6 +503,8 @@ export class Workflow {
       options.scriptEvaluators ?? [],
     );
     this.#definitionKey = compiled.key;
+    this.#hasNoneStart = compiled.hasNoneStart;
+    this.#messageStarts = compiled.messageStarts;
     this.#endIds = compiled.endIds;
     this.#net = new PetriNet(compiled.net);
     this.#steps = compiled.steps;
@@ -509,10 +517,30 @@ export class Workflow {
   }
 
   start(): WorkflowInstance {
+    if (!this.#hasNoneStart)
+      throw new TypeError("Workflow has no None Start Event");
+    return this.#startAt(initialPlace);
+  }
+
+  startMessage(
+    type: MessageType,
+    payload: unknown,
+  ): { readonly instance: WorkflowInstance; readonly data: ProcessData } {
+    const start = this.#messageStarts.get(messageTypeKey(type));
+    if (start === undefined)
+      throw new TypeError("Workflow has no matching Message Start Event");
+    const data = bindMessagePayload(
+      decodeMessagePayload(start.node.message, payload),
+      start.node.bindings,
+    );
+    return { instance: this.#startAt(start.place), data };
+  }
+
+  #startAt(place: string): WorkflowInstance {
     return this.#newInstance({
       progress: { status: "running" },
       reachedEnds: [],
-      marking: this.#net.initialMarking([{ place: initialPlace, count: 1 }]),
+      marking: this.#net.initialMarking([{ place, count: 1 }]),
       loopIterations: new Map(),
       deadlines: new Map(),
       rounds: new Map(),

@@ -72,9 +72,9 @@ function backEdges(
 
 export function validateGraphLoops(
   nodes: ReadonlyMap<string, ConnectedNode>,
-  start: string,
+  starts: ReadonlySet<string>,
 ): void {
-  const edges = backEdges(nodes, [start], false);
+  const edges = backEdges(nodes, starts, false);
   if (edges.length === 0) return;
   const withoutActivities = backEdges(nodes, nodes.keys(), true)[0];
   if (withoutActivities !== undefined) {
@@ -116,7 +116,11 @@ export function validateGraphLoops(
         (edge) => !region.has(edge.target),
       ).length;
     }
-    if (entries !== 1 || exits !== 1 || region.has(start)) {
+    if (
+      entries !== 1 ||
+      exits !== 1 ||
+      [...starts].some((start) => region.has(start))
+    ) {
       throw new WorkflowDefinitionError(
         "invalid-loop",
         "A graph loop requires one entry and one regular exit",

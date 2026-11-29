@@ -171,7 +171,7 @@ function compileScope(
     if (scopeId !== undefined) compilation.nodeScopes.set(elementId, scopeId);
     const flows = outgoing.get(elementId) ?? [];
     const inputs =
-      node.kind === "start"
+      node.kind === "start" || node.kind === "messageStart"
         ? [entry]
         : (incoming.get(elementId) ?? []).map(flowPlace);
     const outputs = flows.map(flowPlace);

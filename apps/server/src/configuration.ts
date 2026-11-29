@@ -1,5 +1,6 @@
-import { Config, Effect, Option, Redacted } from "effect";
+import { Config, Effect, Option, Redacted, Schema } from "effect";
 import { StartupConfigurationError } from "./auth/bootstrap.ts";
+import { MessageIdentity, type MessageSenderGrants } from "./messages/inbox.ts";
 import type { StorageOptions } from "./server.ts";
 
 function text(name: string, fallback: string) {
@@ -56,6 +57,36 @@ const storage = Effect.gen(function* () {
   }
 });
 
+const senderGrantConfig = Schema.Array(
+  Schema.Struct({
+    accountId: Schema.String.check(Schema.isUUID()),
+    messages: Schema.Array(MessageIdentity),
+  }),
+);
+
+const senderGrants = Effect.gen(function* () {
+  const name = "GETRIEBE_MESSAGE_SENDER_GRANTS";
+  const raw = yield* text(name, "[]");
+  const grants = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(senderGrantConfig),
+  )(raw).pipe(
+    Effect.mapError(
+      () =>
+        new StartupConfigurationError(
+          `${name} must contain account IDs and their allowed message types`,
+        ),
+    ),
+  );
+  const byAccount: MessageSenderGrants = new Map(
+    grants.map(({ accountId, messages }) => [accountId, messages]),
+  );
+  if (byAccount.size !== grants.length)
+    return yield* Effect.fail(
+      new StartupConfigurationError(`${name} cannot repeat an account ID`),
+    );
+  return byAccount;
+});
+
 const loopbackHosts = new Set(["127.0.0.1", "::1", "localhost"]);
 
 export const loadServerConfiguration = Effect.gen(function* () {
@@ -89,6 +120,7 @@ export const loadServerConfiguration = Effect.gen(function* () {
   const password = yield* Config.Redacted("GETRIEBE_ADMIN_PASSWORD").pipe(
     Config.option,
   );
+  const messageSenderGrants = yield* senderGrants;
   return {
     address: { host, port: Number(port) },
     options: {
@@ -102,6 +134,7 @@ export const loadServerConfiguration = Effect.gen(function* () {
       storage: yield* storage,
       examples: yield* flag("GETRIEBE_EXAMPLES", demo),
       secureCookies,
+      ...(messageSenderGrants.size === 0 ? {} : { messageSenderGrants }),
       ...(javascriptScripts === undefined ? {} : { javascriptScripts }),
     },
   };
