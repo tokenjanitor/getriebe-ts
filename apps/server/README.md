@@ -140,6 +140,10 @@ when a reviewer claims or completes a task. Complete each claimed item
 with `result: { reviewVote: true }` or `false`. The last completion
 publishes the ordered collection and routes the order. Completing the
 requester's revision task with a new amount resubmits the order.
+For a combined example, deploy
+`examples/order-approval-with-reviews-and-deadline.bpmn`. A unanimous review
+then opens a separate **Confirm order** task with a one-minute deadline.
+Create the `senior-reviewer` role for its **Senior sign-off** timeout path.
 
 Run `pnpm --filter @getriebe/server verify:parallel-review` with Quint 0.35.0
 on `PATH`. The command typechecks the model, runs three scenarios and checks
