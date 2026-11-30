@@ -567,21 +567,54 @@ that the retry's result advances the workflow.
 
 With [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0) on
 `PATH`, run `pnpm --filter @getriebe/server verify:message-timer` from the
-workspace root. The two fixed scenarios use the
-[Quint model](verification/message_timer.qnt) for an active message wait
-with one exchange and one valid reply identity. Time has two phases, before
-the deadline and at or after it.
+workspace root. The [Quint model](verification/message_timer.qnt) starts
+with one active wait, one exchange and one valid reply identity. Time has
+two phases, before the deadline and at or after it. The stored winner,
+receipt and workflow continuation change atomically. The model tracks the
+server's online status and whether the caller has confirmation for the
+delivery. A successful replay confirms the stored receipt.
 
-In the first scenario a timer attempt before the deadline leaves the wait
-open. The reply commits when the timer is due, and a later timer attempt
-leaves the reply as the only continuation. In the second scenario the timer
-commits first. The reply is recorded as late, and replaying the same delivery
-preserves both the late receipt and the single timer continuation.
+Five fixed scenarios cover reply wins before and at the deadline, a timer
+win followed by a late delivery and its replay, and recovery from an
+unknown reply outcome. A committed reply survives restart with its original
+consumed receipt. A rolled-back reply leaves the timer eligible after
+restart, so it can win and the replay is recorded as late.
 
-The model records the winner, the reply receipt and workflow continuation
-separately. It assumes the relevant updates commit atomically. The two
-scenarios check these schedules in the model. Recovery, commit
-acknowledgements and the Effect database adapters are outside this check.
+From the workspace root, sample executions and explore the finite model:
+
+```sh
+quint run apps/server/verification/message_timer.qnt --backend=rust --seed=0x20261130 --max-samples=1000 --max-steps=12
+pnpm --filter @getriebe/server verify:message-timer:tlc
+```
+
+The sample checked 1,000 traces up to 12 transitions. TLC, run with Java 21
+and the TLC bundled with Apalache 0.62.4, exhausted the model's 15 distinct
+reachable states (37 generated, zero queued). Both checks found no
+invariant violation. The finite graph covers a single activation and the
+specified interruption of the first reply attempt.
+
+```sh
+quint verify apps/server/verification/message_timer.qnt --backend=tlc --apalache-version=0.62.4 --step=faultyStep --invariants atMostOneContinuation --verbosity=3
+```
+
+The last command should fail. TLC reaches a committed reply with a lost
+acknowledgement, restarts, and replays without consulting the stored
+receipt. The resulting state has two reply continuations.
+
+```sh
+pnpm build
+pnpm exec vitest run apps/server/test/message-race.test.ts
+```
+
+The Effect regression runs both unknown outcomes on SQLite and PostgreSQL
+with injected faults around the commit. It checks the persisted instance
+and receipt after reopening the store, and reads the winner and resulting
+tasks through HTTP. With `GETRIEBE_TEST_POSTGRES_URL` set to a disposable
+loopback database, two additional tests reuse the same scenarios and
+interrupt a PostgreSQL connection immediately before forwarding `COMMIT`
+or after PostgreSQL acknowledges it. The relay checks the database boundary
+on a local plaintext connection. An inductive argument would be useful for
+a broader model with successive wait activations or multiple workers.
 
 ## Local server tests
 
