@@ -34,6 +34,11 @@ import type {
   TransactionService,
 } from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "../worklist/recipient.ts";
+import {
+  type ConnectorFailure,
+  checkConnector,
+  type ServiceConnector,
+} from "./connectors.ts";
 import { matchesPorts, ServiceFault, type ServiceHandler } from "./handlers.ts";
 import {
   conflict,
@@ -56,13 +61,44 @@ interface Work {
 type Outcome =
   | { readonly status: "succeeded"; readonly result: InstanceData }
   | { readonly status: "faulted"; readonly code: string }
-  | { readonly status: "failed"; readonly diagnostic: ServiceDiagnostic };
+  | AttemptProblem;
+
+interface AttemptProblem {
+  readonly status: "failed" | "unknown";
+  readonly diagnostic: ServiceDiagnostic;
+}
 
 const handlerFailure = {
   severity: "error",
   code: "service-handler-failed",
   message: "The service handler reported a technical failure",
 } satisfies ServiceDiagnostic;
+function connectorOutcome(failure: ConnectorFailure): AttemptProblem {
+  const status = failure.unknownOutcome === true ? "unknown" : "failed";
+  const suffix =
+    status === "unknown" ? "; an external action may have occurred" : "";
+  const messages = {
+    connection: "The connector connection is unavailable",
+    transport: "The connector request did not complete",
+    http:
+      Number.isInteger(failure.httpStatus) &&
+      (failure.httpStatus ?? 0) >= 100 &&
+      (failure.httpStatus ?? 0) <= 599
+        ? `The connector received HTTP ${failure.httpStatus}`
+        : "The connector received an unsuccessful HTTP status",
+    response:
+      "The connector response did not match the expected JSON and output types",
+  };
+  return {
+    status,
+    diagnostic: {
+      severity: "error",
+      code: `service-connector-${failure.reason}`,
+      message: messages[failure.reason] + suffix,
+    },
+  };
+}
+
 const invalidResult = {
   severity: "error",
   code: "invalid-service-result",
@@ -96,6 +132,7 @@ const shutdownGraceMs = 500;
 interface RunnerDependencies {
   readonly transactions: TransactionService;
   readonly handlers: ReadonlyMap<string, ServiceHandler>;
+  readonly connectors?: ReadonlyMap<string, ServiceConnector>;
   readonly reportError?: () => void;
 }
 
@@ -127,6 +164,7 @@ const endAttempt = Effect.fn("ServiceWorker.endAttempt")(function* (
 export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
   transactions,
   handlers,
+  connectors = new Map<string, ServiceConnector>(),
   reportError,
 }: RunnerDependencies) {
   const recoverInterrupted = transactions.run((tx) =>
@@ -271,28 +309,48 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
 
   const invoke = Effect.fn("ServiceWorker.invoke")(function* (work: Work) {
     const { execution, attempt } = work;
-    const handler = handlers.get(execution.handler);
+    const binding = execution.connector;
+    const resolved =
+      binding === undefined
+        ? undefined
+        : checkConnector(connectors, binding, execution);
+    if (resolved && "code" in resolved)
+      return {
+        status: "failed",
+        diagnostic: { severity: "error", ...resolved },
+      } satisfies Outcome;
+    const handler =
+      binding === undefined ? handlers.get(execution.handler) : undefined;
+    const contract = resolved?.contract ?? handler;
     if (
-      !handler ||
-      !matchesPorts(handler.inputs, execution.inputs) ||
-      !matchesPorts(handler.outputs, execution.outputs)
+      !contract ||
+      !matchesPorts(contract.inputs, execution.inputs) ||
+      !matchesPorts(contract.outputs, execution.outputs)
     )
       return { status: "failed", diagnostic: missingHandler } satisfies Outcome;
+    const context = {
+      instanceId: execution.instanceId,
+      versionId: execution.versionId,
+      executionId: execution.id,
+      attemptId: attempt.id,
+    };
+    const failed = (diagnostic: ServiceDiagnostic) =>
+      ({ status: "failed", diagnostic }) as const;
     return yield* Effect.try({
-      try: () => decodeProcessData(handler.inputs, attempt.inputs),
-      catch: () => handlerFailure,
+      try: () => decodeProcessData(contract.inputs, attempt.inputs),
+      catch: () => failed(handlerFailure),
     }).pipe(
       Effect.flatMap((inputs) =>
-        handler
-          .invoke(inputs, {
-            instanceId: execution.instanceId,
-            versionId: execution.versionId,
-            executionId: execution.id,
-            attemptId: attempt.id,
-          })
-          .pipe(Effect.mapError(() => handlerFailure)),
+        resolved && binding
+          ? resolved.connector
+              .invoke({ binding, contract, inputs, context })
+              .pipe(Effect.mapError(connectorOutcome))
+          : (handler
+              ?.invoke(inputs, context)
+              .pipe(Effect.mapError(() => failed(handlerFailure))) ??
+            Effect.fail(failed(missingHandler))),
       ),
-      Effect.flatMap((output): Effect.Effect<Outcome, ServiceDiagnostic> => {
+      Effect.flatMap((output): Effect.Effect<Outcome, AttemptProblem> => {
         if (output instanceof ServiceFault)
           return Effect.succeed({ status: "faulted", code: output.code });
         return Effect.try({
@@ -301,8 +359,8 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               Object.entries(output).map(([key, value]) => {
                 if (
                   value === undefined ||
-                  !Object.hasOwn(handler.outputs, key) ||
-                  handler.outputs[key] !== value.kind
+                  !Object.hasOwn(contract.outputs, key) ||
+                  contract.outputs[key] !== value.kind
                 )
                   throw new TypeError(
                     "Service output does not match its schema",
@@ -318,26 +376,25 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               result: validateResult(execution.outputs, wire),
             } satisfies Outcome;
           },
-          catch: () => invalidResult,
+          catch: () => failed(invalidResult),
         });
       }),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
-          : Effect.succeed({
-              status: "failed",
-              diagnostic: Cause.findErrorOption(cause).pipe(
-                Option.getOrElse(() => handlerFailure),
+          : Effect.succeed(
+              Cause.findErrorOption(cause).pipe(
+                Option.getOrElse(() => failed(handlerFailure)),
               ),
-            } satisfies Outcome),
+            ),
       ),
     );
   });
 
   const settle = Effect.fn("ServiceWorker.settle")(
     (work: Work, outcome: Outcome) => {
-      if (outcome.status === "failed")
-        return mark(work, "failed", outcome.diagnostic);
+      if ("diagnostic" in outcome)
+        return mark(work, outcome.status, outcome.diagnostic);
 
       return transactions
         .run((tx) =>

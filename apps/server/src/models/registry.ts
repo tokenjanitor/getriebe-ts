@@ -8,6 +8,7 @@ import type {
   StorageFailure,
   StorageTransaction,
 } from "../persistence/transactions.ts";
+import type { ServiceConnector } from "../services/connectors.ts";
 import type { ServiceContract } from "../services/handlers.ts";
 
 export interface ModelRegistryOptions {
@@ -25,6 +26,7 @@ type VersionVisibility = (
 export interface ModelRegistryConfiguration
   extends Omit<ModelRegistryOptions, "authorizedVersionIds"> {
   readonly authorizedVersionIds: VersionVisibility;
+  readonly connectors: ReadonlyMap<string, ServiceConnector>;
   readonly messageAdapters: ReadonlyMap<string, MessageAdapter>;
   readonly availableCapabilities: ReadonlySet<BpmnCapability>;
   readonly serviceHandlerContracts: ReadonlyMap<string, ServiceContract>;
@@ -56,6 +58,7 @@ export function configureModelRegistry(
   supportsTimers = false,
   javascriptEvaluator?: ScriptEvaluator,
   messageAdapters: ReadonlyMap<string, MessageAdapter> = new Map(),
+  connectors: ReadonlyMap<string, ServiceConnector> = new Map(),
 ): ModelRegistryConfiguration {
   const availableCapabilities = new Set(
     options.availableCapabilities ?? defaultCapabilities,
@@ -83,13 +86,14 @@ export function configureModelRegistry(
     availableCapabilities.delete("message-or-timer");
   else if (options.availableCapabilities === undefined)
     availableCapabilities.add("message-or-timer");
-  if (serviceHandlerContracts.size === 0) {
+  if (serviceHandlerContracts.size === 0 && connectors.size === 0)
     availableCapabilities.delete("service-task");
-    availableCapabilities.delete("service-operation");
-  } else if (options.availableCapabilities === undefined) {
+  else if (options.availableCapabilities === undefined)
     availableCapabilities.add("service-task");
+  if (serviceHandlerContracts.size === 0)
+    availableCapabilities.delete("service-operation");
+  else if (options.availableCapabilities === undefined)
     availableCapabilities.add("service-operation");
-  }
   const extraVisibility = options.authorizedVersionIds;
   const authorizedVersionIds: VersionVisibility = combineVisibility(
     builtInVisibility,
@@ -99,6 +103,7 @@ export function configureModelRegistry(
     ...options,
     availableCapabilities,
     serviceHandlerContracts,
+    connectors,
     authorizedVersionIds,
     messageAdapters,
     ...(javascriptEvaluator !== undefined &&

@@ -18,6 +18,10 @@ import type { ScriptEvaluator } from "@getriebe/workflow";
 import { Effect } from "effect";
 import { getRole } from "../auth/roles.ts";
 import type { StorageTransaction } from "../persistence/transactions.ts";
+import {
+  checkConnector,
+  type ServiceConnector,
+} from "../services/connectors.ts";
 import { matchesPorts, type ServiceContract } from "../services/handlers.ts";
 
 type Diagnostic = {
@@ -140,6 +144,7 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
   tx: StorageTransaction,
   inspection: Extract<ModelInspection, { status: "imported" }>,
   handlers: ReadonlyMap<string, ServiceContract>,
+  connectors: ReadonlyMap<string, ServiceConnector>,
 ) {
   const diagnostics = [...inspection.report.diagnostics];
   const resolved = new Map<string, ModelRoleBinding>();
@@ -170,7 +175,11 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
         }
       }
     }
-    if (node.kind === "serviceTask") {
+    if (node.kind === "serviceTask" && node.connector !== undefined) {
+      const result = checkConnector(connectors, node.connector, node);
+      if ("code" in result)
+        diagnostics.push({ severity: "error", elementId: node.id, ...result });
+    } else if (node.kind === "serviceTask") {
       const handler = handlers.get(node.handler);
       if (!handler) {
         diagnostics.push({

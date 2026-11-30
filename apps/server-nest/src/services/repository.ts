@@ -167,7 +167,8 @@ export async function openServiceTask(
     (candidate): candidate is Extract<BpmnNode, { kind: "serviceTask" }> =>
       candidate.id === activity.nodeId && candidate.kind === "serviceTask",
   );
-  if (!node) throw new TypeError("Active service task has no model binding");
+  if (node?.handler === undefined)
+    throw new TypeError("Active service task has no handler binding");
   const spec = {
     id: randomUUID(),
     instanceId: process.id,

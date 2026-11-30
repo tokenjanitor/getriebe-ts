@@ -40,6 +40,10 @@ import {
   required,
   xmlBoolean,
 } from "./profile.js";
+import {
+  connectorAttributes,
+  readConnectorBinding,
+} from "./service-connector.js";
 import { readBoundaryTimer, readIntermediateTimer } from "./timer.js";
 import {
   attr,
@@ -554,7 +558,10 @@ function readNode(
     [
       ...(user || rule
         ? []
-        : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
+        : ["handler", ...connectorAttributes].map((local) => ({
+            namespace: EXTENSION_NAMESPACE,
+            local,
+          }))),
     ],
   );
   checkChildren(
@@ -585,6 +592,22 @@ function readNode(
   }
   if (service) {
     const operationRef = attr(element, "operationRef");
+    const connectorBound = connectorAttributes.some((key) =>
+      element.hasAttributeNS(EXTENSION_NAMESPACE, key),
+    );
+    if (connectorBound && operationRef !== undefined) {
+      error(
+        issues,
+        "unsupported-connector-operation",
+        "BPMN Operations require a registered Service Task handler",
+        element,
+      );
+      return;
+    }
+    const connector = connectorBound
+      ? readConnectorBinding(element, issues)
+      : undefined;
+    if (connectorBound && connector === undefined) return;
     const binding =
       operationRef === undefined
         ? undefined
@@ -597,6 +620,15 @@ function readNode(
     if (operationRef !== undefined && binding === undefined) return;
     const data = binding ?? readTaskData(element, context);
     const loop = readActivityLoop(element, context);
+    const base = {
+      id,
+      inputs: data.inputs,
+      outputs: data.outputs,
+      ...(loop === undefined ? {} : { loop }),
+      kind: "serviceTask",
+    } as const;
+    if (connector !== undefined)
+      return { element, node: { ...base, connector } };
     const handler = element.getAttributeNS(EXTENSION_NAMESPACE, "handler");
     if (
       handler === null ||
@@ -614,11 +646,7 @@ function readNode(
     return {
       element,
       node: {
-        id,
-        inputs: data.inputs,
-        outputs: data.outputs,
-        ...(loop === undefined ? {} : { loop }),
-        kind: "serviceTask",
+        ...base,
         handler,
         ...(binding === undefined ? {} : { operation: binding.operation }),
       },

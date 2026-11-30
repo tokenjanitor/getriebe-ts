@@ -54,7 +54,15 @@ import {
   type TransactionService,
   Transactions,
 } from "./persistence/transactions.ts";
+import {
+  configureConnectors,
+  type ServiceConnector,
+} from "./services/connectors.ts";
 import type { ServiceHandler } from "./services/handlers.ts";
+import {
+  createHttpConnector,
+  type HttpConnectionOptions,
+} from "./services/http-connector.ts";
 import { makeServiceRunner } from "./services/runner.ts";
 
 export type StorageOptions =
@@ -71,6 +79,8 @@ export interface ServerOptions {
   readonly modelRegistry?: ModelRegistryOptions;
   readonly messageSenderGrants?: MessageSenderGrants;
   readonly messageAdapters?: readonly MessageAdapter[];
+  readonly serviceConnectors?: readonly ServiceConnector[];
+  readonly httpConnections?: readonly HttpConnectionOptions[];
   readonly serviceHandlers?: ReadonlyMap<string, ServiceHandler>;
   readonly javascriptScripts?: { readonly timeoutMs?: number };
 }
@@ -141,6 +151,21 @@ export const makeServer = Effect.fn("Server.make")(function* (
     }
   }
 
+  const connectors = yield* Effect.try({
+    try: () =>
+      configureConnectors([
+        ...(options.httpConnections?.length
+          ? [createHttpConnector(options.httpConnections)]
+          : []),
+        ...(options.serviceConnectors ?? []),
+      ]),
+    catch: (cause) =>
+      cause instanceof StartupConfigurationError
+        ? cause
+        : new StartupConfigurationError(
+            "Invalid Service Task connector configuration",
+          ),
+  });
   const javascriptEvaluator =
     options.javascriptScripts === undefined
       ? undefined
@@ -163,6 +188,7 @@ export const makeServer = Effect.fn("Server.make")(function* (
     supportsTimers,
     javascriptEvaluator,
     messageAdapters,
+    connectors,
   );
   const scriptEvaluators = configuredScriptEvaluators(
     modelRegistry.availableCapabilities,
@@ -179,7 +205,11 @@ export const makeServer = Effect.fn("Server.make")(function* (
     },
   };
   yield* bootstrapAccounts(transactions, options.bootstrap ?? {});
-  const runner = yield* makeServiceRunner({ transactions, handlers });
+  const runner = yield* makeServiceRunner({
+    transactions,
+    handlers,
+    connectors,
+  });
   const timers = supportsTimers
     ? yield* makeTimerWorker(transactions, runner.wake)
     : undefined;

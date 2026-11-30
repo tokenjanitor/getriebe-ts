@@ -105,6 +105,7 @@ export const bootstrapDemoModels = Effect.fn("Server.bootstrapDemoModels")(
             tx,
             inspection,
             registry.serviceHandlerContracts,
+            registry.connectors,
           );
           if (!validation.deployable) {
             const errors = validation.diagnostics

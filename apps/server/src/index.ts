@@ -33,6 +33,12 @@ export type {
 } from "./server.ts";
 export { makeServer } from "./server.ts";
 export {
+  type ConnectorDescription,
+  ConnectorFailure,
+  type ConnectorSetting,
+  type ServiceConnector,
+} from "./services/connectors.ts";
+export {
   defineEffectServiceHandler,
   defineServiceHandler,
   fault,
@@ -41,3 +47,4 @@ export {
   type ServiceHandler,
   ServiceInvocationError,
 } from "./services/handlers.ts";
+export type { HttpConnectionOptions } from "./services/http-connector.ts";

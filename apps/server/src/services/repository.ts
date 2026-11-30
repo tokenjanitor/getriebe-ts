@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { BpmnDataInput, BpmnDataOutput } from "@getriebe/bpmn";
+import type {
+  BpmnConnectorBinding,
+  BpmnDataInput,
+  BpmnDataOutput,
+} from "@getriebe/bpmn";
 import { findBpmnNode } from "@getriebe/bpmn";
 import type { JsonValue } from "@getriebe/persistence";
 import {
@@ -68,6 +72,7 @@ export interface ServiceExecution {
   readonly bpmnElementId: string;
   readonly scopePath?: SubProcessPath;
   readonly handler: string;
+  readonly connector?: BpmnConnectorBinding;
   readonly inputs: readonly BpmnDataInput[];
   readonly outputs: readonly BpmnDataOutput[];
   readonly attempts: readonly ServiceAttempt[];
@@ -216,7 +221,8 @@ export const openServiceTask = Effect.fn("ServiceTask.open")(function* (
     activityId: activity.id,
     bpmnElementId: node.id,
     ...(scopePath === undefined ? {} : { scopePath }),
-    handler: node.handler,
+    handler: node.handler ?? node.connector.id,
+    ...(node.connector === undefined ? {} : { connector: node.connector }),
     inputs: node.inputs,
     outputs: node.outputs,
   };

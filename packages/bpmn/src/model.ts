@@ -10,6 +10,13 @@ export interface BpmnExpression {
   readonly language: string;
 }
 
+export interface BpmnConnectorBinding {
+  readonly id: string;
+  readonly version: string;
+  readonly connection: string;
+  readonly configuration: Readonly<Record<string, string>>;
+}
+
 export interface BpmnActivityLoop {
   readonly testBefore: boolean;
   readonly maximum?: number;
@@ -180,11 +187,18 @@ export type BpmnNode =
       readonly recipientField?: string;
       readonly multiInstance?: BpmnParallelMultiInstance;
     })
-  | (BpmnTask & {
-      readonly kind: "serviceTask";
-      readonly handler: string;
-      readonly operation?: BpmnOperation;
-    })
+  | (BpmnTask & { readonly kind: "serviceTask" } & (
+        | {
+            readonly handler: string;
+            readonly operation?: BpmnOperation;
+            readonly connector?: never;
+          }
+        | {
+            readonly connector: BpmnConnectorBinding;
+            readonly handler?: never;
+            readonly operation?: never;
+          }
+      ))
   | {
       readonly kind: "businessRuleTask";
       readonly id: string;

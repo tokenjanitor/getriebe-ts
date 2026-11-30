@@ -102,6 +102,16 @@ receipt, winner and follow-up task for each run.
 For the browser Worklist walkthrough and the three deployable files, see
 the [purchase order example](apps/server/examples/purchase-order/README.md).
 
+## HTTP connector example
+
+The stock reservation model in [the connector example](apps/server/examples/http-connector/)
+runs a GET and a POST against a named inventory connection. Set
+`GETRIEBE_HTTP_CONNECTIONS` from either supplied JSON profile on the Effect
+server. Set `INVENTORY_DEMO_SECRET` to the same fake value for the server and
+the inventory simulator, then run `pnpm example:http-connector test` or
+`pnpm example:http-connector production` in the simulator terminal. Both
+profiles deploy the same BPMN file.
+
 ## Develop locally
 
 Use [Node.js](https://nodejs.org/) 26.13.1 and [pnpm](https://pnpm.io/) 12.23.0.
