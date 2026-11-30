@@ -382,13 +382,14 @@ function compileScope(
       const timeout = outgoing.get(timer.id)?.[0];
       if (timeout === undefined)
         throw new TypeError("Boundary Timer requires a timeout flow");
-      add(
-        [waiting],
-        [flowPlace(timeout)],
-        { flowId: timeout.id },
-        true,
-        timer.id,
-      );
+      const timeoutOutputs = [flowPlace(timeout)];
+      if (timer.interrupting === false) {
+        const reminded = `reminded:${elementId}`;
+        places.push(reminded);
+        timeoutOutputs.push(reminded);
+        add([reminded], outputs);
+      }
+      add([waiting], timeoutOutputs, { flowId: timeout.id }, true, timer.id);
       return;
     }
 

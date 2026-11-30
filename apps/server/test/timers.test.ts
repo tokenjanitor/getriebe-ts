@@ -774,6 +774,136 @@ durableStorageSuite("Non-interrupting User Task reminders", (storage) => {
       }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
     );
   });
+
+  test("a Sequence Flow revisit schedules a fresh reminder and ignores the old activation", async (t) => {
+    const fixture = await readFile(
+      new URL(
+        "../../../packages/bpmn/fixtures/non-interrupting-timer.bpmn",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const xml = fixture
+      .replace(
+        "targetNamespace=",
+        `expressionLanguage="${language}" targetNamespace=`,
+      )
+      .replace(
+        '<bpmn:startEvent id="start" />',
+        '<bpmn:startEvent id="start" /><bpmn:exclusiveGateway id="entry"/><bpmn:exclusiveGateway id="repeat" default="finish"/>',
+      )
+      .replace(
+        'sourceRef="start" targetRef="review"',
+        'sourceRef="start" targetRef="entry"',
+      )
+      .replace(
+        'sourceRef="review" targetRef="done"',
+        'sourceRef="review" targetRef="repeat"',
+      )
+      .replace(
+        "</bpmn:process>",
+        `
+        <bpmn:sequenceFlow id="activate" sourceRef="entry" targetRef="review"/>
+        <bpmn:sequenceFlow id="again" sourceRef="repeat" targetRef="entry">
+          <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approved</bpmn:conditionExpression>
+        </bpmn:sequenceFlow>
+        <bpmn:sequenceFlow id="finish" sourceRef="repeat" targetRef="done"/>
+      </bpmn:process>`,
+      );
+    const store = await openStorage(await storage(t));
+    t.onTestFinished(store.close);
+    const transactions: TransactionService = {
+      run: (work) =>
+        store.transactions.run((tx) => {
+          assert.ok(tx.timers);
+          return work({
+            ...tx,
+            timers: { ...tx.timers, list: () => Effect.succeed([]) },
+          });
+        }),
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(startTime);
+        const running = yield* app(transactions);
+        const clients = yield* Effect.promise(() => users(running.origin));
+        const model = yield* Effect.promise(() => deploy(clients.admin, xml));
+        const id = yield* Effect.promise(
+          async () =>
+            (
+              await json<{ id: string }>(
+                await clients.requester(
+                  "POST",
+                  `/models/${model.modelId}/instances`,
+                  {
+                    versionId: model.versionId,
+                    data: {},
+                  },
+                ),
+                201,
+              )
+            ).id,
+        );
+        const [first] = yield* indexed(store.transactions);
+        assert.ok(first);
+        assert.equal(first.dueAt, startTime + 500);
+        yield* TestClock.adjust(500);
+        assert.equal(
+          yield* store.transactions.run((tx) => processTimer(tx, first)),
+          "fired",
+        );
+        const complete = async (
+          actor: HttpClient,
+          id: string,
+          result: Record<string, boolean>,
+        ) => {
+          const taskPath = `/tasks/${id}`;
+          const task = await json<TaskView>(
+            await actor("POST", `${taskPath}/claim`),
+          );
+          assert.ok(task.currentAttempt);
+          await json(
+            await actor("POST", `${taskPath}/complete`, {
+              attemptId: task.currentAttempt.id,
+              result,
+            }),
+          );
+        };
+        yield* Effect.promise(async () => {
+          const [sideTask] = await worklist(clients.requester, id);
+          assert.ok(sideTask && first.taskId);
+          await complete(clients.requester, sideTask.id, {});
+          await complete(clients.reviewer, first.taskId, { approved: true });
+        });
+        const [second] = yield* indexed(store.transactions);
+        assert.ok(second);
+        assert.notEqual(second.activityId, first.activityId);
+        assert.notEqual(second.taskId, first.taskId);
+        assert.equal(second.dueAt, startTime + 1_000);
+        yield* TestClock.adjust(500);
+        assert.equal(
+          yield* store.transactions.run((tx) => processTimer(tx, first)),
+          "ignored",
+        );
+        assert.equal(
+          yield* store.transactions.run((tx) => processTimer(tx, second)),
+          "fired",
+        );
+        const history = yield* Effect.promise(
+          async () =>
+            (
+              await json<{
+                reminderHistory: readonly { activityId: string }[];
+              }>(await clients.admin("GET", `/instances/${id}`))
+            ).reminderHistory,
+        );
+        assert.deepEqual(
+          history.map(({ activityId }) => activityId),
+          [first.activityId, second.activityId],
+        );
+      }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+    );
+  });
 });
 
 test("OpenAPI includes due time and withdrawal in the worklist contract", () => {

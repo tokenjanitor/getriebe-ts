@@ -297,3 +297,93 @@ test("a later true guard never takes priority over an earlier true guard", () =>
   assert.equal(execution.result, "violated");
   assert.equal(execution.counterexample?.elementId, "second");
 });
+
+test("a reminder preserves the normal path and an inner Terminate End withdraws its side path", () => {
+  const timer =
+    '<bpmn:boundaryEvent id="reminder" attachedToRef="confirm" cancelActivity="false"><bpmn:timerEventDefinition><bpmn:timeDuration>"PT1S"</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>';
+  const user =
+    '<bpmn:userTask id="confirm"><bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner></bpmn:userTask>';
+  const inner =
+    '<bpmn:startEvent id="innerStart"/>' +
+    user +
+    timer +
+    '<bpmn:endEvent id="confirmed"><bpmn:terminateEventDefinition/></bpmn:endEvent>' +
+    '<bpmn:userTask id="send"><bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner></bpmn:userTask>' +
+    '<bpmn:endEvent id="reminded"/>' +
+    flow("open", "innerStart", "confirm") +
+    flow("normal", "confirm", "confirmed") +
+    flow("side", "reminder", "send") +
+    flow("sent", "send", "reminded");
+  const roots = '<bpmn:resource id="reviewer" name="Reviewer"/>';
+  const example = model(
+    start +
+      '<bpmn:subProcess id="scope">' +
+      inner +
+      "</bpmn:subProcess>" +
+      end +
+      flow("enter", "start", "scope") +
+      flow("finish", "scope", "end"),
+    roots,
+  );
+  const limits = { maxStates: 100, maxTransitions: 500, maxLiveTokens: 64 };
+  const checked = checkModelBehavior(example, limits);
+  assert.equal(checked.closed, true);
+  assert.ok(
+    checked.behavioralChecks[0]?.assumptions.some((value) =>
+      value.includes("one optional additional path"),
+    ),
+  );
+  const graph = explore(compile(example, 64), limits);
+  const follow = (state: typeof graph.initial, elementId: string) => {
+    const edge = state.edges.find(
+      ({ action }) => action.step.elementId === elementId,
+    );
+    assert.ok(edge?.target, elementId);
+    return edge.target;
+  };
+  const waiting = follow(
+    follow(follow(follow(graph.initial, "start"), "scope"), "innerStart"),
+    "confirm",
+  );
+  const reminded = follow(waiting, "reminder");
+  assert.deepEqual(
+    reminded.edges.map(({ action }) => action.step.elementId).sort(),
+    ["confirm", "send"],
+  );
+  const stopping = follow(reminded, "confirm");
+  const stopped = follow(stopping, "confirmed");
+  assert.deepEqual(
+    stopped.edges.map(({ action }) => action.step.elementId),
+    ["end"],
+  );
+
+  const regularInner = inner.replace("<bpmn:terminateEventDefinition/>", "");
+  const regularExample = model(
+    start +
+      '<bpmn:subProcess id="scope">' +
+      regularInner +
+      "</bpmn:subProcess>" +
+      end +
+      flow("enter", "start", "scope") +
+      flow("finish", "scope", "end"),
+    roots,
+  );
+  const regular = explore(compile(regularExample, 64), limits);
+  const regularWaiting = follow(
+    follow(follow(follow(regular.initial, "start"), "scope"), "innerStart"),
+    "confirm",
+  );
+  const partial = follow(
+    follow(follow(regularWaiting, "reminder"), "confirm"),
+    "confirmed",
+  );
+  assert.deepEqual(
+    partial.edges.map(({ action }) => action.step.elementId),
+    ["send"],
+  );
+  assert.equal(
+    follow(follow(follow(partial, "send"), "reminded"), "scope").edges[0]
+      ?.action.step.elementId,
+    "end",
+  );
+});

@@ -101,6 +101,7 @@ function findLoops(
   graph: Graph,
   vertices: ReadonlyMap<string, VertexKind>,
   issue: Issue,
+  reminderAttachments: ReadonlySet<string>,
 ): Loop[] {
   const dominators = dominates(start, ids, graph);
   const backs = new Map<string, Edge[]>();
@@ -126,7 +127,8 @@ function findLoops(
       ({ source, target }) => !body.has(source) && body.has(target),
     );
     const exits = edges.filter(
-      ({ source, target }) => body.has(source) && !body.has(target),
+      ({ id, source, target }) =>
+        body.has(source) && !body.has(target) && !reminderAttachments.has(id),
     );
     const [entry] = entries;
     const [exit] = exits;
@@ -539,7 +541,14 @@ export function validateGraph(
       message,
       id === undefined ? undefined : (boundaryByActivity.get(id) ?? id),
     );
-  // Attachment is a control-flow choice for structure analysis, with no XML Sequence Flow.
+  const reminderAttachments = new Set(
+    boundaries.flatMap((node) =>
+      node.kind === "boundaryTimer" && node.interrupting === false
+        ? [`:${node.id}`]
+        : [],
+    ),
+  );
+  // Attachment adds a structural edge without an XML Sequence Flow.
   const edges: Edge[] = [
     ...flows,
     ...boundaries.map(({ id, attachedTo }) => ({
@@ -605,10 +614,21 @@ export function validateGraph(
     return false;
   }
 
-  const loops = findLoops(start, reachable, edges, graph, vertices, graphIssue);
+  const loops = findLoops(
+    start,
+    reachable,
+    edges,
+    graph,
+    vertices,
+    graphIssue,
+    reminderAttachments,
+  );
   for (const loop of loops) {
     for (const boundary of boundaries) {
-      if (loop.body.has(boundary.id) !== loop.body.has(boundary.attachedTo))
+      const activityInLoop = loop.body.has(boundary.attachedTo);
+      const reminderLeavesLoop =
+        activityInLoop && reminderAttachments.has(`:${boundary.id}`);
+      if (loop.body.has(boundary.id) !== activityInLoop && !reminderLeavesLoop)
         issue(
           boundary.kind === "boundaryTimer"
             ? "crossing-timer-loop"

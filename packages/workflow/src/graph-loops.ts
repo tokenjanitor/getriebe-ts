@@ -112,9 +112,15 @@ export function validateGraphLoops(
           );
         entries++;
       }
-      exits += member.outgoing.filter(
-        (edge) => !region.has(edge.target),
-      ).length;
+      exits += member.outgoing.filter((edge) => {
+        if (region.has(edge.target)) return false;
+        const target = nodes.get(edge.target)?.node;
+        return !(
+          target?.kind === "boundaryTimer" &&
+          target.interrupting === false &&
+          target.attachedTo === id
+        );
+      }).length;
     }
     if (
       entries !== 1 ||

@@ -1259,15 +1259,16 @@ export class Workflow {
     const scopeCandidate = instance.scopeTimers.find(
       ({ activityId }) => activityId === id,
     );
-    const scopeDeadline =
-      intermediate === undefined && scopeCandidate === undefined
-        ? undefined
-        : instance
-            .scopeDeadlines(
-              scopeCandidate?.scopeExecutionId ??
-                intermediate?.scopeExecutionId,
-            )
-            .findLast(({ dueAt }) => dueAt <= time);
+    const activity = instance.activities.find((entry) => entry.id === id);
+    const scopeDeadline = instance
+      .scopeDeadlines(
+        scopeCandidate?.scopeExecutionId ??
+          intermediate?.scopeExecutionId ??
+          (activity?.reminderAt === undefined
+            ? undefined
+            : activity.scopeExecutionId),
+      )
+      .findLast(({ dueAt }) => dueAt <= time);
     if (scopeDeadline !== undefined) {
       const plan = this.#scopes.get(scopeDeadline.nodeId)?.timer;
       if (plan === undefined)
@@ -1292,9 +1293,7 @@ export class Workflow {
           };
     }
 
-    const nodeId =
-      intermediate?.nodeId ??
-      instance.activities.find((activity) => activity.id === id)?.nodeId;
+    const nodeId = intermediate?.nodeId ?? activity?.nodeId;
     const plan =
       nodeId === undefined ? undefined : this.#activities.get(nodeId);
     const timer = plan?.timer;

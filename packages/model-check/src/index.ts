@@ -183,6 +183,14 @@ export function checkModelBehavior(
     modelAssumptions.push(
       "Intermediate waits allow a separate timer action. A Terminate End Event removes all control-flow tokens inside its own scope, including nested scopes.",
     );
+  if (
+    nodes.some(
+      (node) => node.kind === "boundaryTimer" && node.interrupting === false,
+    )
+  )
+    modelAssumptions.push(
+      "A non-interrupting Boundary Timer offers one optional additional path per waiting task. The task can complete before or after that path starts. The check omits deadlines, escalation priority, replay and persistence.",
+    );
   if (nodes.some(({ kind }) => kind === "messageStart"))
     modelAssumptions.push(
       "The check explores each Start Event as an alternative trigger. Message payloads and authorization are outside the control-flow abstraction.",

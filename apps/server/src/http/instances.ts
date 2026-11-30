@@ -331,6 +331,9 @@ export function instanceHandlers(
                 ...(record.decisionHistory === undefined
                   ? {}
                   : { decisionHistory: record.decisionHistory }),
+                ...(record.reminderHistory === undefined
+                  ? {}
+                  : { reminderHistory: record.reminderHistory }),
                 issues: [
                   ...record.issues,
                   ...serviceIssues,

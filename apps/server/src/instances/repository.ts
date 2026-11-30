@@ -33,6 +33,15 @@ export interface DecisionEvent {
   readonly scopePath?: SubProcessPath;
 }
 
+export interface ReminderEvent {
+  readonly bpmnElementId: string;
+  readonly activityId: string;
+  readonly versionId: string;
+  readonly dueAt: string;
+  readonly firedAt: string;
+  readonly scopePath?: SubProcessPath;
+}
+
 export interface CallEvent {
   readonly event: "started" | "returned" | "withdrawn";
   readonly executionId: string;
@@ -72,6 +81,7 @@ export interface ProcessInstance {
   readonly fieldVersions?: Readonly<Record<string, number>>;
   readonly issues: readonly InstanceIssue[];
   readonly decisionHistory?: readonly DecisionEvent[];
+  readonly reminderHistory?: readonly ReminderEvent[];
   readonly callHistory?: readonly CallEvent[];
   readonly modeledErrors?: readonly ModeledErrorEvent[];
 }
@@ -140,6 +150,28 @@ function readDecisionEvent(value: JsonValue): DecisionEvent {
   const event = { executionId, bpmnElementId, decisionTableId, ruleId, at };
   if (scopePath === undefined) return event;
   return { ...event, scopePath: readScopePath(scopePath) };
+}
+
+function readReminderEvent(value: JsonValue): ReminderEvent {
+  if (!isRecord(value)) throw new TypeError("Invalid stored reminder event");
+  const { bpmnElementId, activityId, versionId, dueAt, firedAt, scopePath } =
+    value;
+  if (
+    typeof bpmnElementId !== "string" ||
+    typeof activityId !== "string" ||
+    typeof versionId !== "string" ||
+    typeof dueAt !== "string" ||
+    typeof firedAt !== "string"
+  )
+    throw new TypeError("Invalid stored reminder event");
+  return {
+    bpmnElementId,
+    activityId,
+    versionId,
+    dueAt,
+    firedAt,
+    ...(scopePath === undefined ? {} : { scopePath: readScopePath(scopePath) }),
+  };
 }
 
 function readScopePath(value: JsonValue): SubProcessPath {
@@ -247,6 +279,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     fieldVersions,
     issues,
     decisionHistory,
+    reminderHistory,
     callHistory,
     modeledErrors,
   } = value;
@@ -264,6 +297,7 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     dataVersion < 0 ||
     !Array.isArray(issues) ||
     (decisionHistory !== undefined && !Array.isArray(decisionHistory)) ||
+    (reminderHistory !== undefined && !Array.isArray(reminderHistory)) ||
     (callHistory !== undefined && !Array.isArray(callHistory)) ||
     (modeledErrors !== undefined && !Array.isArray(modeledErrors))
   ) {
@@ -312,6 +346,9 @@ function readInstance(id: string, value: JsonValue): ProcessInstance {
     ...(decisionHistory === undefined
       ? {}
       : { decisionHistory: decisionHistory.map(readDecisionEvent) }),
+    ...(reminderHistory === undefined
+      ? {}
+      : { reminderHistory: reminderHistory.map(readReminderEvent) }),
     ...(modeledErrors === undefined
       ? {}
       : { modeledErrors: modeledErrors.map(readModeledError) }),
@@ -339,6 +376,7 @@ export const saveProcessInstance = Effect.fn("Instances.saveProcessInstance")(
       id,
       issues,
       decisionHistory,
+      reminderHistory,
       callHistory,
       modeledErrors,
       ...record
@@ -362,6 +400,16 @@ export const saveProcessInstance = Effect.fn("Instances.saveProcessInstance")(
       ...(decisionHistory === undefined
         ? {}
         : { decisionHistory: decisionHistory.map((event) => ({ ...event })) }),
+      ...(reminderHistory === undefined
+        ? {}
+        : {
+            reminderHistory: reminderHistory.map(({ scopePath, ...event }) => ({
+              ...event,
+              ...(scopePath === undefined
+                ? {}
+                : { scopePath: scopePath.map((scope) => ({ ...scope })) }),
+            })),
+          }),
     });
   },
 );

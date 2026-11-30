@@ -1,4 +1,5 @@
 import { MAX_UTC_TIMESTAMP_MS } from "@getriebe/process-values";
+import { splitCalledElementId } from "@getriebe/workflow";
 import { Cause, Clock, Effect, Option, Queue } from "effect";
 import { getModelVersion } from "../models/versions.ts";
 import type { StoredTimer, TimerTable } from "../persistence/timers.ts";
@@ -163,7 +164,8 @@ export const processTimer = Effect.fn("Timers.process")(function* (
   if (
     fired.status === "fired" &&
     loaded.kind === "user-task" &&
-    loaded.interrupting
+    loaded.interrupting &&
+    fired.termination === undefined
   ) {
     const { task } = loaded;
     const at = new Date(now).toISOString();
@@ -192,7 +194,33 @@ export const processTimer = Effect.fn("Timers.process")(function* (
       at,
     );
   }
-  yield* saveProcessInstance(tx, progressed);
+  const reminder =
+    fired.status === "fired" &&
+    fired.termination === undefined &&
+    loaded.kind === "user-task" &&
+    !loaded.interrupting
+      ? {
+          bpmnElementId:
+            splitCalledElementId(fired.executedNodeId)?.elementId ??
+            fired.executedNodeId,
+          activityId: timer.activityId,
+          versionId: loaded.task.versionId,
+          dueAt: new Date(timer.dueAt).toISOString(),
+          firedAt: new Date(now).toISOString(),
+          ...(loaded.task.scopePath === undefined
+            ? {}
+            : { scopePath: loaded.task.scopePath }),
+        }
+      : undefined;
+  yield* saveProcessInstance(
+    tx,
+    reminder === undefined
+      ? progressed
+      : {
+          ...progressed,
+          reminderHistory: [...(progressed.reminderHistory ?? []), reminder],
+        },
+  );
   yield* clearAssignmentIssue(tx, record.id, transition);
   yield* removeTimer(tx.timers, timer);
   return fired.status;

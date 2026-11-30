@@ -95,6 +95,18 @@ export const instanceDetailBody = Schema.Struct({
   serviceTasks: Schema.Array(ServiceExecutionBody),
   messageDispatches: Schema.optionalKey(Schema.Array(messageDispatchSummary)),
   decisionHistory: Schema.optionalKey(Schema.Array(decisionEventBody)),
+  reminderHistory: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        bpmnElementId: Schema.String,
+        activityId: Schema.String,
+        versionId: Schema.String,
+        dueAt: Schema.String,
+        firedAt: Schema.String,
+        scopePath,
+      }),
+    ),
+  ),
   modeledErrors: Schema.optionalKey(Schema.Array(modeledErrorBody)),
   callHistory: Schema.optionalKey(
     Schema.Array(
