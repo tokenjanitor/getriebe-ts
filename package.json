@@ -7,7 +7,7 @@
     "node": ">=26.13.1 <27"
   },
   "scripts": {
-    "build": "pnpm -r --filter '!@getriebe/server-fastify' --filter '!@getriebe/server-nest' build",
+    "build": "pnpm -r build",
     "check": "biome check --error-on-warnings . && pnpm typecheck && vitest run",
     "dev:worklist": "pnpm -r --filter @getriebe/worklist... build && pnpm --filter @getriebe/worklist-lab dev",
     "example:delivery-reservation": "pnpm -r --filter @getriebe/server... build && node apps/server/examples/delivery-reservation/demo.ts",

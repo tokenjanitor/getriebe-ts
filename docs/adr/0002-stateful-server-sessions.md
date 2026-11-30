@@ -1,8 +1,8 @@
 # Stateful server sessions
 
-The HTTP server uses Fastify with its Cookie and Session plugins. The cookie
-carries a signed session identifier. The server holds the session in memory
-and regenerates its identifier after successful login. Users sign in again
+The HTTP server issues a cookie carrying a signed session identifier.
+The server holds the session in memory and regenerates its identifier after
+successful login. Users sign in again
 after a server restart.
 
 An authenticated session identifies a user and the version of their
@@ -18,8 +18,8 @@ that the account and credential version are still current before creating the
 session. The bootstrap hashes its account passwords before atomically saving
 the new installation's accounts, roles and initialization marker.
 
-The Fastify CSRF Protection plugin binds a write token to the server-side
-session. A client obtains a token before signing in and fetches a fresh version
+The server binds a CSRF token to the server-side session.
+A client obtains a token before signing in and fetches a fresh token
 after login rotates the session. Writes require the token in a header. The
 server also rejects a mismatched Origin when an Origin header is present.
 Login accepts JSON and is rate-limited. An absolute deadline stored with

@@ -5,9 +5,7 @@
       "**",
       "!**/dist",
       "!**/coverage",
-      "!!packages/petri/verification/veil/.lake",
-      "!apps/server-fastify",
-      "!apps/server-nest"
+      "!!packages/petri/verification/veil/.lake"
     ]
   },
   "formatter": {

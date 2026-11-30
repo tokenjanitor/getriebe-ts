@@ -18,8 +18,6 @@ The workspace keeps standalone libraries in `packages/` and
 applications in `apps/`. The libraries cover Petri net firing, workflow execution,
 process data, expressions, resources, persistence, and BPMN model checks.
 The [Effect server](apps/server/README.md) composes them behind an HTTP API.
-The Fastify and NestJS implementations are archived in
-`apps/server-fastify` and `apps/server-nest`.
 
 ## Try the local server
 
@@ -150,12 +148,6 @@ runs the active Vitest suites once. The default build and checks cover the
 Effect server and the shared HTTP contract suite. Test files run in parallel; each file runs its
 tests sequentially. It resolves the workspace smoke test through the
 same built exports a consumer would use.
-
-The archived apps remain workspace packages for historical reproduction.
-Build them explicitly with
-`pnpm -r --filter @getriebe/server-fastify --filter @getriebe/server-nest build`.
-Set `GETRIEBE_TEST_ARCHIVED_SERVERS=true` when invoking Vitest to include their
-test suites.
 
 | Command                               | Runs                                                                                                      |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
