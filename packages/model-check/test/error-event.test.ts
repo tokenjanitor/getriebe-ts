@@ -158,3 +158,94 @@ test("explores the nearest exact handler once and preserves unrelated tokens", (
     );
   }
 });
+
+test("explores successful service work and the direct, outer and unhandled modeled fault routes", () => {
+  const limits = { maxStates: 100, maxTransitions: 200, maxLiveTokens: 16 };
+  const operation = {
+    id: "Reserve",
+    interfaceId: "Warehouse",
+    input: { type: { namespace: "urn:example", id: "Request.V1" }, fields: {} },
+    errorCodes: [code],
+  };
+  for (const [direct, outerCode, expected] of [
+    [true, code, "Direct"],
+    [false, code, "Outer"],
+    [false, "MISMATCH", undefined],
+  ] as const) {
+    const leaf = model(
+      "Leaf",
+      [
+        { id: "LeafStart", kind: "start" },
+        {
+          id: "Service",
+          kind: "serviceTask",
+          handler: "reserve",
+          inputs: [],
+          outputs: [],
+          operation,
+        },
+        { id: "Normal", kind: "end" },
+        ...(direct
+          ? [
+              boundary("Direct", "Service", code),
+              { id: "LocalRecovery", kind: "end" } as const,
+            ]
+          : []),
+      ],
+      [
+        flow("LeafStart", "Service"),
+        flow("Service", "Normal"),
+        ...(direct ? [flow("Direct", "LocalRecovery")] : []),
+      ],
+    );
+    const root = model(
+      "Root",
+      [
+        { id: "Start", kind: "start" },
+        call("Call", "Leaf"),
+        boundary("Outer", "Call", outerCode),
+        { id: "End", kind: "end" },
+        { id: "Recovery", kind: "end" },
+      ],
+      [flow("Start", "Call"), flow("Call", "End"), flow("Outer", "Recovery")],
+    );
+    const resolve = () => ({ versionId: "warehouse-v1", model: leaf });
+    const expanded = expandCalls(root, resolve);
+    const search = explore(
+      compile(expanded.model, limits.maxLiveTokens),
+      limits,
+    );
+    assert.equal(search.closed, true);
+    const edges = search.states.flatMap(({ edges }) => edges);
+    assert.ok(
+      edges.some(
+        ({ action }) => expanded.publicStep(action.step).elementId === "Normal",
+      ),
+    );
+    const faults = edges.filter(({ action }) => action.step.errorCode === code);
+    assert.ok(faults.length > 0);
+    for (const { action, target } of faults) {
+      assert.equal(action.abstract, true);
+      const step = expanded.publicStep(action.step);
+      assert.equal(step.elementId, "Service");
+      assert.equal(step.handlerElementId, expected);
+      assert.equal(
+        step.outcome,
+        expected === undefined ? "error-unhandled" : "error-caught",
+      );
+      assert.ok(target);
+      assert.equal(
+        target.edges.some(({ action }) => action.step.errorCode !== undefined),
+        false,
+      );
+    }
+    const report = checkModelBehavior(root, limits, resolve);
+    assert.ok(
+      report.behavioralChecks.some(({ assumptions }) =>
+        assumptions.some((assumption) =>
+          assumption.includes("Faults are abstract alternatives"),
+        ),
+      ),
+    );
+  }
+});

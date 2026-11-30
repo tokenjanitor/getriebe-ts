@@ -228,12 +228,21 @@ export function checkModelBehavior(
     calls.targetVersionIds.length === 0
       ? {}
       : { targetVersionIds: calls.targetVersionIds };
-  const usesErrors = nodes.some(
-    ({ kind }) => kind === "errorEnd" || kind === "boundaryError",
+  const usesServiceFaults = nodes.some(
+    (node) =>
+      node.kind === "serviceTask" &&
+      (node.operation?.errorCodes.length ?? 0) > 0,
   );
+  const usesErrors =
+    usesServiceFaults ||
+    nodes.some(({ kind }) => kind === "errorEnd" || kind === "boundaryError");
   if (usesErrors)
     modelAssumptions.push(
-      "A BPMN Error matches the nearest enclosing bound Call Activity with the exact code. The chosen transition clears the interrupted scope and starts its Boundary path once. An unhandled Error is a modeled terminal outcome for the control-flow properties.",
+      "A BPMN Error matches the nearest eligible Boundary Event with the exact code. A direct Service Task boundary takes precedence over enclosing bound Call Activities. The transition interrupts the selected activity or scope once. An unhandled Error is a modeled terminal outcome for the control-flow properties.",
+    );
+  if (usesServiceFaults)
+    modelAssumptions.push(
+      "A Service Task can succeed or report any declared operation fault from its waiting state. Faults are abstract alternatives. The check omits handler and connector behavior, data versions, attempt state, authorization, persistence and recovery.",
     );
   if (limits.maxStates === 0 || calls.unresolved) {
     return {

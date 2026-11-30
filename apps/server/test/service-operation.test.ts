@@ -1,31 +1,19 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { setTimeout as delay } from "node:timers/promises";
 import { findBpmnNode, importBpmn } from "@getriebe/bpmn";
 import { test } from "vitest";
-import {
-  type HttpClient,
-  json,
-  signIn,
-} from "../../server-test/support/http-client.ts";
+import { json, signIn } from "../../server-test/support/http-client.ts";
 import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
 import { defineServiceHandler, fault } from "../src/index.ts";
-import type { ModeledErrorEvent } from "../src/instances/repository.ts";
+import {
+  bpmn,
+  closed,
+  type Deployment,
+  ports,
+  schemaFiles,
+  settled,
+  start,
+} from "../test-support/service-operation.ts";
 import { listen } from "./fixture.ts";
-
-const fixture = (name: string) =>
-  readFileSync(
-    new URL(`../../../packages/bpmn/fixtures/${name}`, import.meta.url),
-    "utf8",
-  );
-const bpmn = fixture("service-operation.bpmn");
-const schemaFiles = { "reservation.xsd": fixture("reservation.xsd") };
-const closed = "DELIVERY_WINDOW_CLOSED";
-
-const ports = {
-  inputs: { slotId: "string", warehouseId: "string" },
-  outputs: { reservationId: "string" },
-} as const;
 
 test("imports local operations and resolves structured XSD bindings to named ports", () => {
   const result = importBpmn(bpmn, { schemaFiles });
@@ -128,58 +116,6 @@ test("diagnoses invalid operation references, ports, assignments and boundary ha
     );
   }
 });
-
-interface Deployment {
-  readonly modelId: string;
-  readonly versionId: string;
-}
-interface Instance {
-  readonly status: string;
-  readonly data: Readonly<Record<string, string>>;
-  readonly issues: readonly {
-    readonly type: string;
-    readonly bpmnElementId: string;
-  }[];
-  readonly userTasks: readonly {
-    readonly bpmnElementId: string;
-    readonly state: string;
-  }[];
-  readonly serviceTasks: readonly {
-    readonly id: string;
-    readonly state: string;
-    readonly attempts: readonly {
-      readonly id: string;
-      readonly state: string;
-      readonly faultCode?: string;
-    }[];
-  }[];
-  readonly modeledErrors?: readonly ModeledErrorEvent[];
-}
-
-async function start(
-  admin: HttpClient,
-  deployment: Deployment,
-  data: Record<string, string>,
-) {
-  return json<{ id: string }>(
-    await admin("POST", `/models/${deployment.modelId}/instances`, {
-      versionId: deployment.versionId,
-      data,
-    }),
-    201,
-  );
-}
-
-async function settled(admin: HttpClient, id: string, expected: string) {
-  const deadline = Date.now() + 5_000;
-  let instance: Instance;
-  do {
-    instance = await json<Instance>(await admin("GET", `/instances/${id}`));
-    if (instance.serviceTasks[0]?.state === expected) return instance;
-    await delay(20);
-  } while (Date.now() < deadline);
-  throw new Error(`Expected ${expected}, received ${JSON.stringify(instance)}`);
-}
 
 durableStorageSuite("Effect Service Task operation", (storage) => {
   test("writes the successful output and follows only the exact boundary on an accepted fault", async (t) => {

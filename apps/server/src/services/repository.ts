@@ -47,6 +47,7 @@ export interface ServiceAttempt {
   readonly state: ServiceAttemptState;
   readonly inputs: InstanceData;
   readonly capturedVersion?: number;
+  readonly capturedInputVersion?: number;
   readonly createdAt: string;
   readonly startedAt?: string;
   readonly endedAt?: string;
@@ -169,6 +170,12 @@ function prepareAttempt(
     execution.outputs,
     execution.scopePath,
   );
+  const capturedInputVersion = captureDataVersion(
+    instance,
+    execution.inputs,
+    [],
+    execution.scopePath,
+  );
   return {
     id: randomUUID(),
     executionId: execution.id,
@@ -177,6 +184,7 @@ function prepareAttempt(
     inputs,
     createdAt,
     ...(capturedVersion === undefined ? {} : { capturedVersion }),
+    ...(capturedInputVersion === undefined ? {} : { capturedInputVersion }),
     ...(actor === undefined
       ? {}
       : { requestedBy: { id: actor.id, displayName: actor.displayName } }),

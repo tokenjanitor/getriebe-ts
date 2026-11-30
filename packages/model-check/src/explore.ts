@@ -64,11 +64,15 @@ export function explore(program: Program, limits: BehaviorLimits): Search {
 
   statesLoop: for (const state of states) {
     const enabled = net.enabledTransitions(state.marking);
-    // A modelled throw is resolved before any ordinary step. Timers remain
-    // independent actions while the error path has not reached its End Event.
+    // A reached Error End Event resolves immediately. A Service Task fault
+    // competes with service completion and other enabled work.
     const firstError = enabled.find((id) => {
-      const outcome = actions.get(id)?.step.outcome;
-      return outcome === "error-caught" || outcome === "error-unhandled";
+      const action = actions.get(id);
+      return (
+        action?.abstract === false &&
+        (action.step.outcome === "error-caught" ||
+          action.step.outcome === "error-unhandled")
+      );
     });
     for (const id of firstError === undefined ? enabled : [firstError]) {
       const action = actions.get(id);

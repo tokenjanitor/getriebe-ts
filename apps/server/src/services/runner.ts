@@ -363,13 +363,19 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               );
               return;
             }
+            const faulted = outcome.status === "faulted";
+            const capturedVersion = faulted
+              ? execution.inputs.length === 0
+                ? undefined
+                : (attempt.capturedInputVersion ?? attempt.capturedVersion)
+              : attempt.capturedVersion;
             if (
-              attempt.capturedVersion !== undefined &&
-              attempt.capturedVersion !==
+              capturedVersion !== undefined &&
+              capturedVersion !==
                 captureDataVersion(
                   process,
                   execution.inputs,
-                  execution.outputs,
+                  faulted ? [] : execution.outputs,
                   execution.scopePath,
                 )
             ) {
@@ -445,6 +451,7 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
                 ? undefined
                 : {
                     error: next.modeledError,
+                    activityId: active.id,
                     executionId: execution.id,
                     attemptId: attempt.id,
                     scopePath: execution.scopePath,

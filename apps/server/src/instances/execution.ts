@@ -269,8 +269,10 @@ export function initializeInstance(
     updatedAt: createdAt,
     data,
     dataVersion: 0,
-    ...(version.definition.requiredCapabilities.includes(
-      "embedded-subprocess",
+    ...(version.definition.requiredCapabilities.some(
+      (capability) =>
+        capability === "embedded-subprocess" ||
+        capability === "service-operation",
     ) || version.boundCalls !== undefined
       ? { fieldVersions: {} }
       : {}),
@@ -363,6 +365,7 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
   instanceId: string,
   termination: NonNullable<WorkflowAdvance["termination"]>,
   at: string,
+  faultingActivityId?: string,
 ) {
   const {
     eventId,
@@ -399,6 +402,7 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
     });
   }
   for (const activity of withdrawnActivities) {
+    if (activity.id === faultingActivityId) continue;
     if (activity.kind === "serviceTask") {
       const id = yield* withdrawServiceActivity(
         tx,
@@ -465,6 +469,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   timedOutMessage?: WorkflowActivity,
   initialServiceFault?: {
     readonly error: WorkflowModeledError;
+    readonly activityId: string;
     readonly executionId: string;
     readonly attemptId: string;
     readonly scopePath: SubProcessPath | undefined;
@@ -702,7 +707,8 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       tx,
       current.id,
       termination,
-      new Date(now).toISOString(),
+      at,
+      initialServiceFault?.activityId,
     );
   if (timedOutMessage !== undefined)
     yield* selectMessageTimeout(tx, current.id, timedOutMessage, at);

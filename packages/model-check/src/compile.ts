@@ -209,36 +209,63 @@ function compileScope(
     }
 
     if (node.kind === "boundaryTimer" || node.kind === "boundaryError") return;
-    if (node.kind === "errorEnd") {
-      const handler = errorHandlers.get(node.errorCode);
+    function addError(
+      before: readonly string[],
+      errorCode: string,
+      abstract: boolean,
+      direct?: BpmnNode & { readonly kind: "boundaryError" },
+    ) {
+      if (direct !== undefined) {
+        const flow = outgoing.get(direct.id)?.[0];
+        if (flow === undefined)
+          throw new TypeError("Error Boundary Event requires an outgoing flow");
+        add(
+          before,
+          [flowPlace(flow)],
+          {
+            outcome: "error-caught",
+            errorCode,
+            handlerElementId: direct.id,
+            flowId: flow.id,
+          },
+          abstract,
+        );
+        return;
+      }
+
+      const handler = errorHandlers.get(errorCode);
       if (handler === undefined)
         add(
-          inputs,
+          before,
           [],
           {
             outcome: "error-unhandled",
-            errorCode: node.errorCode,
+            errorCode,
           },
-          false,
+          abstract,
           elementId,
           [],
           allPlaces,
         );
       else
         add(
-          [...inputs, handler.waiting],
+          [...before, handler.waiting],
           [flowPlace(handler.flow)],
           {
             outcome: "error-caught",
-            errorCode: node.errorCode,
+            errorCode,
             handlerElementId: handler.eventId,
             flowId: handler.flow.id,
           },
-          false,
+          abstract,
           elementId,
           [],
           handler.clearPlaces,
         );
+    }
+
+    if (node.kind === "errorEnd") {
+      addError(inputs, node.errorCode, false);
       return;
     }
     if (node.kind === "terminateEnd") {
@@ -450,6 +477,24 @@ function compileScope(
       for (const input of inputs) add([input], outputs);
       return;
     }
+    function serviceWork(before: readonly string[]): readonly string[] {
+      if (node.kind !== "serviceTask" || !node.operation?.errorCodes.length)
+        return before;
+      const waiting = `service:${elementId}:waiting`;
+      places.push(waiting);
+      add(before, [waiting]);
+      const direct = new Map(
+        scope.nodes.flatMap((event) =>
+          event.kind === "boundaryError" && event.attachedTo === elementId
+            ? [[event.errorCode, event] as const]
+            : [],
+        ),
+      );
+      for (const code of node.operation.errorCodes)
+        addError([waiting], code, true, direct.get(code));
+      return [waiting];
+    }
+
     if (
       (node.kind === "userTask" || node.kind === "serviceTask") &&
       node.loop !== undefined
@@ -460,20 +505,23 @@ function compileScope(
         (node.loop.testBefore && guard === false)
       ) {
         add(inputs, outputs, { outcome: "skip" });
-      } else if (guard === true && node.loop.maximum === undefined) {
-        add(inputs, inputs, { outcome: "repeat" });
+        return;
+      }
+      const work = serviceWork(inputs);
+      if (guard === true && node.loop.maximum === undefined) {
+        add(work, inputs, { outcome: "repeat" });
       } else if (guard === undefined) {
-        add(inputs, outputs, {}, true);
+        add(work, outputs, {}, true);
         if (node.loop.maximum === undefined)
-          add(inputs, inputs, { outcome: "repeat" }, true);
+          add(work, inputs, { outcome: "repeat" }, true);
         if (node.loop.testBefore)
           add(inputs, outputs, { outcome: "skip" }, true);
       } else {
-        add(inputs, outputs);
+        add(work, outputs);
       }
       return;
     }
-    add(inputs, outputs);
+    add(serviceWork(inputs), outputs);
   }
 
   for (const node of scope.nodes) compileNode(node);

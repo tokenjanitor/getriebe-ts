@@ -62,7 +62,11 @@ export function serviceAttemptView(
   attempt: ServiceAttempt,
   includeDiagnostics = true,
 ) {
-  const { capturedVersion: _internalVersion, ...view } = attempt;
+  const {
+    capturedVersion: _internalVersion,
+    capturedInputVersion: _internalInputVersion,
+    ...view
+  } = attempt;
   return includeDiagnostics
     ? view
     : {
