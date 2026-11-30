@@ -7,3 +7,5 @@ getriebe.sqlite-journal
 getriebe.sqlite-wal
 getriebe.sqlite-shm
 .vitest/
+/_apalache-out/
+/apps/server/_apalache-out/

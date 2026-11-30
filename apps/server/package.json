@@ -16,6 +16,8 @@
     "test": "pnpm -r --filter @getriebe/server... build && pnpm -w exec vitest run apps/server/test",
     "test:deadline-browser": "node test-support/deadline-browser-server.ts",
     "verify:dispatch": "quint verify verification/dispatch.qnt --backend veil --invariants onlyCurrentResult --proofs verification/DispatchProof.lean",
+    "verify:message-timer": "quint test verification/message_timer_test.qnt --backend=rust",
+    "verify:message-timer:tlc": "quint verify verification/message_timer.qnt --backend=tlc --apalache-version=0.62.4 --verbosity=3",
     "verify:deadline": "node verification/check-deadline.ts",
     "verify:parallel-review": "node verification/check-parallel-review.ts",
     "verify:confirmation-deadline": "node verification/check-confirmation-deadline.ts",
