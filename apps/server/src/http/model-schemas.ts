@@ -203,6 +203,7 @@ export const capabilityIds = [
   "activity-loop",
   "user-task",
   "boundary-timer",
+  "non-interrupting-boundary-timer",
   "intermediate-timer",
   "subprocess-boundary-timer",
   "terminate-end",

@@ -443,7 +443,10 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
       },
       at,
     );
-    if (task.dueAt !== undefined && tx.timers !== undefined)
+    if (
+      (activity.dueAt !== undefined || activity.reminderAt !== undefined) &&
+      tx.timers !== undefined
+    )
       yield* tx.timers.remove(instanceId, activity.id);
     yield* clearAssignmentIssue(tx, instanceId, { kind: "user-task", id });
   }

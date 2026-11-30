@@ -950,6 +950,13 @@ function inspectGraph(
           "A Boundary Timer must attach to a User Task, embedded Sub-Process or Call Activity within the same scope",
           entry.element,
         );
+      else if (entry.node.interrupting === false && task.kind !== "userTask")
+        error(
+          issues,
+          "invalid-timer-attachment",
+          "A non-interrupting Boundary Timer must attach to a User Task",
+          entry.element,
+        );
       else if (task.kind === "userTask" && task.loop !== undefined)
         error(
           issues,
@@ -1068,6 +1075,8 @@ function collectCapabilities(
       required.add(
         node.kind === "boundaryTimer" ? "boundary-timer" : "intermediate-timer",
       );
+      if (node.kind === "boundaryTimer" && node.interrupting === false)
+        required.add("non-interrupting-boundary-timer");
       if (
         node.kind === "boundaryTimer" &&
         nodes.some(

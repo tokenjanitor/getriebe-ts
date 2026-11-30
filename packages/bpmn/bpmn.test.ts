@@ -318,7 +318,7 @@ test("diagnoses unsupported boundary events and durations at the event", () => {
   assertInvalid(
     timerFixture.replace(
       'attachedToRef="review"',
-      'attachedToRef="review" cancelActivity="false"',
+      'attachedToRef="review" cancelActivity="invalid"',
     ),
     "unsupported-boundary-timer",
     "deadline",
@@ -756,4 +756,51 @@ test("permits early XOR ends and parallel branches that all end separately", () 
       flow("done", "merge", "end"),
   );
   assert.equal(importBpmn(joined).status, "valid");
+});
+
+test("imports a non-interrupting Boundary Timer and requires its capability", () => {
+  const xml = readFileSync(
+    new URL("./fixtures/non-interrupting-timer.bpmn", import.meta.url),
+    "utf8",
+  );
+  for (const document of [
+    xml,
+    xml.replace('cancelActivity="false"', 'cancelActivity="0"'),
+  ]) {
+    const result = importBpmn(document);
+    assert.equal(result.status, "valid", JSON.stringify(result));
+    const reminder = result.model.nodes.find(({ id }) => id === "reminder");
+    assert.equal(reminder?.kind, "boundaryTimer");
+    assert.equal(reminder.interrupting, false);
+    assert.equal(reminder.durationMs, 500);
+    assert.ok(
+      result.model.requiredCapabilities.includes(
+        "non-interrupting-boundary-timer",
+      ),
+    );
+  }
+  const unavailable = importBpmn(xml, {
+    availableCapabilities: new Set([
+      "sequence",
+      "user-task",
+      "boundary-timer",
+      "expressions",
+    ]),
+  });
+  assert.equal(unavailable.status, "invalid");
+  assert.ok(
+    unavailable.diagnostics.some(({ message }) =>
+      message.includes("non-interrupting-boundary-timer"),
+    ),
+  );
+  assertInvalid(
+    xml.replace('attachedToRef="review"', 'attachedToRef="done"'),
+    "invalid-timer-attachment",
+    "reminder",
+  );
+  assertInvalid(
+    xml.replaceAll("timeDuration", "timeCycle"),
+    "invalid-timer-duration",
+    "reminder",
+  );
 });

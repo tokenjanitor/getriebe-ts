@@ -62,6 +62,7 @@ export interface BpmnBoundaryTimer {
   readonly id: string;
   readonly kind: "boundaryTimer";
   readonly attachedTo: string;
+  readonly interrupting?: false;
   readonly duration: BpmnExpression;
   readonly durationMs: number;
 }
@@ -209,6 +210,7 @@ export type BpmnCapability =
   | "activity-loop"
   | "user-task"
   | "boundary-timer"
+  | "non-interrupting-boundary-timer"
   | "intermediate-timer"
   | "subprocess-boundary-timer"
   | "terminate-end"

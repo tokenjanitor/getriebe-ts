@@ -132,6 +132,7 @@ export type WorkflowNode = FlowNode &
     | {
         readonly kind: "boundaryTimer";
         readonly attachedTo: string;
+        readonly interrupting?: boolean;
         readonly durationMs: number;
       }
   );
@@ -197,6 +198,7 @@ interface NodeConnections {
 interface TimerPlan {
   readonly nodeId: string;
   readonly durationMs: number;
+  readonly interrupting?: false;
   readonly transitionId: string;
 }
 
@@ -737,6 +739,7 @@ function compileScope(
     {
       readonly id: string;
       readonly durationMs: number;
+      readonly interrupting: boolean;
       readonly flow: SequenceFlow;
     }
   >();
@@ -769,6 +772,9 @@ function compileScope(
           attached?.node.kind !== "messageCatch" &&
           attached?.node.kind !== "subProcess" &&
           attached?.node.kind !== "callActivity") ||
+        (node.interrupting !== undefined &&
+          typeof node.interrupting !== "boolean") ||
+        (node.interrupting === false && attached.node.kind !== "userTask") ||
         attached.node.loop !== undefined ||
         attached.node.multiInstance !== undefined ||
         timers.has(node.attachedTo) ||
@@ -786,6 +792,7 @@ function compileScope(
       timers.set(node.attachedTo, {
         id: node.id,
         durationMs: node.durationMs,
+        interrupting: node.interrupting !== false,
         flow,
       });
     }
@@ -858,7 +865,11 @@ function compileScope(
               timer: {
                 nodeId: timer.id,
                 durationMs: timer.durationMs,
-                transitionId: addTransition([place], [flowPlace(timer.flow)]),
+                // The selected activation and its pending deadline guard this transition.
+                ...(timer.interrupting ? {} : { interrupting: false }),
+                transitionId: addTransition(timer.interrupting ? [place] : [], [
+                  flowPlace(timer.flow),
+                ]),
               },
             }),
     };

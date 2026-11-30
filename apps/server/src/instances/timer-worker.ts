@@ -70,10 +70,14 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
   const instance = workflow.restore(record.workflowSnapshot);
   if (instance.status !== "running") return;
   const active = instance.activities.find(({ id }) => id === timer.activityId);
+  if (active === undefined) return;
+  const dueAt = active.dueAt ?? active.reminderAt;
+  if (dueAt === undefined) return;
+  const deadline = instance.effectiveDueAt(active);
   if (
-    active?.dueAt !== timer.dueAt ||
+    dueAt !== timer.dueAt ||
     task.dueAt !==
-      new Date(instance.effectiveDueAt(active) ?? timer.dueAt).toISOString()
+      (deadline === undefined ? undefined : new Date(deadline).toISOString())
   )
     return yield* Effect.die(
       new TypeError("Timer index disagrees with the workflow activation"),
@@ -81,6 +85,7 @@ const loadActivation = Effect.fn("Timers.loadActivation")(function* (
   return {
     kind: "user-task",
     task,
+    interrupting: active.reminderAt === undefined,
     record,
     version,
     workflow,
@@ -155,7 +160,11 @@ export const processTimer = Effect.fn("Timers.process")(function* (
   );
   if (progressed === undefined) return "blocked" as const;
 
-  if (fired.status === "fired" && loaded.kind === "user-task") {
+  if (
+    fired.status === "fired" &&
+    loaded.kind === "user-task" &&
+    loaded.interrupting
+  ) {
     const { task } = loaded;
     const at = new Date(now).toISOString();
     const attempt = task.attempts.find(({ state }) => state === "current");

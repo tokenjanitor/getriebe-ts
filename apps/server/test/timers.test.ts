@@ -617,6 +617,165 @@ durableStorageSuite("Interrupting User Task deadlines", (storage) => {
   });
 });
 
+durableStorageSuite("Non-interrupting User Task reminders", (storage) => {
+  test("fires once while the same attempt stays usable and the separate branch can wait", async (t) => {
+    const xml = await readFile(
+      new URL(
+        "../../../packages/bpmn/fixtures/non-interrupting-timer.bpmn",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const store = await openStorage(await storage(t));
+    t.onTestFinished(store.close);
+    const transactions: TransactionService = {
+      run: (work) =>
+        store.transactions.run((tx) => {
+          assert.ok(tx.timers);
+          return work({
+            ...tx,
+            timers: { ...tx.timers, list: () => Effect.succeed([]) },
+          });
+        }),
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(startTime);
+        const running = yield* app(transactions);
+        const clients = yield* Effect.promise(() => users(running.origin));
+        const model = yield* Effect.promise(() => deploy(clients.admin, xml));
+        const orders = yield* Effect.promise(async () => {
+          async function open() {
+            const { id } = await json<{ id: string }>(
+              await clients.requester(
+                "POST",
+                `/models/${model.modelId}/instances`,
+                {
+                  versionId: model.versionId,
+                  data: {},
+                },
+              ),
+              201,
+            );
+            const [task] = await worklist(clients.reviewer, id);
+            assert.ok(task);
+            assert.equal(task.dueAt, undefined);
+            const path = `/tasks/${task.id}`;
+            await json(await clients.reviewer("POST", `${path}/claim`));
+            await json(await clients.reviewer("POST", `${path}/release`));
+            const claimed = await json<TaskView>(
+              await clients.reviewer("POST", `${path}/claim`),
+            );
+            assert.ok(claimed.currentAttempt);
+            return { id, path, task, attemptId: claimed.currentAttempt.id };
+          }
+          return [await open(), await open()] as const;
+        });
+        const [first, second] = orders;
+        assert.ok(first && second);
+        const timers = yield* indexed(store.transactions);
+        const firstTimer = timers.find(
+          ({ instanceId }) => instanceId === first.id,
+        );
+        const secondTimer = timers.find(
+          ({ instanceId }) => instanceId === second.id,
+        );
+        assert.ok(firstTimer && secondTimer);
+        assert.equal(firstTimer.dueAt, startTime + 500);
+        const persisted = yield* store.transactions.run((tx) =>
+          getTask(tx, first.task.id),
+        );
+        assert.equal(persisted?.activityId, firstTimer.activityId);
+        assert.equal(persisted?.versionId, model.versionId);
+        yield* TestClock.adjust(250);
+        yield* store.transactions.run((tx) =>
+          Effect.gen(function* () {
+            const record = yield* getProcessInstance(tx, first.id);
+            assert.ok(record);
+            yield* saveProcessInstance(tx, {
+              ...record,
+              dataVersion: record.dataVersion + 1,
+              fieldVersions: { approved: record.dataVersion + 1 },
+            });
+          }),
+        );
+
+        function complete(order: typeof first, attemptId = order.attemptId) {
+          return clients.reviewer("POST", `${order.path}/complete`, {
+            attemptId,
+            result: { approved: true },
+          });
+        }
+        const refreshed = yield* Effect.promise(async () => {
+          await problem(await complete(first), 409, "data-conflict");
+          return json<{ id: string }>(
+            await clients.reviewer("POST", `${first.path}/attempts`),
+            201,
+          );
+        });
+        assert.notEqual(refreshed.id, first.attemptId);
+        assert.deepEqual(yield* indexed(store.transactions), timers);
+        yield* TestClock.adjust(250);
+        yield* Effect.promise(async () => {
+          await json(await complete(first, refreshed.id));
+        });
+        assert.equal(
+          yield* store.transactions.run((tx) => processTimer(tx, firstTimer)),
+          "ignored",
+        );
+        assert.equal(
+          yield* store.transactions.run((tx) => processTimer(tx, secondTimer)),
+          "fired",
+        );
+        assert.equal(
+          yield* store.transactions.run((tx) => processTimer(tx, secondTimer)),
+          "ignored",
+        );
+        assert.deepEqual(yield* indexed(store.transactions), []);
+
+        yield* Effect.promise(async () => {
+          assert.deepEqual(await worklist(clients.requester, first.id), []);
+          const stillOpen = await json<TaskView>(
+            await clients.reviewer("GET", second.path),
+          );
+          assert.equal(stillOpen.id, second.task.id);
+          assert.equal(stillOpen.state, "open");
+          assert.equal(stillOpen.dueAt, undefined);
+          assert.equal(stillOpen.currentAttempt?.id, second.attemptId);
+          const [reminder, ...extra] = await worklist(
+            clients.requester,
+            second.id,
+          );
+          assert.ok(reminder);
+          assert.equal(reminder.bpmnElementId, "sendReminder");
+          assert.deepEqual(extra, []);
+          await json(await complete(second));
+          const instancePath = `/instances/${second.id}`;
+          const status = async () =>
+            (
+              await json<{ status: string }>(
+                await clients.admin("GET", instancePath),
+              )
+            ).status;
+          assert.equal(await status(), "active");
+          const reminderPath = `/tasks/${reminder.id}`;
+          const claimed = await json<TaskView>(
+            await clients.requester("POST", `${reminderPath}/claim`),
+          );
+          assert.ok(claimed.currentAttempt);
+          await json(
+            await clients.requester("POST", `${reminderPath}/complete`, {
+              attemptId: claimed.currentAttempt.id,
+              result: {},
+            }),
+          );
+          assert.equal(await status(), "completed");
+        });
+      }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+    );
+  });
+});
+
 test("OpenAPI includes due time and withdrawal in the worklist contract", () => {
   const spec = getriebeOpenApi();
   for (const route of [

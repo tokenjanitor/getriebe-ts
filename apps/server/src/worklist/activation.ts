@@ -122,7 +122,8 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
       recipient,
     ).pipe(
       Effect.flatMap((task) => {
-        if (activity.dueAt === undefined) return Effect.void;
+        const timerDueAt = activity.dueAt ?? activity.reminderAt;
+        if (timerDueAt === undefined) return Effect.void;
         if (tx.timers === undefined)
           return Effect.die(
             new TypeError("Timed User Task requires a timer table"),
@@ -131,7 +132,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
           taskId: task.id,
           instanceId: process.id,
           activityId: activity.id,
-          dueAt: activity.dueAt,
+          dueAt: timerDueAt,
         });
       }),
     );

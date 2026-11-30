@@ -70,17 +70,29 @@ export function readBoundaryTimer(
       element,
     );
   const cancel = attr(element, "cancelActivity")?.trim();
-  if (cancel !== undefined && cancel !== "true" && cancel !== "1")
+  const interrupting = cancel !== "false" && cancel !== "0";
+  if (
+    interrupting &&
+    cancel !== undefined &&
+    cancel !== "true" &&
+    cancel !== "1"
+  )
     error(
       issues,
       "unsupported-boundary-timer",
-      "A Boundary Timer must interrupt its activity",
+      "Expected a BPMN boolean for cancelActivity",
       element,
     );
 
   const timing = readTiming(element, context, "unsupported-boundary-timer");
   if (id !== undefined && attachedTo !== undefined && timing !== undefined)
-    return { id, kind: "boundaryTimer", attachedTo, ...timing };
+    return {
+      id,
+      kind: "boundaryTimer",
+      attachedTo,
+      ...(interrupting ? {} : { interrupting: false }),
+      ...timing,
+    };
   return undefined;
 }
 

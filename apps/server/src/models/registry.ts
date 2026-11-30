@@ -71,6 +71,7 @@ export function configureModelRegistry(
   const serviceHandlerContracts = new Map(options.serviceHandlerContracts);
   for (const capability of [
     "boundary-timer",
+    "non-interrupting-boundary-timer",
     "intermediate-timer",
     "subprocess-boundary-timer",
   ] as const) {

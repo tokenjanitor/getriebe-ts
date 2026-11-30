@@ -91,6 +91,7 @@ export interface WorkflowActivity {
   readonly kind: WorkflowActivityKind;
   readonly iteration: number;
   readonly dueAt?: number;
+  readonly reminderAt?: number;
   readonly scopeExecutionId?: string;
   readonly multiInstance?: {
     readonly roundId: string;
@@ -234,9 +235,10 @@ class WorkflowInstance {
   get nextTimer(): WorkflowTimer | undefined {
     if (this.status !== "running") return undefined;
     let next: WorkflowTimer | undefined;
-    for (const { id, dueAt } of this.activities) {
+    for (const activity of this.activities) {
+      const dueAt = activity.dueAt ?? activity.reminderAt;
       if (dueAt !== undefined && (next === undefined || dueAt < next.dueAt))
-        next = { activityId: id, dueAt };
+        next = { activityId: activity.id, dueAt };
     }
     for (const { activityId, dueAt } of [
       ...this.scopeTimers,
@@ -1311,7 +1313,9 @@ export class Workflow {
       timer.transitionId,
       state.loopIterations,
       true,
-      [{ place: plan.place, tokens: [token] }],
+      timer.interrupting === false
+        ? []
+        : [{ place: plan.place, tokens: [token] }],
       { activityId: id },
     ).instance;
     return fired.status === "failed"
@@ -1535,8 +1539,12 @@ export class Workflow {
     }
     for (const { timer, place } of this.#activities.values()) {
       if (timer === undefined) continue;
-      for (const token of marking.tokens(place))
-        restoreDeadline(activityId(token), timer.durationMs);
+      for (const token of marking.tokens(place)) {
+        const id = activityId(token);
+        // A reminder can be consumed while its task token remains active.
+        if (timer.interrupting !== false || Object.hasOwn(rawDeadlines, id))
+          restoreDeadline(id, timer.durationMs);
+      }
     }
     if (Object.keys(rawDeadlines).length !== deadlines.size)
       throw new TypeError("Workflow timer state does not match its marking");
@@ -1707,7 +1715,11 @@ export class Workflow {
             kind: plan.kind,
             iteration,
             ...scope,
-            ...(dueAt === undefined ? {} : { dueAt }),
+            ...(dueAt === undefined
+              ? {}
+              : plan.timer?.interrupting === false
+                ? { reminderAt: dueAt }
+                : { dueAt }),
           }),
         );
       }

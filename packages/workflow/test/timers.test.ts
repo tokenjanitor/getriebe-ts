@@ -298,3 +298,71 @@ test("restores a standalone timer and terminates only its own Sub-Process execut
   assert.equal(afterReminder.nextTimer, undefined);
   assert.deepEqual(afterReminder.reachedEnds, []);
 });
+
+test("a one-shot reminder keeps the original activation and its independent branch waits", () => {
+  const workflow = new Workflow({
+    ...definition,
+    nodes: [
+      ...definition.nodes.map((node) =>
+        node.kind === "boundaryTimer" ? { ...node, interrupting: false } : node,
+      ),
+      { id: "send", kind: "serviceTask" },
+    ],
+    flows: [
+      ...definition.flows.filter(({ id }) => id !== "timeout"),
+      flow("timeout", "deadline", "send"),
+      flow("sent", "send", "expired"),
+    ],
+  });
+  const waiting = drive(workflow, workflow.start(), 100);
+  const [review] = waiting.activities;
+  assert.ok(review);
+  assert.equal(review.reminderAt, 600);
+  assert.equal(workflow.restore(waiting.snapshot()).nextTimer?.dueAt, 600);
+  assert.equal(waiting.effectiveDueAt(review), undefined);
+  assert.equal(workflow.fireDueTimer(waiting, 599).status, "ignored");
+
+  const fired = workflow.fireDueTimer(waiting, 600);
+  assert.equal(fired.status, "fired");
+  assert.equal(fired.executedNodeId, "deadline");
+  const sending = drive(
+    workflow,
+    workflow.restore(fired.instance.snapshot()),
+    600,
+  );
+  const activeReview = sending.activities.find(({ id }) => id === review.id);
+  const service = sending.activities.find(({ nodeId }) => nodeId === "send");
+  assert.ok(activeReview && service);
+  assert.equal(activeReview.reminderAt, undefined);
+  assert.equal(
+    workflow.fireDueTimer(sending, 900, review.id).status,
+    "ignored",
+  );
+
+  const confirmed = drive(
+    workflow,
+    workflow.completeActivity(sending, review.id).instance,
+    601,
+  );
+  assert.equal(confirmed.status, "running");
+  assert.deepEqual(confirmed.reachedEnds, ["done"]);
+  assert.deepEqual(confirmed.activities, [service]);
+  const finished = drive(
+    workflow,
+    workflow.completeActivity(confirmed, service.id).instance,
+    602,
+  );
+  assert.equal(finished.status, "completed");
+  assert.deepEqual(finished.reachedEnds, ["done", "expired"]);
+
+  const completedFirst = drive(
+    workflow,
+    workflow.completeActivity(waiting, review.id).instance,
+    599,
+  );
+  assert.equal(completedFirst.status, "completed");
+  assert.equal(
+    workflow.fireDueTimer(completedFirst, 600, review.id).status,
+    "ignored",
+  );
+});

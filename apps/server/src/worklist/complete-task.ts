@@ -201,7 +201,10 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       },
     );
     yield* saveProcessInstance(tx, progressed);
-    if (task.dueAt !== undefined && tx.timers !== undefined)
+    if (
+      (active.dueAt !== undefined || active.reminderAt !== undefined) &&
+      tx.timers !== undefined
+    )
       yield* tx.timers.remove(instance.id, task.activityId);
     yield* clearAssignmentIssue(tx, instance.id, {
       kind: "user-task",
