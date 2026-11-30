@@ -112,6 +112,13 @@ the inventory simulator, then run `pnpm example:http-connector test` or
 `pnpm example:http-connector production` in the simulator terminal. Both
 profiles deploy the same BPMN file.
 
+Run `pnpm example:delivery-reservation` to start the same local inventory
+simulator and a disposable Effect server. One order reserves the morning
+slot. A second takes its modeled Error Boundary Event, opens **Choose
+another delivery slot**, and reserves the afternoon slot in a new service
+execution. The [BPMN and XSD bundle](apps/server/examples/delivery-reservation/)
+can also be opened in the Modeler.
+
 ## Develop locally
 
 Use [Node.js](https://nodejs.org/) 26.13.1 and [pnpm](https://pnpm.io/) 12.23.0.

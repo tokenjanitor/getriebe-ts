@@ -10,6 +10,7 @@
     "build": "pnpm -r --filter '!@getriebe/server-fastify' --filter '!@getriebe/server-nest' build",
     "check": "biome check --error-on-warnings . && pnpm typecheck && vitest run",
     "dev:worklist": "pnpm -r --filter @getriebe/worklist... build && pnpm --filter @getriebe/worklist-lab dev",
+    "example:delivery-reservation": "pnpm -r --filter @getriebe/server... build && node apps/server/examples/delivery-reservation/demo.ts",
     "example:engine": "pnpm -r --filter @getriebe/workflow... build && node examples/embedded-engine.ts",
     "example:http": "node examples/order-http.ts",
     "example:http-connector": "node apps/server/examples/http-connector/inventory.ts",

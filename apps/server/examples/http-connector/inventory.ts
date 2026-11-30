@@ -85,6 +85,37 @@ export async function startInventory(
       send(response, 201, { id: `${environment}-${sku}`, reserved: true });
       return;
     }
+    if (
+      request.method === "POST" &&
+      target.pathname === "/api/delivery-reservations"
+    ) {
+      const payload = await readBody(request);
+      if (
+        payload === null ||
+        typeof payload !== "object" ||
+        !("slotId" in payload) ||
+        typeof payload.slotId !== "string" ||
+        !("warehouseId" in payload) ||
+        typeof payload.warehouseId !== "string" ||
+        !payload.warehouseId ||
+        request.headers["content-type"] !== "application/json"
+      ) {
+        send(response, 400, { error: "Expected a slot ID and a warehouse ID" });
+        return;
+      }
+      if (payload.slotId === "closed") {
+        send(response, 409, { code: "slot_closed" });
+        return;
+      }
+      if (payload.slotId !== "morning" && payload.slotId !== "afternoon") {
+        send(response, 409, { code: "slot_not_found" });
+        return;
+      }
+      send(response, 201, {
+        reservationId: `${environment}-${payload.warehouseId}-${payload.slotId}`,
+      });
+      return;
+    }
     send(response, 404, { error: "Unknown inventory operation" });
   }
   const server = createServer((request, response) => {
