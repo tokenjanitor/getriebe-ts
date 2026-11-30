@@ -5,6 +5,7 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import {
@@ -122,74 +123,96 @@ export const adminGroup = HttpApiGroup.make("administration")
       error: authenticatedErrors,
       query: pageQuery,
       success: users,
-    }),
+    }).annotate(OpenApi.Summary, "List accounts"),
     HttpApiEndpoint.post("createUser", "/users", {
       error: errorsWithNotFound,
       payload: createUserBody,
       success: createdUser,
-    }),
+    }).annotate(OpenApi.Summary, "Create an account"),
     HttpApiEndpoint.get("getUser", "/users/:userId", {
       error: errorsWithNotFound,
       params: userPath,
       success: userResponse,
-    }),
+    }).annotate(OpenApi.Summary, "Get an account"),
     HttpApiEndpoint.patch("updateUser", "/users/:userId", {
       error: errorsWithNotFound,
       params: userPath,
       payload: updateUserBody,
       success: userResponse,
-    }),
+    }).annotate(OpenApi.Summary, "Update an account"),
     HttpApiEndpoint.delete("deleteUser", "/users/:userId", {
       error: errorsWithNotFound,
       params: userPath,
       success: HttpApiSchema.NoContent,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Delete an account",
+        description:
+          "An account referenced by process or task history must be deactivated instead. The last active administrator cannot be deleted.",
+      }),
+    ),
     HttpApiEndpoint.put("replaceRoles", "/users/:userId/roles", {
       error: errorsWithNotFound,
       params: userPath,
       payload: replaceRolesBody,
       success: userResponse,
-    }),
+    }).annotate(OpenApi.Summary, "Replace an account’s role memberships"),
     HttpApiEndpoint.post("changePassword", "/profile/password", {
       error: authenticatedErrors,
       payload: changePasswordBody,
       success: HttpApiSchema.NoContent,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Change the current account’s password",
+        description:
+          "The server revokes the account’s existing sessions after the change. Sign in again with the new password.",
+      }),
+    ),
     HttpApiEndpoint.post("resetPassword", "/users/:userId/password", {
       error: errorsWithNotFound,
       params: userPath,
       payload: resetPasswordBody,
       success: HttpApiSchema.NoContent,
-    }),
+    }).annotate(OpenApi.Summary, "Reset another account’s password"),
     HttpApiEndpoint.get("listRoles", "/roles", {
       error: authenticatedErrors,
       query: pageQuery,
       success: roleList,
-    }),
+    }).annotate(OpenApi.Summary, "List roles"),
     HttpApiEndpoint.get("getRole", "/roles/:roleKey", {
       error: errorsWithNotFound,
       params: rolePath,
       success: roleResponse,
-    }),
+    }).annotate(OpenApi.Summary, "Get a role"),
     HttpApiEndpoint.post("createRole", "/roles", {
       error: authenticatedErrors,
       payload: createRoleBody,
       success: createdRole,
-    }),
+    }).annotate(OpenApi.Summary, "Create a role"),
     HttpApiEndpoint.patch("renameRole", "/roles/:roleKey", {
       error: errorsWithNotFound,
       params: rolePath,
       payload: renameRoleBody,
       success: roleResponse,
-    }),
+    }).annotate(OpenApi.Summary, "Rename a role without changing its key"),
     HttpApiEndpoint.delete("deleteRole", "/roles/:roleKey", {
       error: errorsWithNotFound,
       params: rolePath,
       success: HttpApiSchema.NoContent,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Delete an unused role",
+        description:
+          "A role referenced by an account, model version, or task history cannot be deleted.",
+      }),
+    ),
   )
   .prefix(prefix)
-  .middleware(BrowserGuard);
+  .middleware(BrowserGuard)
+  .annotate(
+    OpenApi.Description,
+    "Account and role administration requires `admin`. An account can change its own password. Listing or reading roles requires `admin` or `model_manage`.",
+  );
 
 const api = HttpApi.make(apiIdentifier).add(adminGroup);
 

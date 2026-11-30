@@ -4,6 +4,7 @@ import {
   HttpApiBuilder,
   HttpApiEndpoint,
   HttpApiGroup,
+  OpenApi,
 } from "effect/http-api";
 import type {
   StorageFailure,
@@ -93,7 +94,7 @@ export const adminOperationsGroup = HttpApiGroup.make("adminOperations")
     HttpApiEndpoint.get("dashboard", "/api/v1/admin/operations", {
       success: jsonSuccess(dashboardBody),
       error: errors,
-    }),
+    }).annotate(OpenApi.Summary, "Get the operations dashboard"),
     HttpApiEndpoint.get("activities", "/api/v1/admin/activities", {
       query: {
         ...pageQuery,
@@ -106,7 +107,13 @@ export const adminOperationsGroup = HttpApiGroup.make("adminOperations")
       },
       success: jsonSuccess(pageOf(activityBody)),
       error: [problem(400), ...errors],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "List open activities",
+        description:
+          "Use the returned asOf in ISO UTC format with nextCursor when requesting the next page. This keeps the age thresholds fixed while activities can still change. Filter kind by user or service. Filter state by open, claimed, waiting, running, failed, conflict, or unknown.",
+      }),
+    ),
     HttpApiEndpoint.get(
       "execution",
       "/api/v1/admin/instances/:instanceId/execution",
@@ -115,9 +122,10 @@ export const adminOperationsGroup = HttpApiGroup.make("adminOperations")
         success: jsonSuccess(executionBody),
         error: [problem(404), ...errors],
       },
-    ),
+    ).annotate(OpenApi.Summary, "Get the execution view for an instance"),
   )
-  .middleware(BrowserGuard);
+  .middleware(BrowserGuard)
+  .annotate(OpenApi.Description, "Operations views require `admin`.");
 
 const api = HttpApi.make(apiIdentifier).add(adminOperationsGroup);
 

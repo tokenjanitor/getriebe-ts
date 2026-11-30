@@ -5,6 +5,7 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import { hasInitialized } from "../auth/bootstrap.ts";
 import type { TransactionService } from "../persistence/transactions.ts";
@@ -26,7 +27,13 @@ export const healthGroup = HttpApiGroup.make("health").add(
   HttpApiEndpoint.get("ready", "/api/v1/health/ready", {
     success: ready,
     error: unavailable,
-  }),
+  }).annotateMerge(
+    OpenApi.annotations({
+      summary: "Check server readiness",
+      description:
+        "Public probe. Returns 200 when storage is ready and 503 with ready set to false otherwise.",
+    }),
+  ),
 );
 
 const api = HttpApi.make(apiIdentifier).add(healthGroup);

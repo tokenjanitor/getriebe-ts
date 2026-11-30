@@ -4,6 +4,7 @@ import {
   HttpApiBuilder,
   HttpApiEndpoint,
   HttpApiGroup,
+  OpenApi,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import type { MessageAdapter } from "../messages/adapter.ts";
@@ -56,20 +57,33 @@ export const dispatchGroup = HttpApiGroup.make("messageDispatches")
       params,
       success: jsonSuccess(Dispatch),
       error: errors,
-    }),
+    }).annotate(OpenApi.Summary, "Get an outgoing message dispatch"),
     HttpApiEndpoint.post("retry", `${resource}/attempts`, {
       params,
       success: jsonSuccess(Dispatch),
       error: errors,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Retry a failed outgoing dispatch",
+        description:
+          "Only an open dispatch in state failed can be retried. The retry keeps the same message ID. If the response is uncertain, read the dispatch and its attempt history before issuing another retry.",
+      }),
+    ),
     HttpApiEndpoint.post("accept", `${resource}/acceptance`, {
       params,
       payload: Evidence,
       success: jsonSuccess(Dispatch),
       error: errors,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Confirm acceptance of an uncertain dispatch",
+        description:
+          "Submit an acceptance reference that the configured transport can verify. This records an already accepted delivery without resending it.",
+      }),
+    ),
   )
-  .middleware(BrowserGuard);
+  .middleware(BrowserGuard)
+  .annotate(OpenApi.Description, "Dispatch administration requires `admin`.");
 
 const dispatchApi = HttpApi.make(apiIdentifier).add(dispatchGroup);
 

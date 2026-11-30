@@ -5,6 +5,7 @@ import {
   HttpApiBuilder,
   HttpApiEndpoint,
   HttpApiGroup,
+  OpenApi,
 } from "effect/http-api";
 import {
   getMessageReceipt,
@@ -40,12 +41,24 @@ export const messageGroup = HttpApiGroup.make("messages")
       payload: MessageDelivery,
       success: jsonSuccess(MessageReceipt),
       error: [...errors, problem(422)],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Deliver a BPMN message",
+        description:
+          "Requires a grant for the exact message type. After an uncertain response, send the same type, messageId, and payload as the same account. The server returns the existing receipt. Reusing a messageId with different content returns 409 message-delivery-conflict.",
+      }),
+    ),
     HttpApiEndpoint.get("receipt", `${path}/:receiptId`, {
       params: { receiptId: Schema.String },
       success: jsonSuccess(MessageReceipt),
       error: errors,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Get a message receipt and its current state",
+        description:
+          "Only the original sender can read this receipt, with a current grant for the message type.",
+      }),
+    ),
   )
   .middleware(BrowserGuard);
 
