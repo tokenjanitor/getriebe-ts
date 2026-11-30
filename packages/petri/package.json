@@ -18,5 +18,8 @@
     "verify:firing": "pnpm build && node verification/check-firing.ts",
     "verify:lemma": "node verification/check-lemma.ts",
     "verify:veil": "pnpm build && node verification/check-veil.ts"
+  },
+  "devDependencies": {
+    "lemmascript": "0.6.16"
   }
 }
