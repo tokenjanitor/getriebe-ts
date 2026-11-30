@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  targetNamespace="urn:getriebe:sequential-order-with-deadline"
+  expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
+  <bpmn:itemDefinition id="OrderPositions" structureRef="xsd:string" isCollection="true" />
+  <bpmn:itemDefinition id="ReviewVotes" structureRef="xsd:boolean" isCollection="true" />
+  <bpmn:itemDefinition id="OrderPosition" structureRef="xsd:string" />
+  <bpmn:itemDefinition id="ReviewVote" structureRef="xsd:boolean" />
+  <bpmn:itemDefinition id="OrderAmount" structureRef="xsd:decimal" />
+  <bpmn:resource id="purchasing-reviewer" name="Purchasing" />
+  <bpmn:resource id="requester" name="Requester" />
+  <bpmn:process id="sequentialOrderWithDeadline" name="Order approval with review deadline" isExecutable="true">
+    <bpmn:dataObject id="orderPositions" itemSubjectRef="OrderPositions" isCollection="true" />
+    <bpmn:dataObject id="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
+    <bpmn:dataObject id="orderNumber" itemSubjectRef="OrderPosition" />
+    <bpmn:dataObject id="currency" itemSubjectRef="OrderPosition" />
+    <bpmn:dataObject id="amount" itemSubjectRef="OrderAmount" />
+    <bpmn:startEvent id="submitted" name="Order submitted" />
+    <bpmn:subProcess id="positionReview" name="Review positions">
+      <bpmn:startEvent id="reviewStarted" />
+      <bpmn:userTask id="reviewPosition" name="Review order position">
+        <bpmn:ioSpecification>
+          <bpmn:dataInput id="orderPositionsInput" name="orderPositions" itemSubjectRef="OrderPositions" isCollection="true" />
+          <bpmn:dataInput id="reviewAmount" name="amount" itemSubjectRef="OrderAmount" />
+          <bpmn:dataInput id="reviewOrderNumber" name="orderNumber" itemSubjectRef="OrderPosition" />
+          <bpmn:dataInput id="reviewCurrency" name="currency" itemSubjectRef="OrderPosition" />
+          <bpmn:dataOutput id="reviewVotesOutput" name="reviewVotes" itemSubjectRef="ReviewVotes" isCollection="true" />
+          <bpmn:inputSet>
+            <bpmn:dataInputRefs>orderPositionsInput</bpmn:dataInputRefs>
+            <bpmn:dataInputRefs>reviewAmount</bpmn:dataInputRefs>
+            <bpmn:dataInputRefs>reviewOrderNumber</bpmn:dataInputRefs>
+            <bpmn:dataInputRefs>reviewCurrency</bpmn:dataInputRefs>
+          </bpmn:inputSet>
+          <bpmn:outputSet>
+            <bpmn:dataOutputRefs>reviewVotesOutput</bpmn:dataOutputRefs>
+          </bpmn:outputSet>
+        </bpmn:ioSpecification>
+        <bpmn:dataInputAssociation>
+          <bpmn:sourceRef>orderPositions</bpmn:sourceRef>
+          <bpmn:targetRef>orderPositionsInput</bpmn:targetRef>
+        </bpmn:dataInputAssociation>
+        <bpmn:dataInputAssociation>
+          <bpmn:sourceRef>amount</bpmn:sourceRef>
+          <bpmn:targetRef>reviewAmount</bpmn:targetRef>
+        </bpmn:dataInputAssociation>
+        <bpmn:dataInputAssociation>
+          <bpmn:sourceRef>orderNumber</bpmn:sourceRef>
+          <bpmn:targetRef>reviewOrderNumber</bpmn:targetRef>
+        </bpmn:dataInputAssociation>
+        <bpmn:dataInputAssociation>
+          <bpmn:sourceRef>currency</bpmn:sourceRef>
+          <bpmn:targetRef>reviewCurrency</bpmn:targetRef>
+        </bpmn:dataInputAssociation>
+        <bpmn:dataOutputAssociation>
+          <bpmn:sourceRef>reviewVotesOutput</bpmn:sourceRef>
+          <bpmn:targetRef>reviewVotes</bpmn:targetRef>
+        </bpmn:dataOutputAssociation>
+        <bpmn:potentialOwner>
+          <bpmn:resourceRef>purchasing-reviewer</bpmn:resourceRef>
+        </bpmn:potentialOwner>
+        <bpmn:multiInstanceLoopCharacteristics isSequential="true" behavior="All">
+          <bpmn:loopDataInputRef>orderPositionsInput</bpmn:loopDataInputRef>
+          <bpmn:loopDataOutputRef>reviewVotesOutput</bpmn:loopDataOutputRef>
+          <bpmn:inputDataItem id="localOrderPosition" name="position" itemSubjectRef="OrderPosition" />
+          <bpmn:outputDataItem id="localReviewVote" name="reviewVote" itemSubjectRef="ReviewVote" />
+        </bpmn:multiInstanceLoopCharacteristics>
+      </bpmn:userTask>
+      <bpmn:endEvent id="reviewCompleted" />
+      <bpmn:sequenceFlow id="reviewFirst" sourceRef="reviewStarted" targetRef="reviewPosition" />
+      <bpmn:sequenceFlow id="reviewFinished" sourceRef="reviewPosition" targetRef="reviewCompleted" />
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="reviewDeadline" attachedToRef="positionReview">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">"PT1H"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:endEvent id="reviewExpired" name="Review expired" />
+    <bpmn:endEvent id="orderApproved" name="Order approved" />
+    <bpmn:sequenceFlow id="startReview" sourceRef="submitted" targetRef="positionReview" />
+    <bpmn:sequenceFlow id="finishReview" sourceRef="positionReview" targetRef="orderApproved" />
+    <bpmn:sequenceFlow id="reviewTimedOut" sourceRef="reviewDeadline" targetRef="reviewExpired" />
+  </bpmn:process>
+</bpmn:definitions>

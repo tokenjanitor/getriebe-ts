@@ -144,6 +144,65 @@ test("closed finite sequence and independent parallel ends establish their contr
   }
 });
 
+test("a sequential review opens one position at a time and loses all round tokens on scope interruption", () => {
+  const xml = readFileSync(
+    new URL(
+      "../../../apps/server/test/fixtures/sequential-review-deadline.bpmn",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const imported = importBpmn(xml);
+  assert.equal(imported.status, "valid", JSON.stringify(imported.diagnostics));
+  const limits = { maxStates: 200, maxTransitions: 1_000, maxLiveTokens: 4 };
+  const program = compile(imported.model, limits.maxLiveTokens);
+  const search = explore(program, limits);
+  const waitingPlaces = program.places.filter((place) =>
+    /^review:reviewPosition:\d+:waiting(?::\d+)?$/u.test(place),
+  );
+  const reviewPlaces = program.places.filter((place) =>
+    place.startsWith("review:reviewPosition:"),
+  );
+  assert.ok(waitingPlaces.length > 3);
+  for (const state of search.states) {
+    const countWaiting = waitingPlaces.reduce(
+      (sum, place) => sum + state.marking.count(place),
+      0,
+    );
+    assert.ok(countWaiting <= 1);
+    for (const { action, target } of state.edges) {
+      if (action.step.outcome === "round-opened" && target !== undefined) {
+        assert.equal(
+          waitingPlaces.reduce(
+            (sum, place) => sum + target.marking.count(place),
+            0,
+          ),
+          1,
+        );
+      }
+      if (action.step.outcome === "round-published")
+        assert.equal(countWaiting, 0);
+    }
+  }
+  const touched = search.states.find(
+    (state) =>
+      state.marking.count("review:reviewPosition:3:waiting:1") === 1 &&
+      state.marking.count("review:reviewPosition:3:reject") === 1,
+  );
+  assert.ok(touched);
+  const deadline = touched.edges.find(
+    ({ action }) => action.step.elementId === "reviewDeadline",
+  );
+  assert.ok(deadline?.target);
+  assert.ok(
+    reviewPlaces.every((place) => deadline.target?.marking.count(place) === 0),
+  );
+  assert.equal(search.closed, false);
+  const report = checkModelBehavior(imported.model, limits);
+  assert.equal(report.closed, false);
+  assert.ok(report.behavioralChecks.some(({ result }) => result === "unknown"));
+});
+
 test("valid structure with a literal XOR failure exposes a concrete trace and blocks deployment", () => {
   const report = checkModelBehavior(exclusive("false", "false"));
   const routing = finding(report, "xor-route-coverage");

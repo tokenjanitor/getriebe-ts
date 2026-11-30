@@ -12,7 +12,7 @@ export type { BehaviorCallTarget, ResolveBehaviorCall } from "./calls.js";
 export type { CheckStep } from "./compile.js";
 export type { BehaviorLimits } from "./explore.js";
 
-export const checkerVersion = "marking-search/v7";
+export const checkerVersion = "marking-search/v8";
 export const defaultBehaviorLimits: BehaviorLimits = Object.freeze({
   maxStates: 1_000,
   maxTransitions: 10_000,
@@ -207,7 +207,7 @@ export function checkModelBehavior(
     modelAssumptions.push(
       "The checker explores bounded list sizes and Boolean vote counts. A sequential round can take one member completion at a time. All members of a parallel round may complete in any order. The checker assumes the modeled roles can act.",
       "The checker preserves all(booleanList) outcomes at a directly following XOR. Other data-dependent conditions remain overapproximated. Vote order, task identity and recovery are outside this abstraction.",
-      `Round sizes above ${maxReviewItems} items or the live-token limit leave the search open.`,
+      `Fixed roles allow any list size. The checker explores at most ${maxReviewItems} items and respects the state, transition and live-token limits. Omitted sizes leave the search open. An interrupting scope exit clears the waiting member and accumulated vote tokens.`,
     );
   function check(
     property: BehaviorProperty,
