@@ -146,7 +146,9 @@ export function nodeUsesCapability(
           ? "sequential-multi-instance"
           : "parallel-multi-instance") ||
         (capability === "multi-instance-fixed-role" &&
-          node.multiInstance.resourceId !== undefined))) ||
+          node.multiInstance.resourceId !== undefined) ||
+        (capability === "multi-instance-completion-condition" &&
+          node.multiInstance.completionCondition !== undefined))) ||
     (capability === "bpmn-error" &&
       (node.kind === "errorEnd" || node.kind === "boundaryError")) ||
     (node.kind === "scriptTask" &&
@@ -1143,6 +1145,10 @@ function collectCapabilities(
         if (node.multiInstance.resourceId !== undefined)
           required.add("multi-instance-fixed-role");
         else required.add("expressions");
+        if (node.multiInstance.completionCondition !== undefined) {
+          required.add("multi-instance-completion-condition");
+          required.add("expressions");
+        }
       }
       if (node.recipientField !== undefined)
         required.add("personal-assignment");

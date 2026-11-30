@@ -211,6 +211,7 @@ export const capabilityIds = [
   "parallel-multi-instance",
   "sequential-multi-instance",
   "multi-instance-fixed-role",
+  "multi-instance-completion-condition",
   "embedded-subprocess",
   "call-activity",
   "bpmn-error",

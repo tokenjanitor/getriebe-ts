@@ -10,6 +10,10 @@ import {
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import {
+  completionConditionProblem,
+  completionConditionProblemTitle,
+} from "../instances/issue-view.ts";
+import {
   type StorageFailure,
   type StorageTransaction,
   type TransactionService,
@@ -365,6 +369,16 @@ export function worklistHandlers(transactions: TransactionService) {
                     422,
                     "invalid-task-recipient",
                     "A task recipient could not be resolved",
+                  ),
+                  { status: 422, contentType: "application/problem+json" },
+                );
+              }
+              if (detail.status === "completion-condition-error") {
+                return yield* jsonResponse(
+                  problemDetails(
+                    422,
+                    completionConditionProblem,
+                    completionConditionProblemTitle,
                   ),
                   { status: 422, contentType: "application/problem+json" },
                 );

@@ -268,12 +268,52 @@ test("accepts a fixed Potential Owner in both modes and diagnoses role combinati
     xml.replace('behavior="All"', 'behavior="One"'),
     "unsupported-multi-instance",
   );
-  assertInvalid(
-    xml.replace(
-      "</bpmn:multiInstanceLoopCharacteristics>",
-      "<bpmn:completionCondition>true</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>",
+});
+
+test("types a Multi-Instance Completion Condition against the named Boolean output item", () => {
+  const xml = readFileSync(
+    new URL(
+      "../../apps/server/examples/order-approval-with-parallel-reviews.bpmn",
+      import.meta.url,
     ),
-    "unsupported-element",
+    "utf8",
+  );
+  function condition(source: string) {
+    return xml.replace(
+      "</bpmn:multiInstanceLoopCharacteristics>",
+      '<bpmn:completionCondition xsi:type="bpmn:tFormalExpression">' +
+        source +
+        "</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>",
+    );
+  }
+  const result = importBpmn(condition("reviewVote = false"));
+  assert.equal(result.status, "valid", JSON.stringify(result.diagnostics));
+  const task = result.model.nodes.find(({ id }) => id === "reviewOrder");
+  assert.equal(task?.kind, "userTask");
+  assert.deepEqual(task.multiInstance?.completionCondition, {
+    source: "reviewVote = false",
+    language: EXPRESSION_LANGUAGE,
+  });
+  assert.ok(
+    result.model.requiredCapabilities.includes(
+      "multi-instance-completion-condition",
+    ),
+  );
+
+  for (const source of ["reviewVotes", "reviewKind", "12", "all(reviewVote)"])
+    assertInvalid(condition(source), "invalid-expression", "reviewOrder");
+  assertInvalid(
+    condition("true").replace(' name="reviewVote"', ""),
+    "invalid-multi-instance",
+    "reviewOrder",
+  );
+  assertInvalid(
+    condition("reviewVote").replace(
+      'id="localReviewVote" name="reviewVote" itemSubjectRef="ReviewVote"',
+      'id="localReviewVote" name="reviewVote" itemSubjectRef="ReviewKind"',
+    ),
+    "invalid-multi-instance",
+    "localReviewVote",
   );
 });
 

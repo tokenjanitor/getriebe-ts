@@ -1,12 +1,20 @@
 import type { InstanceIssue, ProcessInstance } from "./repository.ts";
 
 const prefix = "https://tokenjanitor.github.io/getriebe/problems/";
+export const completionConditionProblem =
+  "multi-instance-completion-condition-error";
+export const completionConditionProblemType =
+  prefix + completionConditionProblem;
+export const completionConditionProblemTitle =
+  "Multi-Instance completion condition evaluation failed";
+
 const workflowTitles: Readonly<Record<string, string>> = {
   [`${prefix}unhandled-bpmn-error`]: "Unhandled BPMN Error",
   [`${prefix}deadlock`]: "Workflow is blocked",
   [`${prefix}firing-rejected`]: "Workflow transition was not applied",
   [`${prefix}no-matching-route`]: "No exclusive branch matched",
   [`${prefix}condition-error`]: "Condition evaluation failed",
+  [completionConditionProblemType]: completionConditionProblemTitle,
   [`${prefix}invalid-decision-input`]: "Decision evaluation failed",
   [`${prefix}script-task-error`]: "Script evaluation failed",
   [`${prefix}invalid-call-input`]: "Invalid Call Activity input",
@@ -34,6 +42,7 @@ export function publicIssue(issue: InstanceIssue): InstanceIssue {
         : `${prefix}service-needs-attention`,
     title,
     ...((issue.type === `${prefix}unhandled-bpmn-error` ||
+      issue.type === completionConditionProblemType ||
       issue.type === `${prefix}invalid-multi-instance-input` ||
       issue.type === `${prefix}invalid-decision-input` ||
       issue.type === `${prefix}script-task-error`) &&

@@ -1,7 +1,7 @@
 import { findBpmnNode } from "@getriebe/bpmn";
 import { ValueError } from "@getriebe/process-values";
 import type { AssignmentError } from "@getriebe/resource";
-import { Data, Effect, Schema } from "effect";
+import { Clock, Data, Effect, Schema } from "effect";
 import type { Account, SessionActor } from "../auth/accounts.ts";
 import { resolveActor } from "../auth/identity.ts";
 import {
@@ -14,7 +14,15 @@ import {
   captureDataVersion,
   validateResult,
 } from "../instances/data.ts";
-import { driveInstance, loadModelExecution } from "../instances/execution.ts";
+import {
+  driveInstance,
+  loadModelExecution,
+  withdrawUserTask,
+} from "../instances/execution.ts";
+import {
+  completionConditionProblemTitle,
+  completionConditionProblemType,
+} from "../instances/issue-view.ts";
 import { saveProcessInstance } from "../instances/repository.ts";
 import {
   type StorageTransaction,
@@ -51,7 +59,7 @@ type Completion =
       readonly task: UserTask;
       readonly actor: Account;
     }
-  | { readonly status: "data-conflict" }
+  | { readonly status: "data-conflict" | "completion-condition-error" }
   | { readonly status: "invalid-task-recipient" };
 
 const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
@@ -134,6 +142,29 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
       vote = value;
     }
     const completed = workflow.completeActivity(before, task.activityId, vote);
+    if (completed.completionConditionError !== undefined) {
+      const at = new Date(yield* Clock.currentTimeMillis).toISOString();
+      yield* saveProcessInstance(tx, {
+        ...instance,
+        updatedAt: at,
+        issues: [
+          ...instance.issues.filter(
+            (issue) =>
+              issue.type !== completionConditionProblemType ||
+              issue.taskId !== task.id,
+          ),
+          {
+            type: completionConditionProblemType,
+            title: completionConditionProblemTitle,
+            detail: completed.completionConditionError.message,
+            bpmnElementId: node.id,
+            taskId: task.id,
+            lastOccurredAt: at,
+          },
+        ],
+      });
+      return { status: "completion-condition-error" } satisfies Completion;
+    }
     let changed = {
       ...instance,
       workflowSnapshot: completed.instance.snapshot(),
@@ -166,7 +197,18 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
           active.scopeExecutionId,
         );
     }
-    const progressed = yield* driveInstance(tx, changed, rootVersion).pipe(
+    const progressed = yield* driveInstance(
+      tx,
+      {
+        ...changed,
+        issues: changed.issues.filter(
+          (issue) =>
+            issue.type !== completionConditionProblemType ||
+            issue.taskId !== task.id,
+        ),
+      },
+      rootVersion,
+    ).pipe(
       Effect.catchIf(
         (error) => error instanceof RecipientResolutionError,
         (error) =>
@@ -181,6 +223,20 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
     if (progressed === undefined)
       return { status: "invalid-task-recipient" } satisfies Completion;
 
+    if (completed.multiInstanceCompletion !== undefined) {
+      for (const sibling of completed.multiInstanceCompletion
+        .withdrawnActivities)
+        yield* withdrawUserTask(
+          tx,
+          instance.id,
+          sibling,
+          {
+            reason: "completion_condition",
+            triggerActivityId: active.id,
+          },
+          progressed.updatedAt,
+        );
+    }
     const updated = yield* recordEvent(
       tx,
       {
@@ -196,6 +252,9 @@ const completeInTransaction = Effect.fn("Worklist.completeInTransaction")(
         event: "completed",
         origin: "user",
         actor: actorSnapshot(actor),
+        ...(completed.multiInstanceCompletion === undefined
+          ? {}
+          : { reason: "completion_condition" as const }),
         attemptId: attempt.id,
         result,
       },

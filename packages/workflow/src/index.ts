@@ -47,6 +47,7 @@ export { splitCalledElementId } from "./call.js";
 export type {
   ActivityLoop,
   MultiInstance,
+  MultiInstanceCompletionCondition,
   ParallelMultiInstance,
   SequenceFlow,
   WorkflowActivityKind,
@@ -347,6 +348,14 @@ export interface WorkflowAdvance {
   readonly activatedActivity?: WorkflowActivity;
   readonly activatedActivities?: readonly WorkflowActivity[];
   readonly completedActivity?: WorkflowActivity;
+  readonly multiInstanceCompletion?: {
+    readonly vote: boolean;
+    readonly withdrawnActivities: readonly WorkflowActivity[];
+  };
+  readonly completionConditionError?: {
+    readonly nodeId: string;
+    readonly message: string;
+  };
   readonly dataUpdates?: ProcessData;
   readonly decision?: WorkflowDecision;
   readonly script?: WorkflowScriptCompletion;
@@ -1272,10 +1281,28 @@ export class Workflow {
       const { roundId, index } = activity.multiInstance;
       const round = state.rounds.get(roundId);
       if (round === undefined) throw new WorkflowActivityError(id);
+      const condition = plan.completionCondition;
+      let conditionMet = false;
+      if (condition !== undefined) {
+        try {
+          conditionMet = evaluateCondition(condition.expression, {
+            [condition.outputItem]: { kind: "boolean", value: result },
+          });
+        } catch (cause) {
+          return {
+            instance,
+            completionConditionError: {
+              nodeId: plan.nodeId,
+              message: cause instanceof Error ? cause.message : String(cause),
+            },
+          };
+        }
+      }
       const votes = [...round.votes];
       votes[index] = result;
       const rounds = new Map(state.rounds);
-      if (!votes.every((vote) => typeof vote === "boolean")) {
+      const acceptedVotes = votes.filter((vote) => vote !== null);
+      if (!conditionMet && acceptedVotes.length !== votes.length) {
         rounds.set(roundId, { ...round, votes });
         const next = this.#newInstance({ ...state, rounds });
         return {
@@ -1301,10 +1328,21 @@ export class Workflow {
       return {
         ...fired,
         completedActivity: activity,
+        ...(conditionMet
+          ? {
+              multiInstanceCompletion: {
+                vote: result,
+                withdrawnActivities: this.#roundActivities(
+                  instance,
+                  roundId,
+                ).filter(({ id }) => id !== activity.id),
+              },
+            }
+          : {}),
         dataUpdates: {
           [plan.multiInstance.outputField]: {
             kind: "boolean-list",
-            value: Object.freeze(votes),
+            value: Object.freeze(acceptedVotes),
           },
         },
       };

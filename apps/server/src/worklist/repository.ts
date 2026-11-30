@@ -40,7 +40,12 @@ type EventContent = EventOrigin & {
     | "withdrawn"
     | "data_conflict"
     | "attempt_started";
-  readonly reason?: "manual" | "role_revoked" | "user_deactivated";
+  readonly reason?:
+    | "manual"
+    | "role_revoked"
+    | "user_deactivated"
+    | "completion_condition";
+  readonly triggerActivityId?: string;
   readonly recipient?: Person;
   readonly attemptId?: string;
   readonly result?: WireData;

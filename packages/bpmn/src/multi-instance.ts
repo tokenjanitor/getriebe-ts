@@ -4,6 +4,7 @@ import {
   fieldType,
   localRef,
   type ReadContext,
+  readExpression,
   readExpressionSource,
   readResource,
   type readTaskData,
@@ -184,6 +185,7 @@ export function readMultiInstance(
       "loopDataOutputRef",
       "inputDataItem",
       "outputDataItem",
+      "completionCondition",
       "documentation",
     ],
     context.issues,
@@ -198,7 +200,7 @@ export function readMultiInstance(
     error(
       context.issues,
       "unsupported-multi-instance",
-      "Multi-Instance User Tasks require completion of all items and role assignment through a Potential Owner",
+      "Multi-Instance User Tasks require behavior All and role assignment through a Potential Owner",
       loop,
     );
     return;
@@ -237,6 +239,29 @@ export function readMultiInstance(
     return;
   }
   if (inputItem === undefined || outputItem === undefined) return;
+  const conditions = named(loop, "completionCondition");
+  let completionCondition: BpmnMultiInstance["completionCondition"];
+  if (conditions.length > 0) {
+    const condition = singleton(loop, "completionCondition", context);
+    if (condition === undefined) return;
+    const outputElement = named(loop, "outputDataItem")[0];
+    if (outputElement === undefined || !attr(outputElement, "name")?.trim()) {
+      error(
+        context.issues,
+        "invalid-multi-instance",
+        "A Completion Condition requires a named Boolean outputDataItem",
+        task,
+      );
+      return;
+    }
+    completionCondition = readExpression(
+      condition,
+      { ...context, fields: { [outputItem]: "boolean" } },
+      "boolean",
+      task,
+    );
+    if (completionCondition === undefined) return;
+  }
   const role = readRole(task, inputItem, context);
   if (role === undefined) return;
   return {
@@ -244,6 +269,7 @@ export function readMultiInstance(
     outputCollection,
     inputItem,
     outputItem,
+    ...(completionCondition === undefined ? {} : { completionCondition }),
     ...(sequential ? { sequential: true } : {}),
     ...role,
   };

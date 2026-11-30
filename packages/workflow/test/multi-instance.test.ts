@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EXPRESSION_LANGUAGE } from "@getriebe/expressions";
 import { decodeProcessValue, type ProcessData } from "@getriebe/process-values";
 import {
   Workflow,
@@ -207,7 +208,7 @@ test.each([
     assert.deepEqual(final.instance.activities, []);
     const published: ProcessData = { ...input, ...final.dataUpdates };
     assert.deepEqual(final.dataUpdates, {
-      reviewVotes: { kind: "boolean-list", value: [false, true] },
+      reviewVotes: { kind: "boolean-list" as const, value: [false, true] },
     });
     const route = restarted.advance(final.instance, published);
     assert.deepEqual(
@@ -216,3 +217,62 @@ test.each([
     );
   },
 );
+
+test("a Completion Condition publishes only accepted votes in input order", () => {
+  const [start, review, ...remaining] = definition.nodes;
+  const workflow = new Workflow({
+    ...definition,
+    nodes: [
+      start,
+      {
+        ...review,
+        multiInstance: {
+          ...review.multiInstance,
+          roleByItem: {
+            ...review.multiInstance.roleByItem,
+            compliance: "compliance-reviewer",
+          },
+          completionCondition: {
+            source: "reviewVote = false",
+            language: EXPRESSION_LANGUAGE,
+            outputItem: "reviewVote",
+          },
+        },
+      },
+      ...remaining,
+    ],
+  });
+  const input = {
+    reviewKinds: {
+      kind: "string-list",
+      value: ["budget", "einkauf", "compliance"],
+    },
+  } as const satisfies ProcessData;
+  const entry = workflow.advance(workflow.start()).instance;
+  const active = workflow.advance(entry, input).instance;
+  const [budget, purchasing, compliance] = active.activities;
+  assert.ok(budget && purchasing && compliance);
+  const partial = workflow.completeActivity(active, compliance.id, true);
+  assert.equal(partial.dataUpdates, undefined);
+  const completed = workflow.completeActivity(
+    partial.instance,
+    budget.id,
+    false,
+  );
+  assert.deepEqual(completed.multiInstanceCompletion, {
+    vote: false,
+    withdrawnActivities: [purchasing],
+  });
+  assert.deepEqual(completed.dataUpdates, {
+    reviewVotes: { kind: "boolean-list" as const, value: [false, true] },
+  });
+  assert.throws(
+    () => workflow.completeActivity(completed.instance, purchasing.id, true),
+    WorkflowActivityError,
+  );
+  const published = { ...input, ...completed.dataUpdates };
+  const routed = workflow.advance(completed.instance, published).instance;
+  assert.deepEqual(workflow.advance(routed, published).instance.reachedEnds, [
+    "rework",
+  ]);
+});

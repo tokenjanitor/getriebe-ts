@@ -10,6 +10,15 @@ export const parallelReviewXml = readFileSync(
   "utf8",
 );
 
+export function parallelReviewWithCompletion(source = "reviewVote = false") {
+  return parallelReviewXml.replace(
+    "</bpmn:multiInstanceLoopCharacteristics>",
+    '<bpmn:completionCondition xsi:type="bpmn:tFormalExpression">' +
+      source +
+      "</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>",
+  );
+}
+
 const reviewRoles = {
   budget: "budget-reviewer",
   einkauf: "purchasing-reviewer",
@@ -102,6 +111,11 @@ export async function openReviewOrder(origin: string, id: string) {
       serviceTasks: { state: string; scopePath?: ScopePath }[];
       status: string;
       versionId: string;
+      issues: readonly {
+        type: string;
+        bpmnElementId?: string;
+        taskId?: string;
+      }[];
       decisionHistory?: readonly {
         readonly executionId: string;
         readonly bpmnElementId: string;
@@ -128,6 +142,7 @@ export async function openReviewOrder(origin: string, id: string) {
         items: {
           event: string;
           reason?: string;
+          triggerActivityId?: string;
           result?: object;
           attemptId?: string;
           scopePath?: ScopePath;

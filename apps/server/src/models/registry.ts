@@ -50,6 +50,7 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "parallel-multi-instance",
   "sequential-multi-instance",
   "multi-instance-fixed-role",
+  "multi-instance-completion-condition",
   "personal-assignment",
   "graph-loop",
   "activity-loop",

@@ -45,9 +45,14 @@ import {
   withdrawServiceActivity,
 } from "../services/repository.ts";
 import { prepareUserTask } from "../worklist/activation.ts";
-import { getTask, recordEvent } from "../worklist/repository.ts";
+import {
+  getTask,
+  recordEvent,
+  type TaskEvent,
+} from "../worklist/repository.ts";
 import { clearAssignmentIssue } from "./assignment-issues.ts";
 import { applyResult, canonicalData, subProcessPath } from "./data.ts";
+import { completionConditionProblemType } from "./issue-view.ts";
 import type {
   CallEvent,
   InstanceIssue,
@@ -158,6 +163,14 @@ function compileScope(
                 inputField: node.multiInstance.inputCollection.source,
                 outputField: node.multiInstance.outputCollection.target,
                 ...(node.multiInstance.sequential ? { sequential: true } : {}),
+                ...(node.multiInstance.completionCondition === undefined
+                  ? {}
+                  : {
+                      completionCondition: {
+                        ...node.multiInstance.completionCondition,
+                        outputItem: node.multiInstance.outputItem,
+                      },
+                    }),
                 ...(node.multiInstance.resourceId === undefined
                   ? { roleByItem: node.multiInstance.roleByItem }
                   : { resourceId: node.multiInstance.resourceId }),
@@ -366,6 +379,67 @@ function executionIssue(
   }
 }
 
+type TaskWithdrawalCause = Pick<
+  TaskEvent,
+  | "boundaryEventId"
+  | "dueAt"
+  | "errorEventId"
+  | "terminateEventId"
+  | "reason"
+  | "triggerActivityId"
+>;
+
+export const withdrawUserTask = Effect.fn("Instances.withdrawUserTask")(
+  function* (
+    tx: StorageTransaction,
+    instanceId: string,
+    activity: WorkflowActivity,
+    cause: TaskWithdrawalCause,
+    at: string,
+  ) {
+    const id = yield* tx.get(
+      "user-task-activations",
+      `${instanceId}:${activity.id}`,
+    );
+    if (id === undefined) return;
+    if (typeof id !== "string")
+      throw new TypeError("Invalid User Task activation index");
+    const task = yield* getTask(tx, id);
+    if (task === undefined)
+      throw new TypeError("Missing User Task for activation");
+    if (task.state !== "open") return;
+    const attempt = task.attempts.find(({ state }) => state === "current");
+    const { conflictedAttemptId: _old, ...withdrawn } = task;
+    yield* recordEvent(
+      tx,
+      {
+        ...withdrawn,
+        state: "withdrawn",
+        attempts: task.attempts.map((previous) =>
+          previous.state === "current"
+            ? { ...previous, state: "withdrawn" }
+            : previous,
+        ),
+      },
+      {
+        event: "withdrawn",
+        origin: "system",
+        taskId: id,
+        activityId: activity.id,
+        ...cause,
+        ...(attempt === undefined ? {} : { attemptId: attempt.id }),
+      },
+      at,
+    );
+    if (
+      (activity.dueAt !== undefined || activity.reminderAt !== undefined) &&
+      tx.timers !== undefined
+    )
+      yield* tx.timers.remove(instanceId, activity.id);
+    yield* clearAssignmentIssue(tx, instanceId, { kind: "user-task", id });
+  },
+);
+
 const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
   tx: StorageTransaction,
   instanceId: string,
@@ -424,46 +498,7 @@ const withdrawScopeWork = Effect.fn("Instances.withdrawScopeWork")(function* (
         });
       continue;
     }
-    const id = yield* tx.get(
-      "user-task-activations",
-      `${instanceId}:${activity.id}`,
-    );
-    if (id === undefined) continue;
-    if (typeof id !== "string")
-      throw new TypeError("Invalid User Task activation index");
-    const task = yield* getTask(tx, id);
-    if (task === undefined)
-      throw new TypeError("Missing User Task for activation");
-    if (task.state !== "open") continue;
-    const attempt = task.attempts.find(({ state }) => state === "current");
-    const { conflictedAttemptId: _old, ...withdrawn } = task;
-    yield* recordEvent(
-      tx,
-      {
-        ...withdrawn,
-        state: "withdrawn",
-        attempts: task.attempts.map((previous) =>
-          previous.state === "current"
-            ? { ...previous, state: "withdrawn" }
-            : previous,
-        ),
-      },
-      {
-        event: "withdrawn",
-        origin: "system",
-        taskId: id,
-        activityId: activity.id,
-        ...cause,
-        ...(attempt === undefined ? {} : { attemptId: attempt.id }),
-      },
-      at,
-    );
-    if (
-      (activity.dueAt !== undefined || activity.reminderAt !== undefined) &&
-      tx.timers !== undefined
-    )
-      yield* tx.timers.remove(instanceId, activity.id);
-    yield* clearAssignmentIssue(tx, instanceId, { kind: "user-task", id });
+    yield* withdrawUserTask(tx, instanceId, activity, cause, at);
   }
 });
 
@@ -766,7 +801,18 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       );
   }
 
-  const dispatchIssues: ProcessInstance["issues"][number][] = [];
+  const completionIssues: InstanceIssue[] = [];
+  for (const issue of current.issues) {
+    if (
+      issue.type !== completionConditionProblemType ||
+      issue.taskId === undefined
+    )
+      continue;
+    const task = yield* getTask(tx, issue.taskId);
+    if (task !== undefined && userTasks.has(task.activityId))
+      completionIssues.push(issue);
+  }
+  const dispatchIssues: InstanceIssue[] = [];
   for (const activity of instance.activities) {
     if (activity.kind !== "sendTask") continue;
     const { node, version: definingVersion } = findElement(activity.nodeId);
@@ -826,6 +872,7 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
           : "active",
     workflowSnapshot: instance.snapshot(),
     issues: [
+      ...completionIssues,
       ...dispatchIssues,
       ...(instance.failure === undefined
         ? []

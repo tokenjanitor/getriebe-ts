@@ -139,6 +139,7 @@ export type BpmnMultiInstance = {
   readonly outputCollection: BpmnDataOutput;
   readonly inputItem: string;
   readonly outputItem: string;
+  readonly completionCondition?: BpmnExpression;
   readonly sequential?: true;
 } & (
   | { readonly resourceId: string; readonly roleByItem?: never }
@@ -252,6 +253,7 @@ export type BpmnCapability =
   | "parallel-multi-instance"
   | "sequential-multi-instance"
   | "multi-instance-fixed-role"
+  | "multi-instance-completion-condition"
   | "personal-assignment"
   | "service-task"
   | "service-operation"

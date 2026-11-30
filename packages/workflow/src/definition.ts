@@ -38,14 +38,20 @@ export type WorkflowActivityKind =
 export interface ParallelMultiInstance {
   readonly inputField: string;
   readonly outputField: string;
+  readonly completionCondition?: MultiInstanceCompletionCondition;
   readonly sequential?: false;
   readonly resourceId?: never;
   readonly roleByItem: Readonly<Record<string, string>>;
 }
 
+export interface MultiInstanceCompletionCondition extends WorkflowExpression {
+  readonly outputItem: string;
+}
+
 export type MultiInstance = {
   readonly inputField: string;
   readonly outputField: string;
+  readonly completionCondition?: MultiInstanceCompletionCondition;
   readonly sequential?: boolean;
 } & (
   | { readonly resourceId: string; readonly roleByItem?: never }
@@ -228,6 +234,10 @@ interface ActivityPlan {
   readonly requiredInputs: readonly string[];
   readonly multiInstance?: MultiInstance;
   readonly roundInputFields?: Readonly<Record<string, ValueKind>>;
+  readonly completionCondition?: {
+    readonly outputItem: string;
+    readonly expression: CompiledExpression;
+  };
   readonly timer?: TimerPlan;
   readonly serviceErrors?: {
     readonly codes: ReadonlySet<string>;
@@ -902,6 +912,13 @@ function compileScope(
     const requiredInputs = Array.from(new Set(node.requiredInputs));
     const multiInstance = node.multiInstance;
     const roundInputFields = new Map<string, ValueKind>();
+    const completion = multiInstance?.completionCondition;
+    if (completion !== undefined && !completion.outputItem.trim())
+      throw new WorkflowDefinitionError(
+        "invalid-multi-instance",
+        "A Completion Condition requires a named Boolean output item",
+        node.id,
+      );
     if (multiInstance?.sequential) {
       for (const field of requiredInputs) {
         if (field === multiInstance.inputField) continue;
@@ -931,6 +948,16 @@ function compileScope(
             serviceErrors: {
               codes: new Set(node.errorCodes),
               handlers: errorHandlerTransitions(node.id, place),
+            },
+          }),
+      ...(completion === undefined
+        ? {}
+        : {
+            completionCondition: {
+              outputItem: completion.outputItem,
+              expression: condition(completion, node.id, {
+                [completion.outputItem]: "boolean",
+              }),
             },
           }),
       ...(multiInstance?.sequential
@@ -980,11 +1007,12 @@ function compileScope(
   function condition(
     expression: WorkflowExpression,
     id: string,
+    conditionFields = fields,
   ): CompiledExpression {
     try {
       return compileExpression({
         ...expression,
-        fields,
+        fields: conditionFields,
         expectedKind: "boolean",
       });
     } catch (cause) {

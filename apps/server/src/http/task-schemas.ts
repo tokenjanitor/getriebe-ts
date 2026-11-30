@@ -100,8 +100,14 @@ const taskEventFields = {
     "attempt_started",
   ]),
   reason: Schema.optionalKey(
-    Schema.Literals(["manual", "role_revoked", "user_deactivated"]),
+    Schema.Literals([
+      "manual",
+      "role_revoked",
+      "user_deactivated",
+      "completion_condition",
+    ]),
   ),
+  triggerActivityId: Schema.optionalKey(Schema.String),
   recipient: Schema.optionalKey(person),
   attemptId: Schema.optionalKey(Schema.String),
   dueAt: Schema.optionalKey(Schema.String),
