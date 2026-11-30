@@ -12,43 +12,30 @@ name: Container image
         description: Publish the image to GitHub Container Registry
         type: boolean
         default: false
+      latest:
+        description: Update latest if this is still the current main commit
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    name: Check Docker build
-    if: ${{ github.event_name == 'push' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          DOCKER_BUILD_RECORD_UPLOAD: "false"
-        with:
-          context: .
-          file: apps/server/Dockerfile
-          platforms: linux/amd64
-          outputs: type=cacheonly
-
   image:
     name: Build container image
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      PUBLISH_IMAGE: ${{ github.event_name == 'push' || inputs.publish }}
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
     steps:
       - name: Require main for publishing
-        if: ${{ inputs.publish && github.ref != 'refs/heads/main' }}
+        if: ${{ env.PUBLISH_IMAGE == 'true' && github.ref != 'refs/heads/main' }}
         run: |
           echo "::error::Run this workflow on main to publish."
           exit 1
@@ -84,7 +71,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: ${{ inputs.publish }}
+        if: ${{ env.PUBLISH_IMAGE == 'true' }}
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -98,15 +85,15 @@ jobs:
           context: .
           file: apps/server/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: ${{ inputs.publish }}
-          outputs: ${{ !inputs.publish && format('type=oci,dest={0}/image.tar', runner.temp) || '' }}
+          push: ${{ env.PUBLISH_IMAGE == 'true' }}
+          outputs: ${{ env.PUBLISH_IMAGE != 'true' && format('type=oci,dest={0}/image.tar', runner.temp) || '' }}
           tags: ${{ steps.image.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !inputs.publish }}
+        if: ${{ env.PUBLISH_IMAGE != 'true' }}
         with:
           name: image-${{ github.sha }}
           path: ${{ runner.temp }}/image.tar
@@ -115,9 +102,42 @@ jobs:
           retention-days: 7
 
       - name: Record published image
-        if: ${{ inputs.publish }}
+        if: ${{ env.PUBLISH_IMAGE == 'true' }}
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           printf 'Published image: `%s@%s`\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  latest:
+    name: Update the latest tag
+    needs: image
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (inputs.publish && inputs.latest)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: container-image-latest
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the current main image as latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
+            echo "Skipping latest because main has advanced to $main_sha."
+            exit 0
+          fi
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          printf 'Updated `%s:latest` to `%s`.\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
