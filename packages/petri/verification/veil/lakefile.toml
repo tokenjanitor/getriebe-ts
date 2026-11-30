@@ -1,0 +1,6 @@
+name = "getriebe_petri_verification"
+
+[[require]]
+name = "veil"
+git = "https://github.com/verse-lab/veil.git"
+rev = "v4.35.0"
