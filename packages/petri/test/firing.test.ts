@@ -200,19 +200,69 @@ test("rejects malformed definitions, foreign markings and exhausted allocation",
 });
 
 test("the allocation limit allows the final safe counter advance and then rejects production", () => {
-  const empty = net.initialMarking().snapshot();
-  const before = net.restoreMarking({
-    ...empty,
-    nextTokenId: Number.MAX_SAFE_INTEGER - 1,
+  const multiOutput = new PetriNet({
+    places: ["left", "right"],
+    transitions: [
+      {
+        id: "source",
+        inputs: [],
+        outputs: [{ place: "right", weight: 2 }, { place: "left" }],
+      },
+    ],
   });
-  const result = net.fire(before, "source");
+  const limit = Number.MAX_SAFE_INTEGER;
+  const before = multiOutput.restoreMarking({
+    ...multiOutput.initialMarking().snapshot(),
+    nextTokenId: limit - 3,
+  });
+  const result = multiOutput.fire(before, "source");
   assert.equal(result.status, "fired");
   assert.deepEqual(result.produced, [
-    { place: "incoming", tokens: [Number.MAX_SAFE_INTEGER - 1] },
+    { place: "right", tokens: [limit - 3, limit - 2] },
+    { place: "left", tokens: [limit - 1] },
   ]);
-  assert.equal(result.marking.nextTokenId, Number.MAX_SAFE_INTEGER);
-  assert.deepEqual(net.fire(result.marking, "source"), {
+  const expected = {
+    nextTokenId: limit,
+    places: [
+      { place: "left", tokens: [limit - 1] },
+      { place: "right", tokens: [limit - 3, limit - 2] },
+    ],
+  };
+  assert.deepEqual(result.marking.snapshot(), expected);
+  assert.deepEqual(multiOutput.fire(result.marking, "source"), {
     status: "rejected",
     reason: "capacity",
   });
+  assert.deepEqual(result.marking.snapshot(), expected);
+});
+
+test("live capacity allows replacement at the limit and rejects growth", () => {
+  const full = new PetriNet({
+    places: ["bulk", "loop"],
+    transitions: [
+      {
+        id: "replace",
+        inputs: [{ place: "loop" }],
+        outputs: [{ place: "loop" }],
+      },
+      { id: "grow", inputs: [], outputs: [{ place: "loop" }] },
+    ],
+  });
+  const before = full.initialMarking([
+    { place: "bulk", count: maxLiveTokens - 1 },
+    { place: "loop", count: 1 },
+  ]);
+  const snapshot = structuredClone(before.snapshot());
+  const replaced = full.fire(before, "replace");
+  assert.equal(replaced.status, "fired");
+  assert.equal(replaced.marking.size, maxLiveTokens);
+  assert.deepEqual(replaced.marking.tokens("loop"), [maxLiveTokens]);
+  assert.deepEqual(replaced.marking.tokens("bulk"), snapshot.places[0]?.tokens);
+  assert.deepEqual(before.snapshot(), snapshot);
+
+  assert.deepEqual(full.fire(before, "grow"), {
+    status: "rejected",
+    reason: "capacity",
+  });
+  assert.deepEqual(before.snapshot(), snapshot);
 });

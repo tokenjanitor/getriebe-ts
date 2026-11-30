@@ -24,9 +24,10 @@ const directory = mkdtempSync(
   join(packageDirectory, "node_modules", ".lemma-"),
 );
 const config = join(packageDirectory, `${basename(directory)}.json`);
-const target = fileURLToPath(
-  new URL("../src/token-allocation.ts", import.meta.url),
-);
+const targets = [
+  { file: "token-allocation.ts", verified: 2 },
+  { file: "firing-tokens.ts", verified: 3 },
+];
 try {
   writeFileSync(
     config,
@@ -35,16 +36,20 @@ try {
       "run-log": false,
     }),
   );
-  const output = execFileSync(
-    "lsc",
-    ["check", "--backend=dafny", `--config=${config}`, target],
-    { encoding: "utf8" },
-  );
-  assert.match(
-    output,
-    /^Dafny program verifier finished with 2 verified, 0 errors\r?$/m,
-  );
-  console.log(output.trimEnd());
+  for (const { file, verified } of targets) {
+    const target = join(packageDirectory, "src", file);
+    const output = execFileSync(
+      "lsc",
+      ["check", "--backend=dafny", `--config=${config}`, target],
+      { encoding: "utf8" },
+    );
+    console.log(output.trimEnd());
+    const summary = `Dafny program verifier finished with ${verified} verified, 0 errors`;
+    assert.ok(
+      output.split(/\r?\n/).includes(summary),
+      `Expected Dafny to verify all ${verified} items in ${file}`,
+    );
+  }
 } finally {
   rmSync(config, { force: true });
   rmSync(directory, { recursive: true, force: true });

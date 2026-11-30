@@ -1,3 +1,4 @@
+import { allocateTokenIds, updatePlaceTokens } from "./firing-tokens.js";
 import { planTokenAllocation } from "./token-allocation.js";
 
 export type PlaceId = string;
@@ -61,6 +62,7 @@ interface Transition {
 
 export const maxLiveTokens = 100_000;
 const noTokens: readonly TokenId[] = Object.freeze([]);
+const noRemovals: ReadonlySet<TokenId> = new Set();
 const ownerOf = new WeakMap<Marking, PetriNet>();
 
 class Marking {
@@ -142,10 +144,6 @@ function collectArcs(
     return { place, weight };
   });
   return { arcs: weightedArcs, count };
-}
-
-function allocate(first: TokenId, count: number): readonly TokenId[] {
-  return Array.from({ length: count }, (_, index) => first + index);
 }
 
 function enabled(marking: Marking, transition: Transition): boolean {
@@ -234,7 +232,7 @@ export class PetriNet {
     let nextTokenId = 0;
     const places = Array.from(this.#places, (place) => {
       const count = byPlace.get(place) ?? 0;
-      const tokens = allocate(nextTokenId, count);
+      const tokens = allocateTokenIds(nextTokenId, count);
       nextTokenId += count;
       return { place, tokens };
     });
@@ -332,7 +330,7 @@ export class PetriNet {
 
     let first = marking.nextTokenId;
     const produced = transition.outputs.map(({ place, weight }) => {
-      const tokens = allocate(first, weight);
+      const tokens = allocateTokenIds(first, weight);
       first += weight;
       return { place, tokens };
     });
@@ -344,12 +342,11 @@ export class PetriNet {
     );
     const places = Array.from(this.#places, (place) => ({
       place,
-      tokens: [
-        ...marking
-          .tokens(place)
-          .filter((token) => !removals.get(place)?.has(token)),
-        ...(additions.get(place) ?? noTokens),
-      ],
+      tokens: updatePlaceTokens(
+        marking.tokens(place),
+        removals.get(place) ?? noRemovals,
+        additions.get(place) ?? noTokens,
+      ),
     }));
     return {
       status: "fired",
