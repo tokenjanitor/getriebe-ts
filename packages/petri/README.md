@@ -34,9 +34,14 @@ if (result.status === "fired") {
 
 From the installed workspace, run `pnpm check` for the tests and `pnpm --filter @getriebe/petri verify:firing` for the executable model and trace comparison. The latter requires [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0) on `PATH` (for example, `npm install --global @informalsystems/quint@0.35.0`). The driver checks the version and uses the Rust simulator with a fixed seed.
 
-The Quint model uses one fixed net with two initial input tokens, a weighted split, a join, and independent sink transitions. Each step attempts a firing atomically. On 500 sampled traces of 12 attempts each, the model checked disjoint live token IDs, fresh allocation above the prior next ID, and preservation of the entire marking on rejected attempts. The driver replayed 100 exported traces through the TypeScript package and compared enablement, outcome and every marking. The exported traces include all five firings, rejected attempts and one branch ending while its sibling still holds a token.
+Each model samples atomic firing attempts with seed 42. The replay checks enablement, the outcome and reason, and the exact marking after each attempt. It also checks preservation of the input marking. A mismatch identifies the model, exported trace and step.
 
-This evidence is sampled simulation and conformance testing for the modeled net. Unit tests separately exercise explicit bindings, snapshot validation and roundtrips, source transitions and allocation bounds. Exhaustive checks for arbitrary net definitions, workflow soundness and persistence guarantees require separate evidence.
+| Model | Simulation | TypeScript replay |
+| --- | --- | --- |
+| `firing.qnt` covers a weighted split, join and independent sinks with two initial tokens. | 500 traces of 12 attempts check disjoint live IDs, fresh allocation and preservation on rejection. | 100 traces and 1,200 attempts cover all five firings, disabled attempts and one branch ending while another remains active. |
+| `firing_self_loop.qnt` starts with `{3, 7}` and attempts explicit one-token bindings on a shared input and output place. | 50 traces of 6 attempts check the token balance, exact replacement and preservation on invalid binding. | 20 traces and 120 attempts include binding `7` to reach `{3, 8}` and rejecting the absent ID `6` while the transition is enabled. |
+
+The results concern the sampled and replayed attempts on these fixed nets. The self-loop uses small IDs and stays within both capacity limits. Unit tests separately exercise snapshot validation and roundtrips, source transitions and allocation bounds.
 
 ### Checked token allocation and place updates
 
