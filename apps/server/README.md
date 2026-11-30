@@ -563,6 +563,26 @@ while the original handler
 returns, checks that the original attempt remains unknown, and then checks
 that the retry's result advances the workflow.
 
+## Message and timer verification
+
+With [Quint 0.35.0](https://github.com/quint-co/quint/releases/tag/v0.35.0) on
+`PATH`, run `pnpm --filter @getriebe/server verify:message-timer` from the
+workspace root. The two fixed scenarios use the
+[Quint model](verification/message_timer.qnt) for an active message wait
+with one exchange and one valid reply identity. Time has two phases, before
+the deadline and at or after it.
+
+In the first scenario a timer attempt before the deadline leaves the wait
+open. The reply commits when the timer is due, and a later timer attempt
+leaves the reply as the only continuation. In the second scenario the timer
+commits first. The reply is recorded as late, and replaying the same delivery
+preserves both the late receipt and the single timer continuation.
+
+The model records the winner, the reply receipt and workflow continuation
+separately. It assumes the relevant updates commit atomically. The two
+scenarios check these schedules in the model. Recovery, commit
+acknowledgements and the Effect database adapters are outside this check.
+
 ## Local server tests
 
 From the repository root:
