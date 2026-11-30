@@ -40,8 +40,9 @@ Each model samples atomic firing attempts with seed 42. The replay checks enable
 | --- | --- | --- |
 | `firing.qnt` covers a weighted split, join and independent sinks with two initial tokens. | 500 traces of 12 attempts check disjoint live IDs, fresh allocation and preservation on rejection. | 100 traces and 1,200 attempts cover all five firings, disabled attempts and one branch ending while another remains active. |
 | `firing_self_loop.qnt` starts with `{3, 7}` and attempts explicit one-token bindings on a shared input and output place. | 50 traces of 6 attempts check the token balance, exact replacement and preservation on invalid binding. | 20 traces and 120 attempts include binding `7` to reach `{3, 8}` and rejecting the absent ID `6` while the transition is enabled. |
+| `firing_weighted_join.qnt` joins two tokens from the left and one from the right to produce two tokens. | 50 traces of 6 attempts check the arc weights, fresh output interval and preservation on rejection. | 20 traces and 120 attempts include two explicit selections, a duplicate ID rejected while enabled and a disabled attempt after consumption. |
 
-The results concern the sampled and replayed attempts on these fixed nets. The self-loop uses small IDs and stays within both capacity limits. Unit tests separately exercise snapshot validation and roundtrips, source transitions and allocation bounds.
+The results concern the sampled and replayed attempts on these fixed nets. The two explicit-binding models use small IDs and stay within both capacity limits. Unit tests separately exercise snapshot validation and roundtrips, source transitions and allocation bounds.
 
 ### Checked token allocation and place updates
 

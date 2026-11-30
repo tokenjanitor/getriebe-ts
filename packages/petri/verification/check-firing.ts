@@ -23,7 +23,6 @@ interface ReplayScenario {
   readonly model: string;
   readonly definition: NetDefinition;
   readonly initial: (net: PetriNet) => Marking;
-  readonly bindingPlace?: string;
   readonly samples: number;
   readonly steps: number;
   readonly traces: number;
@@ -87,7 +86,6 @@ const scenarios: readonly ReplayScenario[] = [
         nextTokenId: 8,
         places: [{ place: "loop", tokens: [3, 7] }],
       }),
-    bindingPlace: "loop",
     samples: 50,
     steps: 6,
     traces: 20,
@@ -96,6 +94,33 @@ const scenarios: readonly ReplayScenario[] = [
       before.nextTokenId === 8 && binding?.[0]?.tokens[0] === 7
         ? "replaces 7 with 8 from {3, 7}"
         : undefined,
+  },
+  {
+    model: "firing_weighted_join",
+    definition: {
+      places: ["left", "right", "joined"],
+      transitions: [
+        {
+          id: "join",
+          inputs: [{ place: "left", weight: 2 }, { place: "right" }],
+          outputs: [{ place: "joined", weight: 2 }],
+        },
+      ],
+    },
+    initial: (net) =>
+      net.restoreMarking({
+        nextTokenId: 8,
+        places: [
+          { place: "left", tokens: [2, 4, 6] },
+          { place: "right", tokens: [7] },
+          { place: "joined", tokens: [] },
+        ],
+      }),
+    samples: 50,
+    steps: 6,
+    traces: 20,
+    coverage: ["join", "invalid-binding", "disabled", "keeps 2", "keeps 4"],
+    observation: ({ after }) => `keeps ${after.tokens("left")[0]}`,
   },
 ];
 
@@ -128,6 +153,18 @@ function itfMarking(
       return { place, tokens: tokens.map(itfInteger).sort((a, b) => a - b) };
     }),
   };
+}
+
+function itfBinding(value: unknown): readonly PlaceTokens[] | undefined {
+  if (value === undefined) return undefined;
+  assert.ok(Array.isArray(value), "Expected explicit binding groups");
+  const groups: readonly unknown[] = value;
+  return groups.map((group) => {
+    const { place, tokens } = record(group);
+    assert.ok(typeof place === "string" && Array.isArray(tokens));
+    const ids: readonly unknown[] = tokens;
+    return { place, tokens: ids.map(itfInteger) };
+  });
 }
 
 function replay(
@@ -175,16 +212,9 @@ function replay(
       `${context}: input marking differs`,
     );
 
-    const binding =
-      scenario.bindingPlace === undefined
-        ? undefined
-        : [
-            {
-              place: scenario.bindingPlace,
-              tokens: [itfInteger(state.binding)],
-            },
-          ];
+    const binding = itfBinding(state.binding);
     const enabled = binding === undefined ? accepted : state.enabled;
+    assert.ok(typeof enabled === "boolean", `${context}: malformed enablement`);
     assert.equal(
       net.isEnabled(before, attempt),
       enabled,
