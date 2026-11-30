@@ -53,24 +53,21 @@
     </bpmn:userTask>
     <bpmn:subProcess id="confirmationScope" name="Await order confirmation">
       <bpmn:startEvent id="confirmationStarted" />
-      <bpmn:parallelGateway id="confirmationSplit" gatewayDirection="Diverging" />
       <bpmn:userTask id="confirmOrder" name="Confirm order">
         <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
       </bpmn:userTask>
       <bpmn:endEvent id="confirmationCompleted">
         <bpmn:terminateEventDefinition />
       </bpmn:endEvent>
-      <bpmn:intermediateCatchEvent id="confirmationReminder" name="Wait 30 seconds">
+      <bpmn:boundaryEvent id="confirmationReminder" name="Reminder after 30 seconds" attachedToRef="confirmOrder" cancelActivity="false">
         <bpmn:timerEventDefinition>
           <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">"PT30S"</bpmn:timeDuration>
         </bpmn:timerEventDefinition>
-      </bpmn:intermediateCatchEvent>
+      </bpmn:boundaryEvent>
       <bpmn:serviceTask id="sendConfirmationReminder" name="Send confirmation reminder" getriebe:handler="send-confirmation-reminder" />
       <bpmn:endEvent id="reminderCompleted" />
-      <bpmn:sequenceFlow id="splitConfirmation" sourceRef="confirmationStarted" targetRef="confirmationSplit" />
-      <bpmn:sequenceFlow id="openConfirmation" sourceRef="confirmationSplit" targetRef="confirmOrder" />
+      <bpmn:sequenceFlow id="openConfirmation" sourceRef="confirmationStarted" targetRef="confirmOrder" />
       <bpmn:sequenceFlow id="finishConfirmation" sourceRef="confirmOrder" targetRef="confirmationCompleted" />
-      <bpmn:sequenceFlow id="waitForReminder" sourceRef="confirmationSplit" targetRef="confirmationReminder" />
       <bpmn:sequenceFlow id="startReminder" sourceRef="confirmationReminder" targetRef="sendConfirmationReminder" />
       <bpmn:sequenceFlow id="finishReminder" sourceRef="sendConfirmationReminder" targetRef="reminderCompleted" />
     </bpmn:subProcess>
@@ -104,11 +101,10 @@
       <bpmndi:BPMNShape id="reviewRoundShape" bpmnElement="reviewRound"><dc:Bounds x="207" y="121" width="133" height="78" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="reviewDecisionShape" bpmnElement="reviewDecision" isMarkerVisible="true"><dc:Bounds x="374" y="135" width="50" height="50" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="confirmationScopeShape" bpmnElement="confirmationScope" isExpanded="true"><dc:Bounds x="463" y="53" width="550" height="278" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="confirmationStartedShape" bpmnElement="confirmationStarted"><dc:Bounds x="490" y="142" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="confirmationSplitShape" bpmnElement="confirmationSplit" isMarkerVisible="true"><dc:Bounds x="558" y="135" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationStartedShape" bpmnElement="confirmationStarted"><dc:Bounds x="490" y="105" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="confirmOrderShape" bpmnElement="confirmOrder"><dc:Bounds x="647" y="92" width="120" height="62" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="confirmationCompletedShape" bpmnElement="confirmationCompleted"><dc:Bounds x="926" y="105" width="36" height="36" /></bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="confirmationReminderShape" bpmnElement="confirmationReminder"><dc:Bounds x="642" y="238" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationReminderShape" bpmnElement="confirmationReminder"><dc:Bounds x="689" y="136" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="sendConfirmationReminderShape" bpmnElement="sendConfirmationReminder"><dc:Bounds x="734" y="223" width="149" height="66" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="reminderCompletedShape" bpmnElement="reminderCompleted"><dc:Bounds x="926" y="238" width="36" height="36" /></bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="confirmationDeadlineShape" bpmnElement="confirmationDeadline"><dc:Bounds x="898" y="313" width="36" height="36" /></bpmndi:BPMNShape>
@@ -122,11 +118,9 @@
       <bpmndi:BPMNEdge id="allApprovedEdge" bpmnElement="allApproved"><di:waypoint x="424" y="160" /><di:waypoint x="463" y="160" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="requiresRevisionEdge" bpmnElement="requiresRevision"><di:waypoint x="399" y="185" /><di:waypoint x="399" y="282" /><di:waypoint x="329" y="282" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="resubmitEdge" bpmnElement="resubmit"><di:waypoint x="211" y="282" /><di:waypoint x="151" y="282" /><di:waypoint x="151" y="185" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="splitConfirmationEdge" bpmnElement="splitConfirmation"><di:waypoint x="526" y="160" /><di:waypoint x="558" y="160" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="openConfirmationEdge" bpmnElement="openConfirmation"><di:waypoint x="583" y="135" /><di:waypoint x="583" y="123" /><di:waypoint x="647" y="123" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="openConfirmationEdge" bpmnElement="openConfirmation"><di:waypoint x="526" y="123" /><di:waypoint x="647" y="123" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="finishConfirmationEdge" bpmnElement="finishConfirmation"><di:waypoint x="767" y="123" /><di:waypoint x="926" y="123" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="waitForReminderEdge" bpmnElement="waitForReminder"><di:waypoint x="583" y="185" /><di:waypoint x="583" y="256" /><di:waypoint x="642" y="256" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="startReminderEdge" bpmnElement="startReminder"><di:waypoint x="678" y="256" /><di:waypoint x="734" y="256" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="startReminderEdge" bpmnElement="startReminder"><di:waypoint x="707" y="172" /><di:waypoint x="707" y="256" /><di:waypoint x="734" y="256" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="finishReminderEdge" bpmnElement="finishReminder"><di:waypoint x="883" y="256" /><di:waypoint x="926" y="256" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="confirmRegularEdge" bpmnElement="confirmRegular"><di:waypoint x="1013" y="160" /><di:waypoint x="1169" y="160" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="confirmTimeoutEdge" bpmnElement="confirmTimeout"><di:waypoint x="916" y="349" /><di:waypoint x="916" y="415" /><di:waypoint x="1011" y="415" /></bpmndi:BPMNEdge>
