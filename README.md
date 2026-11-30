@@ -76,6 +76,20 @@ and the instance exposes a `callHistory` with start, return and withdrawal
 events under the caller's public instance ID. Validation includes
 `behaviorTargetVersionIds` and the check limits used to explore the bound chain.
 
+## Sequential order review example
+
+Run `pnpm example:sequential-order` with the workspace dependencies
+installed. The command opens an isolated Effect server, deploys
+[the order model](apps/server/examples/order-approval-with-sequential-reviews.bpmn)
+and starts order `PO-17`. Open the printed Worklist URL and sign in as
+`purchasing-1` or `purchasing-2`, using the username as the password.
+
+Claim and open the current task. Accept `Pos-10`, reject `Pos-20`, and
+accept `Pos-30`. Only the current position appears in the Worklist. A
+different purchasing account can claim the next position. After the
+last vote, sign in as `requester` to see the single `reviseOrder` task.
+The process instance contains `reviewVotes: [true, false, true]`.
+
 ## BPMN Error example
 
 Run `pnpm example:order-revision` with the workspace dependencies installed.
