@@ -45,6 +45,39 @@ test("weighted firing consumes the selected tokens and leaves independent branch
   ]);
 });
 
+test("a self-loop replaces exactly the bound token without changing the input marking", () => {
+  const loop = new PetriNet({
+    places: ["loop"],
+    transitions: [
+      { id: "fire", inputs: [{ place: "loop" }], outputs: [{ place: "loop" }] },
+    ],
+  });
+  const snapshot = {
+    nextTokenId: 8,
+    places: [{ place: "loop", tokens: [3, 7] }],
+  };
+  const before = loop.restoreMarking(structuredClone(snapshot));
+
+  const fired = loop.fire(before, "fire", [{ place: "loop", tokens: [7] }]);
+  assert.equal(fired.status, "fired");
+  assert.deepEqual(fired.marking.snapshot(), {
+    nextTokenId: 9,
+    places: [{ place: "loop", tokens: [3, 8] }],
+  });
+  assert.deepEqual(fired.consumed, [{ place: "loop", tokens: [7] }]);
+  assert.deepEqual(fired.produced, [{ place: "loop", tokens: [8] }]);
+  assert.deepEqual(before.snapshot(), snapshot);
+
+  assert.deepEqual(
+    loop.fire(before, "fire", [{ place: "loop", tokens: [6] }]),
+    {
+      status: "rejected",
+      reason: "invalid-binding",
+    },
+  );
+  assert.deepEqual(before.snapshot(), snapshot);
+});
+
 test("rejects disabled, unknown and invalid bindings without changing the supplied marking", () => {
   const before = net.initialMarking([{ place: "incoming", count: 2 }]);
   const snapshot = before.snapshot();
