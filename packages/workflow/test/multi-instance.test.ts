@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ProcessData } from "@getriebe/process-values";
+import { decodeProcessValue, type ProcessData } from "@getriebe/process-values";
 import {
   Workflow,
   WorkflowActivityError,
@@ -138,3 +138,81 @@ test("checks the entire input before activating any part of a round", () => {
     );
   }
 });
+
+test.each([
+  { resourceId: "purchasing-reviewer" },
+  { roleByItem: { budget: "budget-reviewer", einkauf: "purchasing-reviewer" } },
+] as const)(
+  "sequential members use one input snapshot with $resourceId$roleByItem",
+  (role) => {
+    const [start, review, ...remaining] = definition.nodes;
+    const sequential = {
+      ...definition,
+      fields: { ...definition.fields, orderNumber: "string", quantity: "long" },
+      nodes: [
+        start,
+        {
+          ...review,
+          requiredInputs: ["orderNumber", "quantity"],
+          multiInstance: {
+            inputField: "reviewKinds",
+            outputField: "reviewVotes",
+            sequential: true,
+            ...role,
+          },
+        },
+        ...remaining,
+      ],
+    } as const satisfies WorkflowDefinition;
+    const workflow = new Workflow(sequential);
+    const entry = workflow.advance(workflow.start()).instance;
+    const input = {
+      ...data,
+      orderNumber: { kind: "string", value: "Order 17" },
+      quantity: decodeProcessValue("long", "10"),
+    } as const satisfies ProcessData;
+    const active = workflow.advance(entry, input);
+    const [first] = active.instance.activities;
+    assert.ok(first?.multiInstance);
+    assert.equal(first.multiInstance.item, "budget");
+    assert.equal(
+      first.multiInstance.resourceId,
+      "resourceId" in role ? role.resourceId : "budget-reviewer",
+    );
+    assert.deepEqual(active.activatedActivities, [first]);
+    assert.deepEqual(first.roundInputs, {
+      reviewKinds: ["budget", "einkauf"],
+      orderNumber: "Order 17",
+      quantity: "10",
+    });
+    const partial = workflow.completeActivity(active.instance, first.id, false);
+    assert.equal(partial.dataUpdates, undefined);
+    assert.equal(partial.executedNodeId, undefined);
+    const restarted = new Workflow(sequential);
+    const restored = restarted.restore(partial.instance.snapshot());
+    const [second] = restored.activities;
+    assert.ok(second?.multiInstance);
+    assert.deepEqual(partial.activatedActivities, [second]);
+    assert.notEqual(second.id, first.id);
+    assert.equal(second.multiInstance.roundId, first.multiInstance.roundId);
+    assert.equal(second.multiInstance.item, "einkauf");
+    assert.equal(second.multiInstance.resourceId, "purchasing-reviewer");
+    assert.deepEqual(second.roundInputs, first.roundInputs);
+    assert.throws(
+      () => restarted.completeActivity(restored, first.id, true),
+      WorkflowActivityError,
+    );
+    const final = restarted.completeActivity(restored, second.id, true);
+    assert.equal(final.executedNodeId, "review");
+    assert.deepEqual(final.instance.activities, []);
+    const published: ProcessData = { ...input, ...final.dataUpdates };
+    assert.deepEqual(final.dataUpdates, {
+      reviewVotes: { kind: "boolean-list", value: [false, true] },
+    });
+    const route = restarted.advance(final.instance, published);
+    assert.deepEqual(
+      restarted.advance(route.instance, published).instance.reachedEnds,
+      ["rework"],
+    );
+  },
+);

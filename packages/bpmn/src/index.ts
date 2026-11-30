@@ -139,6 +139,14 @@ export function nodeUsesCapability(
     (capability === "service-operation" &&
       node.kind === "serviceTask" &&
       node.operation !== undefined) ||
+    (node.kind === "userTask" &&
+      node.multiInstance !== undefined &&
+      (capability ===
+        (node.multiInstance.sequential
+          ? "sequential-multi-instance"
+          : "parallel-multi-instance") ||
+        (capability === "multi-instance-fixed-role" &&
+          node.multiInstance.resourceId !== undefined))) ||
     (capability === "bpmn-error" &&
       (node.kind === "errorEnd" || node.kind === "boundaryError")) ||
     (node.kind === "scriptTask" &&
@@ -1127,8 +1135,14 @@ function collectCapabilities(
     if (node.kind === "userTask") {
       required.add("user-task");
       if (node.multiInstance !== undefined) {
-        required.add("parallel-multi-instance");
-        required.add("expressions");
+        required.add(
+          node.multiInstance.sequential
+            ? "sequential-multi-instance"
+            : "parallel-multi-instance",
+        );
+        if (node.multiInstance.resourceId !== undefined)
+          required.add("multi-instance-fixed-role");
+        else required.add("expressions");
       }
       if (node.recipientField !== undefined)
         required.add("personal-assignment");

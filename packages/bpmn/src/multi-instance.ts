@@ -1,5 +1,5 @@
 import { compileResourceLookup } from "@getriebe/expressions";
-import type { BpmnParallelMultiInstance } from "./model.js";
+import type { BpmnMultiInstance } from "./model.js";
 import {
   fieldType,
   localRef,
@@ -31,7 +31,7 @@ function singleton(
   error(
     context.issues,
     "invalid-multi-instance",
-    `Expected one ${name} in a parallel Multi-Instance User Task`,
+    `Expected one ${name} in a Multi-Instance User Task`,
     parent,
   );
   return;
@@ -78,22 +78,11 @@ function localItem(
 }
 
 function readRoleLookup(
-  task: Element,
+  owner: Element,
+  resourceId: string,
   inputItem: string,
   context: ReadContext,
 ) {
-  const id = readResource(task, context, true);
-  if (id === undefined) {
-    error(
-      context.issues,
-      "invalid-multi-instance-role",
-      "Expected a parameterized Potential Owner",
-      task,
-    );
-    return;
-  }
-  const owner = named(task, "potentialOwner")[0];
-  if (owner === undefined) return;
   const binding = singleton(owner, "resourceParameterBinding", context);
   if (binding === undefined) return;
   checkAttributes(binding, ["id", "parameterRef"], context.issues);
@@ -102,7 +91,7 @@ function readRoleLookup(
   const parameter = localRef(ref, binding, context.namespace);
   if (
     parameter === undefined ||
-    parameter !== context.resourceParameters.get(id)
+    parameter !== context.resourceParameters.get(resourceId)
   ) {
     error(
       context.issues,
@@ -153,11 +142,38 @@ function readRoleLookup(
   }
 }
 
+function readRole(task: Element, inputItem: string, context: ReadContext) {
+  const owner = named(task, "potentialOwner")[0];
+  const resourceId = readResource(task, context, true);
+  if (owner === undefined || resourceId === undefined) {
+    error(
+      context.issues,
+      "invalid-multi-instance-role",
+      "Expected one Potential Owner with a fixed Resource or a role lookup",
+      task,
+    );
+    return;
+  }
+  const hasBinding = named(owner, "resourceParameterBinding").length > 0;
+  if (hasBinding !== context.resourceParameters.has(resourceId)) {
+    error(
+      context.issues,
+      "invalid-multi-instance-role",
+      "Expected a fixed Resource without a binding or a parameterized Resource with a lookup",
+      owner,
+    );
+    return;
+  }
+  if (!hasBinding) return { resourceId };
+  const roleByItem = readRoleLookup(owner, resourceId, inputItem, context);
+  return roleByItem === undefined ? undefined : { roleByItem };
+}
+
 export function readMultiInstance(
   task: Element,
   data: ReturnType<typeof readTaskData>,
   context: ReadContext,
-): BpmnParallelMultiInstance | undefined {
+): BpmnMultiInstance | undefined {
   const loop = singleton(task, "multiInstanceLoopCharacteristics", context);
   if (loop === undefined) return;
   checkAttributes(loop, ["id", "isSequential", "behavior"], context.issues);
@@ -173,8 +189,8 @@ export function readMultiInstance(
     context.issues,
   );
   const behavior = attr(loop, "behavior") ?? "All";
+  const sequential = xmlBoolean(loop, "isSequential", context.issues);
   if (
-    xmlBoolean(loop, "isSequential", context.issues) ||
     behavior !== "All" ||
     named(task, "standardLoopCharacteristics").length > 0 ||
     named(task, "humanPerformer").length > 0
@@ -182,7 +198,7 @@ export function readMultiInstance(
     error(
       context.issues,
       "unsupported-multi-instance",
-      "Multi-Instance User Tasks require parallel completion of all items and role assignment through a lookup",
+      "Multi-Instance User Tasks require completion of all items and role assignment through a Potential Owner",
       loop,
     );
     return;
@@ -221,13 +237,14 @@ export function readMultiInstance(
     return;
   }
   if (inputItem === undefined || outputItem === undefined) return;
-  const roleByItem = readRoleLookup(task, inputItem, context);
-  if (roleByItem === undefined) return;
+  const role = readRole(task, inputItem, context);
+  if (role === undefined) return;
   return {
     inputCollection,
     outputCollection,
     inputItem,
     outputItem,
-    roleByItem,
+    ...(sequential ? { sequential: true } : {}),
+    ...role,
   };
 }

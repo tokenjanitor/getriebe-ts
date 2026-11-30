@@ -159,7 +159,7 @@ export function checkModelBehavior(
   const limits = validateLimits(options);
   const calls = expandCalls(model, resolveCall);
   const nodes = [...bpmnNodes(calls.model)];
-  const usesParallelReview = nodes.some(
+  const usesMultiInstance = nodes.some(
     (node) => node.kind === "userTask" && node.multiInstance !== undefined,
   );
   const modelAssumptions = [...assumptions];
@@ -203,9 +203,9 @@ export function checkModelBehavior(
     modelAssumptions.push(
       "The Event-Based Gateway offers both message and timer branches as alternative control-flow transitions. The checker omits time, buffering and transport arrival.",
     );
-  if (usesParallelReview)
+  if (usesMultiInstance)
     modelAssumptions.push(
-      "Parallel reviews explore every admissible list size and boolean vote count. Mapping keys and position permutations are equivalent for modeled control flow because local items only select roles, which are assumed able to act.",
+      "The checker explores bounded list sizes and Boolean vote counts. A sequential round can take one member completion at a time. All members of a parallel round may complete in any order. The checker assumes the modeled roles can act.",
       "The checker preserves all(booleanList) outcomes at a directly following XOR. Other data-dependent conditions remain overapproximated. Vote order, task identity and recovery are outside this abstraction.",
       `Round sizes above ${maxReviewItems} items or the live-token limit leave the search open.`,
     );

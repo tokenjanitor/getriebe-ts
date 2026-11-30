@@ -3,8 +3,8 @@ import type {
   BpmnExpression,
   BpmnFlow,
   BpmnModel,
+  BpmnMultiInstance,
   BpmnNode,
-  BpmnParallelMultiInstance,
 } from "./model.js";
 
 type Issue = (code: string, message: string, elementId?: string) => void;
@@ -375,7 +375,7 @@ interface DataAccess {
   readonly position: string;
   readonly reads: readonly string[];
   readonly writes: readonly string[];
-  readonly review?: BpmnParallelMultiInstance;
+  readonly review?: BpmnMultiInstance;
 }
 
 function* dataAccesses(

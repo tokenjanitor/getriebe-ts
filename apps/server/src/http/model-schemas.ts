@@ -209,6 +209,8 @@ export const capabilityIds = [
   "subprocess-boundary-timer",
   "terminate-end",
   "parallel-multi-instance",
+  "sequential-multi-instance",
+  "multi-instance-fixed-role",
   "embedded-subprocess",
   "call-activity",
   "bpmn-error",

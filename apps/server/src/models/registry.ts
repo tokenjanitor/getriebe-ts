@@ -48,6 +48,8 @@ const defaultCapabilities: readonly BpmnCapability[] = [
   "business-rule-task",
   "script-task-expression",
   "parallel-multi-instance",
+  "sequential-multi-instance",
+  "multi-instance-fixed-role",
   "personal-assignment",
   "graph-loop",
   "activity-loop",

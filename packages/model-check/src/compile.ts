@@ -363,9 +363,11 @@ function compileScope(
       return;
     }
     if (node.kind === "userTask" && node.multiInstance !== undefined) {
-      const keys = Object.keys(node.multiInstance.roleByItem).length;
-      const largest = Math.min(keys, liveTokenLimit, maxReviewItems);
-      domainComplete &&= largest === keys;
+      const { roleByItem, sequential } = node.multiInstance;
+      const itemLimit =
+        roleByItem === undefined ? Infinity : Object.keys(roleByItem).length;
+      const largest = Math.min(itemLimit, liveTokenLimit, maxReviewItems);
+      domainComplete &&= largest === itemLimit;
       const continuation = flows[0];
       const decision =
         continuation === undefined
@@ -378,12 +380,25 @@ function compileScope(
         places.push(waiting, approve, reject);
         add(
           inputs,
-          [{ place: waiting, weight: count }],
+          [{ place: waiting, weight: sequential ? 1 : count }],
           { outcome: "round-opened", reviewCount: count },
           true,
         );
-        add([waiting], [approve], {}, true);
-        add([waiting], [reject], {}, true);
+        if (sequential) {
+          let current = waiting;
+          for (let index = 1; index < count; index += 1) {
+            const next = `${waiting}:${index}`;
+            places.push(next);
+            add([current], [approve, next], {}, true);
+            add([current], [reject, next], {}, true);
+            current = next;
+          }
+          add([current], [approve], {}, true);
+          add([current], [reject], {}, true);
+        } else {
+          add([waiting], [approve], {}, true);
+          add([waiting], [reject], {}, true);
+        }
         for (let approvals = 0; approvals <= count; approvals++) {
           const votes: Arc[] = [];
           if (approvals > 0) votes.push({ place: approve, weight: approvals });

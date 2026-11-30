@@ -34,6 +34,7 @@ import {
 import {
   type MultiInstanceRound,
   restoreRound,
+  roundRole,
   validateRoundItems,
 } from "./multi-instance.js";
 
@@ -45,6 +46,7 @@ export {
 export { splitCalledElementId } from "./call.js";
 export type {
   ActivityLoop,
+  MultiInstance,
   ParallelMultiInstance,
   SequenceFlow,
   WorkflowActivityKind,
@@ -93,6 +95,7 @@ export interface WorkflowActivity {
   readonly dueAt?: number;
   readonly reminderAt?: number;
   readonly scopeExecutionId?: string;
+  readonly roundInputs?: Readonly<Record<string, EncodedProcessValue>>;
   readonly multiInstance?: {
     readonly roundId: string;
     readonly index: number;
@@ -748,6 +751,21 @@ export class Workflow {
           waitingForInput = true;
           continue;
         }
+        const fields = step.activity.roundInputFields;
+        if (round !== undefined && fields !== undefined) {
+          const sharedInputs: [string, EncodedProcessValue][] = [];
+          for (const [field, kind] of Object.entries(fields)) {
+            const input = data[field];
+            if (input?.kind !== kind)
+              return this.#fail(state, {
+                code: "invalid-multi-instance-input",
+                nodeId: step.nodeId,
+                message: `Expected ${kind} for ${field}`,
+              });
+            sharedInputs.push([field, encodeProcessValue(input)]);
+          }
+          round = { ...round, sharedInputs: Object.fromEntries(sharedInputs) };
+        }
         return this.#activate(
           state,
           step.nodeId,
@@ -1259,9 +1277,13 @@ export class Workflow {
       const rounds = new Map(state.rounds);
       if (!votes.every((vote) => typeof vote === "boolean")) {
         rounds.set(roundId, { ...round, votes });
+        const next = this.#newInstance({ ...state, rounds });
         return {
-          instance: this.#newInstance({ ...state, rounds }),
+          instance: next,
           completedActivity: activity,
+          ...(plan.multiInstance.sequential
+            ? { activatedActivities: this.#roundActivities(next, roundId) }
+            : {}),
         };
       }
       rounds.delete(roundId);
@@ -1437,11 +1459,7 @@ export class Workflow {
     if (round !== undefined)
       return {
         ...result,
-        activatedActivities: Object.freeze(
-          result.instance.activities.filter(
-            ({ multiInstance }) => multiInstance?.roundId === id,
-          ),
-        ),
+        activatedActivities: this.#roundActivities(result.instance, id),
       };
     if (this.#activities.get(nodeId)?.kind === "intermediateTimer")
       return result;
@@ -1451,6 +1469,14 @@ export class Workflow {
     if (activity === undefined)
       throw new Error("Activity activation did not yield a waiting occurrence");
     return { ...result, activatedActivity: activity };
+  }
+
+  #roundActivities(instance: WorkflowInstance, id: string) {
+    return Object.freeze(
+      instance.activities.filter(
+        ({ multiInstance }) => multiInstance?.roundId === id,
+      ),
+    );
   }
 
   #fail(state: State, failure: WorkflowFailure): WorkflowAdvance {
@@ -1619,7 +1645,14 @@ export class Workflow {
       if (activity.multiInstance === undefined) continue;
       for (const token of marking.tokens(activity.place)) {
         const id = activityId(token);
-        rounds.set(id, restoreRound(activity.multiInstance, rawRounds[id]));
+        rounds.set(
+          id,
+          restoreRound(
+            activity.multiInstance,
+            rawRounds[id],
+            activity.roundInputFields,
+          ),
+        );
       }
     }
     if (Object.keys(rawRounds).length !== rounds.size)
@@ -1744,13 +1777,12 @@ export class Workflow {
           if (plan.kind === "intermediateTimer") continue;
         }
         if (plan.multiInstance !== undefined) {
-          const { roleByItem } = plan.multiInstance;
           const round = state.rounds.get(id);
           if (round === undefined)
             throw new TypeError("Missing waiting Multi-Instance round");
           for (const [index, item] of round.items.entries()) {
             if (round.votes[index] !== null) continue;
-            const resourceId = roleByItem[item];
+            const resourceId = roundRole(plan.multiInstance, item);
             if (resourceId === undefined)
               throw new TypeError("Missing resource for a Multi-Instance item");
             activities.push(
@@ -1760,6 +1792,16 @@ export class Workflow {
                 kind: plan.kind,
                 iteration,
                 ...scope,
+                ...(round.sharedInputs === undefined
+                  ? {}
+                  : {
+                      roundInputs: Object.freeze({
+                        ...round.sharedInputs,
+                        [plan.multiInstance.inputField]: Object.freeze([
+                          ...round.items,
+                        ]),
+                      }),
+                    }),
                 multiInstance: Object.freeze({
                   roundId: id,
                   index,
@@ -1768,6 +1810,7 @@ export class Workflow {
                 }),
               }),
             );
+            if (plan.multiInstance.sequential) break;
           }
           continue;
         }

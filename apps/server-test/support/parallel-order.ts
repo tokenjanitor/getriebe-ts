@@ -78,9 +78,23 @@ export async function newParallelOrder(
 }
 
 export async function openParallelOrder(origin: string, id: string) {
+  const order = await openReviewOrder(origin, id);
+  const reviewer = (kind: ReviewKind) => signIn(origin, kind);
+  const member = async (kind: ReviewKind) => {
+    const detail = await order.details();
+    const found = detail.userTasks.find(
+      ({ multiInstance }) => multiInstance?.item === kind,
+    );
+    assert.ok(found?.multiInstance);
+    assert.equal(found.role.key, reviewRoles[kind]);
+    return { ...found, multiInstance: found.multiInstance };
+  };
+  return { ...order, reviewer, member };
+}
+
+export async function openReviewOrder(origin: string, id: string) {
   const admin = await signIn(origin, "admin");
   const requester = await signIn(origin, "requester");
-  const reviewer = (kind: ReviewKind) => signIn(origin, kind);
   const details = async () =>
     json<{
       data: Record<string, unknown>;
@@ -96,15 +110,6 @@ export async function openParallelOrder(origin: string, id: string) {
         readonly scopePath?: ScopePath;
       }[];
     }>(await admin("GET", `/instances/${id}`));
-  const member = async (kind: ReviewKind) => {
-    const detail = await details();
-    const found = detail.userTasks.find(
-      ({ multiInstance }) => multiInstance?.item === kind,
-    );
-    assert.ok(found?.multiInstance);
-    assert.equal(found.role.key, reviewRoles[kind]);
-    return { ...found, multiInstance: found.multiInstance };
-  };
   const claim = async (actor: HttpClient, taskId: string) => {
     const { currentAttempt } = await json<{ currentAttempt: Attempt }>(
       await actor("POST", `/tasks/${taskId}/claim`),
@@ -135,9 +140,7 @@ export async function openParallelOrder(origin: string, id: string) {
     id,
     admin,
     requester,
-    reviewer,
     details,
-    member,
     claim,
     complete,
     history,

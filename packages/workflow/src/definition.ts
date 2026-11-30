@@ -38,8 +38,22 @@ export type WorkflowActivityKind =
 export interface ParallelMultiInstance {
   readonly inputField: string;
   readonly outputField: string;
+  readonly sequential?: false;
+  readonly resourceId?: never;
   readonly roleByItem: Readonly<Record<string, string>>;
 }
+
+export type MultiInstance = {
+  readonly inputField: string;
+  readonly outputField: string;
+  readonly sequential?: boolean;
+} & (
+  | { readonly resourceId: string; readonly roleByItem?: never }
+  | {
+      readonly resourceId?: never;
+      readonly roleByItem: Readonly<Record<string, string>>;
+    }
+);
 
 export interface WorkflowScriptTask {
   readonly id: string;
@@ -86,7 +100,7 @@ interface FlowNode {
   readonly requiredInputs?: readonly string[];
   readonly defaultFlowId?: string;
   readonly loop?: ActivityLoop;
-  readonly multiInstance?: ParallelMultiInstance;
+  readonly multiInstance?: MultiInstance;
 }
 
 export interface WorkflowMessageStart {
@@ -212,7 +226,8 @@ interface ActivityPlan {
   readonly place: string;
   readonly completeTransitionId: string;
   readonly requiredInputs: readonly string[];
-  readonly multiInstance?: ParallelMultiInstance;
+  readonly multiInstance?: MultiInstance;
+  readonly roundInputFields?: Readonly<Record<string, ValueKind>>;
   readonly timer?: TimerPlan;
   readonly serviceErrors?: {
     readonly codes: ReadonlySet<string>;
@@ -564,14 +579,18 @@ function compileScope(
         fields[multiInstance.inputField] !== "string-list" ||
         !Object.hasOwn(fields, multiInstance.outputField) ||
         fields[multiInstance.outputField] !== "boolean-list" ||
-        Object.keys(multiInstance.roleByItem).length === 0 ||
-        Object.values(multiInstance.roleByItem).some(
-          (role) => typeof role !== "string" || role.length === 0,
-        ))
+        (multiInstance.roleByItem === undefined
+          ? typeof multiInstance.resourceId !== "string" ||
+            multiInstance.resourceId.length === 0
+          : multiInstance.resourceId !== undefined ||
+            Object.keys(multiInstance.roleByItem).length === 0 ||
+            Object.values(multiInstance.roleByItem).some(
+              (role) => typeof role !== "string" || role.length === 0,
+            )))
     )
       throw new WorkflowDefinitionError(
         "invalid-multi-instance",
-        "A parallel Multi-Instance User Task requires a string list, a boolean result list and static role mappings",
+        "A Multi-Instance User Task requires a string list, a boolean result list and one role binding",
         id,
       );
     if (kind === "start") {
@@ -880,12 +899,32 @@ function compileScope(
     const place = `activity:${node.id}`;
     const timer = timers.get(node.id);
     const completeTransitionId = addTransition([place], continuation);
+    const requiredInputs = Array.from(new Set(node.requiredInputs));
+    const multiInstance = node.multiInstance;
+    const roundInputFields = new Map<string, ValueKind>();
+    if (multiInstance?.sequential) {
+      for (const field of requiredInputs) {
+        if (field === multiInstance.inputField) continue;
+        const kind = Object.hasOwn(fields, field) ? fields[field] : undefined;
+        if (
+          kind === undefined ||
+          kind === "string-list" ||
+          kind === "boolean-list"
+        )
+          throw new WorkflowDefinitionError(
+            "invalid-multi-instance",
+            `Expected a declared scalar input for ${field}`,
+            node.id,
+          );
+        roundInputFields.set(field, kind);
+      }
+    }
     const plan: ActivityPlan = {
       kind: node.kind,
       nodeId: node.id,
       place,
       completeTransitionId,
-      requiredInputs: Array.from(new Set(node.requiredInputs)),
+      requiredInputs,
       ...(node.kind !== "serviceTask" || node.errorCodes === undefined
         ? {}
         : {
@@ -894,13 +933,23 @@ function compileScope(
               handlers: errorHandlerTransitions(node.id, place),
             },
           }),
-      ...(node.multiInstance === undefined
+      ...(multiInstance?.sequential
+        ? {
+            roundInputFields: Object.freeze(
+              Object.fromEntries(roundInputFields),
+            ),
+          }
+        : {}),
+      ...(multiInstance === undefined
         ? {}
         : {
-            multiInstance: {
-              ...node.multiInstance,
-              roleByItem: Object.freeze({ ...node.multiInstance.roleByItem }),
-            },
+            multiInstance:
+              multiInstance.roleByItem === undefined
+                ? { ...multiInstance }
+                : {
+                    ...multiInstance,
+                    roleByItem: Object.freeze({ ...multiInstance.roleByItem }),
+                  },
           }),
       ...(node.kind === "intermediateTimer"
         ? {

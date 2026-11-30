@@ -369,7 +369,7 @@ export function readResource(
     error(
       context.issues,
       "invalid-resource-reference",
-      "A parameterized Resource requires a parallel Multi-Instance binding",
+      "A parameterized Resource requires a Multi-Instance role lookup",
       reference,
     );
     return;

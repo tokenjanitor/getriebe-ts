@@ -150,12 +150,11 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
   const resolved = new Map<string, ModelRoleBinding>();
   for (const node of bpmnNodes(inspection.model)) {
     if (node.kind === "userTask") {
+      const resourceId = node.multiInstance?.resourceId ?? node.resourceId;
       const resourceIds =
-        node.multiInstance === undefined
-          ? node.resourceId === undefined
-            ? []
-            : [node.resourceId]
-          : Object.values(node.multiInstance.roleByItem);
+        resourceId === undefined
+          ? Object.values(node.multiInstance?.roleByItem ?? {})
+          : [resourceId];
       for (const resourceId of new Set(resourceIds)) {
         if (resolved.has(resourceId)) continue;
         const role = yield* getRole(tx, resourceId);

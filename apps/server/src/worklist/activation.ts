@@ -66,7 +66,8 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
     );
     const data = activityData(process, instance, activity.scopeExecutionId);
     const scopePath = subProcessPath(instance, activity.scopeExecutionId);
-    const inputs = frozenInputs(data, sharedInputs);
+    const roundData = activity.roundInputs ?? data;
+    const inputs = frozenInputs(roundData, sharedInputs);
     if (inputs === undefined)
       throw new TypeError("Activated user task lacks a required input");
     const recipient =
@@ -101,7 +102,7 @@ export const prepareUserTask = Effect.fn("Worklist.prepareActivation")(
           : {
               roundInput: decodeProcessValue(
                 "string-list",
-                data[multiInstance.inputCollection.source],
+                roundData[multiInstance.inputCollection.source],
               ).value,
             }),
         outputs:

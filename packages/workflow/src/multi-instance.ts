@@ -1,20 +1,39 @@
-import type { ProcessValue } from "@getriebe/process-values";
-import type { ParallelMultiInstance } from "./definition.js";
+import {
+  decodeProcessData,
+  type EncodedProcessValue,
+  encodeProcessValue,
+  type ProcessValue,
+  type ValueKind,
+} from "@getriebe/process-values";
+import type { MultiInstance } from "./definition.js";
 
 export interface MultiInstanceRound {
   readonly items: readonly string[];
   readonly votes: readonly (boolean | null)[];
+  readonly sharedInputs?: Readonly<Record<string, EncodedProcessValue>>;
+}
+
+export function roundRole(
+  plan: MultiInstance,
+  item: string,
+): string | undefined {
+  if (plan.roleByItem === undefined) return plan.resourceId;
+  return Object.hasOwn(plan.roleByItem, item)
+    ? plan.roleByItem[item]
+    : undefined;
 }
 
 export function validateRoundItems(
-  plan: ParallelMultiInstance,
+  plan: MultiInstance,
   value: ProcessValue | undefined,
 ): string | undefined {
   if (value?.kind !== "string-list" || value.value.length === 0)
     return `Expected a nonempty string list in ${plan.inputField}`;
   const seen = new Set<string>();
   for (const item of value.value) {
-    if (!Object.hasOwn(plan.roleByItem, item))
+    if (typeof item !== "string")
+      return `Expected a string item in ${plan.inputField}`;
+    if (roundRole(plan, item) === undefined)
       return `Unknown item in ${plan.inputField}: ${JSON.stringify(item)}`;
     if (seen.has(item))
       return `Duplicate item in ${plan.inputField}: ${JSON.stringify(item)}`;
@@ -24,8 +43,9 @@ export function validateRoundItems(
 }
 
 export function restoreRound(
-  plan: ParallelMultiInstance,
+  plan: MultiInstance,
   value: unknown,
+  roundInputFields?: Readonly<Record<string, ValueKind>>,
 ): MultiInstanceRound {
   if (
     value === null ||
@@ -47,5 +67,19 @@ export function restoreRound(
     !votes.includes(null)
   )
     throw new TypeError("Invalid items or results in a Multi-Instance round");
-  return { items, votes };
+  if (!plan.sequential) return { items, votes };
+  if (
+    roundInputFields === undefined ||
+    !("sharedInputs" in value) ||
+    votes.slice(votes.indexOf(null)).some((vote) => vote !== null)
+  )
+    throw new TypeError("Invalid sequential Multi-Instance round");
+  const data = decodeProcessData(roundInputFields, value.sharedInputs);
+  const sharedInputs = Object.entries(roundInputFields).map(([field]) => {
+    const input = data[field];
+    if (input === undefined)
+      throw new TypeError("Missing shared input in sequential round");
+    return [field, encodeProcessValue(input)] as const;
+  });
+  return { items, votes, sharedInputs: Object.fromEntries(sharedInputs) };
 }

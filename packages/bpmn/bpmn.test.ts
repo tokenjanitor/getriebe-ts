@@ -135,10 +135,21 @@ test("validates parallel review bindings and rejects unsupported variants", () =
     einkauf: "purchasing-reviewer",
     compliance: "compliance-reviewer",
   });
-  assertInvalid(
-    xml.replace('isSequential="false"', 'isSequential="true"'),
-    "unsupported-multi-instance",
-  );
+  for (const [attribute, sequential] of [
+    ["", undefined],
+    ['isSequential="false"', undefined],
+    ['isSequential="true"', true],
+  ] as const) {
+    const variant = importBpmn(xml.replace('isSequential="false"', attribute));
+    assert.equal(variant.status, "valid", JSON.stringify(variant.diagnostics));
+    const member = variant.model.nodes.find(({ id }) => id === "reviewOrder");
+    assert.equal(member?.kind, "userTask");
+    assert.equal(member.multiInstance?.sequential, sequential);
+    assert.deepEqual(
+      member.multiInstance?.roleByItem,
+      review.multiInstance?.roleByItem,
+    );
+  }
   assertInvalid(
     xml.replace(
       '"compliance", "compliance-reviewer"',
@@ -212,6 +223,57 @@ test("validates parallel review bindings and rejects unsupported variants", () =
     ),
     "concurrent-multi-instance-input-write",
     "otherWriter",
+  );
+});
+
+test("accepts a fixed Potential Owner in both modes and diagnoses role combinations", () => {
+  const xml = readFileSync(
+    new URL(
+      "../../apps/server/examples/order-approval-with-sequential-reviews.bpmn",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  for (const sequential of [true, false]) {
+    const result = importBpmn(
+      xml.replace('isSequential="true"', `isSequential="${sequential}"`),
+    );
+    assert.equal(result.status, "valid", JSON.stringify(result.diagnostics));
+    const task = result.model.nodes.find(({ id }) => id === "reviewPosition");
+    assert.equal(task?.kind, "userTask");
+    assert.equal(task.multiInstance?.resourceId, "purchasing-reviewer");
+    assert.ok(
+      result.model.requiredCapabilities.includes("multi-instance-fixed-role"),
+    );
+    assert.ok(
+      result.model.requiredCapabilities.includes(
+        sequential ? "sequential-multi-instance" : "parallel-multi-instance",
+      ),
+    );
+  }
+  const directOwner =
+    /<bpmn:potentialOwner>\s*<bpmn:resourceRef>purchasing-reviewer<\/bpmn:resourceRef>\s*<\/bpmn:potentialOwner>/u;
+  for (const replacement of [
+    "",
+    "$&$&",
+    "<bpmn:potentialOwner><bpmn:resourceRef>unknown</bpmn:resourceRef></bpmn:potentialOwner>",
+    '<bpmn:potentialOwner><bpmn:resourceRef>purchasing-reviewer</bpmn:resourceRef><bpmn:resourceParameterBinding parameterRef="role" /></bpmn:potentialOwner>',
+  ])
+    assertInvalid(
+      xml.replace(directOwner, replacement),
+      "invalid-multi-instance-role",
+    );
+
+  assertInvalid(
+    xml.replace('behavior="All"', 'behavior="One"'),
+    "unsupported-multi-instance",
+  );
+  assertInvalid(
+    xml.replace(
+      "</bpmn:multiInstanceLoopCharacteristics>",
+      "<bpmn:completionCondition>true</bpmn:completionCondition></bpmn:multiInstanceLoopCharacteristics>",
+    ),
+    "unsupported-element",
   );
 });
 

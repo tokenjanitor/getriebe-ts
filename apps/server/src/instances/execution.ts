@@ -157,7 +157,10 @@ function compileScope(
               multiInstance: {
                 inputField: node.multiInstance.inputCollection.source,
                 outputField: node.multiInstance.outputCollection.target,
-                roleByItem: node.multiInstance.roleByItem,
+                ...(node.multiInstance.sequential ? { sequential: true } : {}),
+                ...(node.multiInstance.resourceId === undefined
+                  ? { roleByItem: node.multiInstance.roleByItem }
+                  : { resourceId: node.multiInstance.resourceId }),
               },
             }
           : {}),

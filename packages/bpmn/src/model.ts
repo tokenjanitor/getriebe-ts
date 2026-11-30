@@ -134,13 +134,19 @@ export interface BpmnCallActivity {
   readonly outputs: readonly BpmnDataOutput[];
 }
 
-export interface BpmnParallelMultiInstance {
+export type BpmnMultiInstance = {
   readonly inputCollection: BpmnDataInput;
   readonly outputCollection: BpmnDataOutput;
   readonly inputItem: string;
   readonly outputItem: string;
-  readonly roleByItem: Readonly<Record<string, string>>;
-}
+  readonly sequential?: true;
+} & (
+  | { readonly resourceId: string; readonly roleByItem?: never }
+  | {
+      readonly resourceId?: never;
+      readonly roleByItem: Readonly<Record<string, string>>;
+    }
+);
 
 interface BpmnTask {
   readonly id: string;
@@ -193,7 +199,7 @@ export type BpmnNode =
       readonly kind: "userTask";
       readonly resourceId?: string;
       readonly recipientField?: string;
-      readonly multiInstance?: BpmnParallelMultiInstance;
+      readonly multiInstance?: BpmnMultiInstance;
     })
   | (BpmnTask & {
       readonly kind: "serviceTask";
@@ -244,6 +250,8 @@ export type BpmnCapability =
   | "subprocess-boundary-timer"
   | "terminate-end"
   | "parallel-multi-instance"
+  | "sequential-multi-instance"
+  | "multi-instance-fixed-role"
   | "personal-assignment"
   | "service-task"
   | "service-operation"
