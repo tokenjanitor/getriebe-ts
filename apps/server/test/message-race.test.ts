@@ -5,9 +5,10 @@ import {
   checkModelBehavior,
   defaultBehaviorLimits,
 } from "@getriebe/model-check";
+import { PersistenceError } from "@getriebe/persistence";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { test } from "vitest";
+import { type TestContext, test } from "vitest";
 import { importBpmn } from "../../../packages/bpmn/src/index.ts";
 import { compile } from "../../../packages/model-check/src/compile.ts";
 import { explore } from "../../../packages/model-check/src/explore.ts";
@@ -17,16 +18,30 @@ import {
   problem,
   signIn,
 } from "../../server-test/support/http-client.ts";
-import { durableStorageSuite } from "../../server-test/support/storage-fixture.ts";
+import {
+  type CommitOutcome,
+  isLoopbackPostgres,
+  postgresCommitRelay,
+} from "../../server-test/support/postgres-commit-relay.ts";
+import {
+  durableStorageSuite,
+  postgresStorage,
+  postgresUrl,
+  type TestStorage,
+} from "../../server-test/support/storage-fixture.ts";
 import { findAccountByUsername } from "../src/auth/accounts.ts";
 import {
+  CommitUnknown,
   defineMessageAdapter,
   makeServer,
   type ServerOptions,
   type TransactionService,
 } from "../src/index.ts";
+import { getProcessInstance } from "../src/instances/repository.ts";
 import { processTimer } from "../src/instances/timer-worker.ts";
 import { messagePermissions, receiveMessage } from "../src/messages/inbox.ts";
+import { readReceipt } from "../src/messages/receipts.ts";
+import type { StorageTransaction } from "../src/persistence/transactions.ts";
 import { openStorage } from "./fixture.ts";
 
 const read = (name: string) =>
@@ -117,6 +132,76 @@ const body = (purchaseOrderId: string, messageId = purchaseOrderId) => ({
   payload: { purchaseOrderId },
 });
 
+const configureRace = Effect.fn("MessageRaceTest.configureRace")(function* (
+  transactions: TransactionService,
+) {
+  const bootstrap = yield* startApp({ transactions });
+  const reviewer = yield* transactions.run((tx) =>
+    findAccountByUsername(tx, "reviewer"),
+  );
+  assert.ok(reviewer);
+  yield* bootstrap.close;
+  const messageSenderGrants = new Map([[reviewer.id, [confirmation]]]);
+  const adapter = defineMessageAdapter(
+    {
+      message: {
+        type: { namespace: ns, id: "PurchaseOrderIssued.V1" },
+        fields: {
+          purchaseOrderId: { kind: "string", required: true },
+          supplierId: { kind: "string", required: true },
+          amount: { kind: "decimal", required: true },
+        },
+      },
+      recipientField: "supplierId",
+      recipientAccounts: new Map([["supplier", reviewer.id]]),
+      verifyAcceptance: (_delivery, reference) =>
+        Effect.succeed(reference === "verified"),
+    },
+    (_delivery, payload) =>
+      Effect.succeed(
+        payload.purchaseOrderId.value === "CANCEL" ||
+          payload.purchaseOrderId.value === "BUFFER"
+          ? ({ status: "unknown" } as const)
+          : ({ status: "accepted", reference: "transport-accepted" } as const),
+      ),
+  );
+  return { reviewer, messageSenderGrants, messageAdapters: [adapter] };
+});
+
+const deploy = (admin: HttpClient, xml: string) =>
+  Effect.promise(() =>
+    admin("POST", "/deployments", { bpmn: xml, schemaFiles }).then((res) =>
+      json<{ modelId: string }>(res, 201),
+    ),
+  );
+
+const startOrder = (
+  admin: HttpClient,
+  modelId: string,
+  purchaseOrderId: string,
+) =>
+  Effect.promise(() =>
+    admin("POST", `/models/${modelId}/instances`, {
+      data: { purchaseOrderId, supplierId: "supplier", amount: "1.25" },
+    }).then((res) => json<{ id: string }>(res, 201)),
+  );
+
+const awaitDispatch = Effect.fn("MessageRaceTest.awaitDispatch")(function* (
+  admin: HttpClient,
+  instanceId: string,
+  expected: string,
+) {
+  let status: string | undefined;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    yield* TestClock.adjust(100);
+    yield* Effect.promise(() => delay(5));
+    status = (yield* Effect.promise(() => details(admin, instanceId)))
+      .messageDispatches[0]?.status;
+    if (status === expected) return;
+  }
+  assert.equal(status, expected);
+});
+
 test("the gateway validates both native branches and the checker explores both outcomes", () => {
   const imported = importBpmn(bpmn, { schemaFiles });
   assert.equal(imported.status, "valid", JSON.stringify(imported.diagnostics));
@@ -171,93 +256,26 @@ durableStorageSuite("message or deadline", (storage) => {
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* TestClock.setTime(initialTime);
-        const bootstrap = yield* startApp({ transactions: db.transactions });
-        const reviewer = yield* db.transactions.run((tx) =>
-          findAccountByUsername(tx, "reviewer"),
+        const { reviewer, ...configuration } = yield* configureRace(
+          db.transactions,
         );
-        assert.ok(reviewer);
-        yield* bootstrap.close;
-        const grants = new Map([[reviewer.id, [confirmation]]]);
-        const adapter = defineMessageAdapter(
-          {
-            message: {
-              type: { namespace: ns, id: "PurchaseOrderIssued.V1" },
-              fields: {
-                purchaseOrderId: { kind: "string", required: true },
-                supplierId: { kind: "string", required: true },
-                amount: { kind: "decimal", required: true },
-              },
-            },
-            recipientField: "supplierId",
-            recipientAccounts: new Map([["supplier", reviewer.id]]),
-            verifyAcceptance: (_delivery, reference) =>
-              Effect.succeed(reference === "verified"),
-          },
-          (_delivery, payload) =>
-            Effect.succeed(
-              payload.purchaseOrderId.value === "CANCEL" ||
-                payload.purchaseOrderId.value === "BUFFER"
-                ? ({ status: "unknown" } as const)
-                : ({
-                    status: "accepted",
-                    reference: "transport-accepted",
-                  } as const),
-            ),
-        );
-        const configuration = {
+        const first = yield* startApp({
+          ...configuration,
           transactions: db.transactions,
-          messageAdapters: [adapter],
-          messageSenderGrants: grants,
-        };
-        const first = yield* startApp(configuration);
+        });
         const admin = yield* Effect.promise(() =>
           signIn(first.origin, "admin"),
         );
         const supplier = yield* Effect.promise(() =>
           signIn(first.origin, "reviewer"),
         );
-        const deploy = (xml: string) =>
-          Effect.promise(async () =>
-            json<{ modelId: string }>(
-              await admin("POST", "/deployments", { bpmn: xml, schemaFiles }),
-              201,
-            ),
-          );
-        const regularModel = (yield* deploy(bpmn)).modelId;
-        const scopeModel = (yield* deploy(nested)).modelId;
-        const start = (modelId: string, purchaseOrderId: string) =>
-          Effect.promise(
-            async () =>
-              (
-                await json<{ id: string }>(
-                  await admin("POST", `/models/${modelId}/instances`, {
-                    data: {
-                      purchaseOrderId,
-                      supplierId: "supplier",
-                      amount: "1.25",
-                    },
-                  }),
-                  201,
-                )
-              ).id,
-          );
-        const messageFirst = yield* start(regularModel, "MESSAGE");
-        const timerFirst = yield* start(regularModel, "TIMER");
-        const awaitDispatch = Effect.fn("MessageRaceTest.awaitDispatch")(
-          function* (instanceId: string, expected: string) {
-            let status: string | undefined;
-            for (let attempt = 0; attempt < 40; attempt++) {
-              yield* TestClock.adjust(100);
-              yield* Effect.promise(() => delay(5));
-              status = (yield* Effect.promise(() => details(admin, instanceId)))
-                .messageDispatches[0]?.status;
-              if (status === expected) return;
-            }
-            assert.equal(status, expected);
-          },
-        );
-        yield* awaitDispatch(messageFirst, "accepted");
-        yield* awaitDispatch(timerFirst, "accepted");
+        const regularModel = (yield* deploy(admin, bpmn)).modelId;
+        const scopeModel = (yield* deploy(admin, nested)).modelId;
+        const messageFirst = (yield* startOrder(admin, regularModel, "MESSAGE"))
+          .id;
+        const timerFirst = (yield* startOrder(admin, regularModel, "TIMER")).id;
+        yield* awaitDispatch(admin, messageFirst, "accepted");
+        yield* awaitDispatch(admin, timerFirst, "accepted");
         let scheduled = yield* loadTimers(db.transactions);
         const messageTimer = scheduled.find(
           ({ instanceId }) => instanceId === messageFirst,
@@ -271,9 +289,13 @@ durableStorageSuite("message or deadline", (storage) => {
             timer.dueAt > initialTime + 9_999,
         );
 
-        const waitingToConfirm = yield* start(regularModel, "BUFFER");
-        yield* awaitDispatch(waitingToConfirm, "unknown");
-        const aborted = yield* start(scopeModel, "CANCEL");
+        const waitingToConfirm = (yield* startOrder(
+          admin,
+          regularModel,
+          "BUFFER",
+        )).id;
+        yield* awaitDispatch(admin, waitingToConfirm, "unknown");
+        const aborted = (yield* startOrder(admin, scopeModel, "CANCEL")).id;
         const buffers = yield* Effect.promise(async () => {
           const a = await json<Receipt>(
             await supplier("POST", "/messages", body("CANCEL")),
@@ -303,7 +325,7 @@ durableStorageSuite("message or deadline", (storage) => {
             receiveMessage(
               tx,
               reviewer,
-              messagePermissions(grants),
+              messagePermissions(configuration.messageSenderGrants),
               body(key),
               new Set(),
             ),
@@ -398,3 +420,164 @@ durableStorageSuite("message or deadline", (storage) => {
     );
   }, 30000);
 });
+
+async function verifyReplyRecovery(
+  context: TestContext,
+  database: TestStorage,
+  outcome: CommitOutcome,
+  relay?: Awaited<ReturnType<typeof postgresCommitRelay>>,
+) {
+  let db = await openStorage(
+    relay
+      ? { kind: "postgres", connectionString: relay.connectionString }
+      : database,
+  );
+  context.onTestFinished(() => db.close());
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(initialTime);
+      const { reviewer, ...configuration } = yield* configureRace(
+        db.transactions,
+      );
+      const first = yield* startApp({
+        ...configuration,
+        transactions: db.transactions,
+      });
+      const admin = yield* Effect.promise(() => signIn(first.origin, "admin"));
+      const { modelId } = yield* deploy(admin, bpmn);
+      const order = "RECOVERY";
+      const { id } = yield* startOrder(admin, modelId, order);
+      yield* awaitDispatch(admin, id, "accepted");
+      const timer = (yield* loadTimers(db.transactions)).find(
+        ({ instanceId }) => instanceId === id,
+      );
+      assert.ok(timer);
+      yield* first.close;
+      yield* TestClock.setTime(timer.dueAt);
+      const readInstance = () =>
+        db.transactions.run((tx) => getProcessInstance(tx, id));
+      const beforeReply = yield* readInstance();
+      assert.ok(beforeReply);
+
+      const permissions = messagePermissions(configuration.messageSenderGrants);
+      const receive = (tx: StorageTransaction) =>
+        receiveMessage(tx, reviewer, permissions, body(order), new Set());
+      let attemptedReceipt: string | undefined;
+      const attempt = (tx: StorageTransaction) =>
+        receive(tx).pipe(
+          Effect.tap((receipt) =>
+            Effect.sync(() => {
+              assert.equal(receipt.status, "consumed");
+              attemptedReceipt = receipt.receiptId;
+            }),
+          ),
+        );
+      const unknown = new CommitUnknown({
+        cause: new PersistenceError("commit-unknown", "Injected reply outcome"),
+      });
+      const interrupted = relay
+        ? db.transactions.run(attempt)
+        : outcome === "committed"
+          ? db.transactions
+              .run(attempt)
+              .pipe(Effect.andThen(Effect.fail(unknown)))
+          : db.transactions.run((tx) =>
+              attempt(tx).pipe(Effect.andThen(Effect.fail(unknown))),
+            );
+      relay?.interrupt(outcome);
+      assert.ok((yield* Effect.flip(interrupted)) instanceof CommitUnknown);
+      if (relay) assert.equal(relay.outcome(), outcome);
+      assert.ok(attemptedReceipt);
+
+      yield* Effect.promise(() => db.close());
+      db = yield* Effect.promise(() => openStorage(database));
+      const receiptId = attemptedReceipt;
+      const persisted = yield* db.transactions.run((tx) =>
+        readReceipt(tx, receiptId),
+      );
+      assert.equal(
+        persisted?.receipt.status,
+        outcome === "committed" ? "consumed" : undefined,
+      );
+      const afterRestart = yield* readInstance();
+      assert.ok(afterRestart);
+      if (outcome === "rolled-back")
+        assert.deepEqual(afterRestart, beforeReply);
+      else
+        assert.notDeepEqual(
+          afterRestart.workflowSnapshot,
+          beforeReply.workflowSnapshot,
+        );
+      assert.equal(
+        yield* db.transactions.run((tx) => processTimer(tx, timer)),
+        outcome === "committed" ? "ignored" : "fired",
+      );
+      const beforeReplay = yield* readInstance();
+      assert.ok(beforeReplay);
+      const replay = yield* db.transactions.run(receive);
+      assert.equal(replay.instanceId, id);
+      if (outcome === "committed") {
+        assert.equal(replay.status, "consumed");
+        assert.equal(replay.receiptId, receiptId);
+      } else {
+        assert.equal(replay.status, "late");
+        assert.notEqual(replay.receiptId, receiptId);
+      }
+      assert.deepEqual(yield* db.transactions.run(receive), replay);
+      assert.equal(
+        yield* db.transactions.run((tx) => processTimer(tx, timer)),
+        "ignored",
+      );
+      assert.deepEqual(yield* readInstance(), beforeReplay);
+      assert.ok(
+        (yield* loadTimers(db.transactions)).every(
+          ({ instanceId }) => instanceId !== id,
+        ),
+      );
+
+      const second = yield* startApp({
+        ...configuration,
+        transactions: db.transactions,
+      });
+      const restartedAdmin = yield* Effect.promise(() =>
+        signIn(second.origin, "admin"),
+      );
+      const resolved = yield* Effect.promise(() => details(restartedAdmin, id));
+      assert.equal(resolved.messageDispatches.length, 1);
+      assert.equal(resolved.messageDispatches[0]?.reply?.status, replay.status);
+      assert.equal(
+        resolved.messageDispatches[0]?.resolution?.kind,
+        outcome === "committed" ? "message" : "timeout",
+      );
+      assert.equal(
+        resolved.data.confirmedOrderId,
+        outcome === "committed" ? order : undefined,
+      );
+      assert.deepEqual(
+        resolved.userTasks.map(({ bpmnElementId }) => bpmnElementId),
+        outcome === "committed" ? [] : ["FollowUp"],
+      );
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  );
+}
+
+const commitOutcomes: readonly CommitOutcome[] = ["committed", "rolled-back"];
+
+durableStorageSuite("unknown reply commit", (storage) => {
+  for (const outcome of commitOutcomes) {
+    test(`recovers and replays the same reply after an injected ${outcome} outcome`, async (t) => {
+      await verifyReplyRecovery(t, await storage(t), outcome);
+    });
+  }
+});
+
+for (const outcome of commitOutcomes) {
+  test.skipIf(!postgresUrl || !isLoopbackPostgres(postgresUrl))(
+    `recovers and replays the same reply after a lost PostgreSQL commit response (${outcome})`,
+    async (t) => {
+      const database = await postgresStorage(t);
+      const relay = await postgresCommitRelay(t, database.connectionString);
+      await verifyReplyRecovery(t, database, outcome, relay);
+    },
+  );
+}
