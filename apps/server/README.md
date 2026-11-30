@@ -609,12 +609,12 @@ pnpm exec vitest run apps/server/test/message-race.test.ts
 The Effect regression runs both unknown outcomes on SQLite and PostgreSQL
 with injected faults around the commit. It checks the persisted instance
 and receipt after reopening the store, and reads the winner and resulting
-tasks through HTTP. With `GETRIEBE_TEST_POSTGRES_URL` set to a disposable
-loopback database, two additional tests reuse the same scenarios and
-interrupt a PostgreSQL connection immediately before forwarding `COMMIT`
-or after PostgreSQL acknowledges it. The relay checks the database boundary
-on a local plaintext connection. An inductive argument would be useful for
-a broader model with successive wait activations or multiple workers.
+tasks through HTTP. Set `GETRIEBE_TEST_POSTGRES_URL` to a disposable
+database to include the PostgreSQL cases. A loopback database also enables
+two relay tests on a local plaintext connection. They interrupt the
+connection immediately before forwarding `COMMIT` or after PostgreSQL
+acknowledges it. An inductive argument would be useful for a broader model
+with successive wait activations or multiple workers.
 
 ## Local server tests
 
