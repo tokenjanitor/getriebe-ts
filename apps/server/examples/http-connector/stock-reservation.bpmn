@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"
+  id="InventoryDefinitions" targetNamespace="urn:example:inventory">
+  <bpmn:itemDefinition id="Text" structureRef="xsd:string" />
+  <bpmn:itemDefinition id="Quantity" structureRef="xsd:long" />
+  <bpmn:itemDefinition id="Flag" structureRef="xsd:boolean" />
+  <bpmn:process id="StockReservation" name="Stock reservation" isExecutable="true">
+    <bpmn:dataObject id="productCode" itemSubjectRef="Text" />
+    <bpmn:dataObject id="quantity" itemSubjectRef="Quantity" />
+    <bpmn:dataObject id="available" itemSubjectRef="Flag" />
+    <bpmn:dataObject id="reservationId" itemSubjectRef="Text" />
+    <bpmn:dataObject id="reserved" itemSubjectRef="Flag" />
+    <bpmn:startEvent id="start"><bpmn:outgoing>toRead</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:serviceTask id="readStock" name="Read stock" getriebe:connector="http-rest" getriebe:connectorVersion="1" getriebe:connection="inventory" getriebe:connectorConfig="{&quot;method&quot;:&quot;GET&quot;,&quot;path&quot;:&quot;stock&quot;}">
+      <bpmn:incoming>toRead</bpmn:incoming>
+      <bpmn:outgoing>toReserve</bpmn:outgoing>
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="readStock_sku" name="sku" itemSubjectRef="Text" />
+        <bpmn:dataOutput id="readStock_available" name="available" itemSubjectRef="Flag" />
+        <bpmn:inputSet><bpmn:dataInputRefs>readStock_sku</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>readStock_available</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>productCode</bpmn:sourceRef><bpmn:targetRef>readStock_sku</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>readStock_available</bpmn:sourceRef><bpmn:targetRef>available</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="reserveStock" name="Reserve stock" getriebe:connector="http-rest" getriebe:connectorVersion="1" getriebe:connection="inventory" getriebe:connectorConfig="{&quot;method&quot;:&quot;POST&quot;,&quot;path&quot;:&quot;reservations&quot;}">
+      <bpmn:incoming>toReserve</bpmn:incoming>
+      <bpmn:outgoing>toEnd</bpmn:outgoing>
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="reserveStock_sku" name="sku" itemSubjectRef="Text" />
+        <bpmn:dataInput id="reserveStock_quantity" name="quantity" itemSubjectRef="Quantity" />
+        <bpmn:dataOutput id="reserveStock_id" name="id" itemSubjectRef="Text" />
+        <bpmn:dataOutput id="reserveStock_reserved" name="reserved" itemSubjectRef="Flag" />
+        <bpmn:inputSet><bpmn:dataInputRefs>reserveStock_sku</bpmn:dataInputRefs><bpmn:dataInputRefs>reserveStock_quantity</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>reserveStock_id</bpmn:dataOutputRefs><bpmn:dataOutputRefs>reserveStock_reserved</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>productCode</bpmn:sourceRef><bpmn:targetRef>reserveStock_sku</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation><bpmn:sourceRef>quantity</bpmn:sourceRef><bpmn:targetRef>reserveStock_quantity</bpmn:targetRef></bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>reserveStock_id</bpmn:sourceRef><bpmn:targetRef>reservationId</bpmn:targetRef></bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation><bpmn:sourceRef>reserveStock_reserved</bpmn:sourceRef><bpmn:targetRef>reserved</bpmn:targetRef></bpmn:dataOutputAssociation>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end"><bpmn:incoming>toEnd</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="toRead" sourceRef="start" targetRef="readStock" />
+    <bpmn:sequenceFlow id="toReserve" sourceRef="readStock" targetRef="reserveStock" />
+    <bpmn:sequenceFlow id="toEnd" sourceRef="reserveStock" targetRef="end" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="InventoryDiagram">
+    <bpmndi:BPMNPlane id="InventoryPlane" bpmnElement="StockReservation">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start"><dc:Bounds x="150" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="readStock_di" bpmnElement="readStock"><dc:Bounds x="225" y="120" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reserveStock_di" bpmnElement="reserveStock"><dc:Bounds x="375" y="120" width="100" height="80" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end"><dc:Bounds x="525" y="142" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="toRead_di" bpmnElement="toRead"><di:waypoint x="186" y="160" /><di:waypoint x="225" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="toReserve_di" bpmnElement="toReserve"><di:waypoint x="325" y="160" /><di:waypoint x="375" y="160" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="toEnd_di" bpmnElement="toEnd"><di:waypoint x="475" y="160" /><di:waypoint x="525" y="160" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

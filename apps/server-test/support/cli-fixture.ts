@@ -15,6 +15,16 @@ interface ProcessOptions {
   readonly secureCookies?: boolean;
   readonly javascriptScripts?: boolean;
   readonly javascriptTimeoutMs?: number;
+  readonly httpConnections?: readonly {
+    readonly name: string;
+    readonly baseUrl: string;
+    readonly auth?: {
+      readonly secretEnv: string;
+      readonly header: string;
+      readonly format: "raw" | "bearer";
+    };
+  }[];
+  readonly httpConnectionSecrets?: Readonly<Record<string, string>>;
   readonly messageSenderGrants?: readonly {
     readonly accountId: string;
     readonly messages: readonly { namespace: string; id: string }[];
@@ -41,11 +51,18 @@ export function launchCli(
     javascriptScripts = false,
     javascriptTimeoutMs,
     messageSenderGrants,
+    httpConnections,
+    httpConnectionSecrets,
   }: ProcessOptions = {},
 ) {
   const child = spawn(process.execPath, [entry], {
     env: {
       ...process.env,
+      ...httpConnectionSecrets,
+      GETRIEBE_HTTP_CONNECTIONS:
+        httpConnections === undefined
+          ? undefined
+          : JSON.stringify(httpConnections),
       GETRIEBE_HOST: "127.0.0.1",
       GETRIEBE_PORT: "0",
       GETRIEBE_DEMO: String(demo),

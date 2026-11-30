@@ -135,7 +135,14 @@ export async function bindModelRoles(
         });
       }
     }
-    if (node.kind === "serviceTask") {
+    if (node.kind === "serviceTask" && node.connector !== undefined) {
+      diagnostics.push({
+        severity: "error",
+        code: "unsupported-service-connector",
+        message: "This server does not support Service Task connectors",
+        elementId: node.id,
+      });
+    } else if (node.kind === "serviceTask") {
       const handler = handlers.get(node.handler);
       if (!handler) {
         diagnostics.push({

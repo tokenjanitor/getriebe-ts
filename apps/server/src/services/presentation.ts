@@ -9,6 +9,15 @@ const safeDiagnostics: Readonly<Record<string, string>> = {
   "service-handler-failed": "The service handler reported a technical failure",
   "invalid-service-result": "The service returned an invalid result",
   "service-handler-unavailable": "The service handler is unavailable",
+  "service-connector-connection": "The connector connection is unavailable",
+  "service-connector-transport": "The connector request did not complete",
+  "service-connector-http":
+    "The connector received an unsuccessful HTTP status",
+  "service-connector-response": "The connector response was invalid",
+  "unknown-service-connector": "The connector is unavailable",
+  "unknown-connector-connection": "The connector connection is unavailable",
+  "invalid-connector-ports": "The connector port types are unsupported",
+  "invalid-connector-setting": "The connector configuration is invalid",
   "service-not-active": "The service task is no longer active",
   "service-storage-conflict": "The service result could not be saved",
   "external-effect-possible":

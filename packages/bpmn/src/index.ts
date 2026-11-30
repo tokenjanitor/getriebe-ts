@@ -39,6 +39,10 @@ import {
   required,
   xmlBoolean,
 } from "./profile.js";
+import {
+  connectorAttributes,
+  readConnectorBinding,
+} from "./service-connector.js";
 import { readBoundaryTimer, readIntermediateTimer } from "./timer.js";
 import {
   attr,
@@ -544,7 +548,10 @@ function readNode(
   checkAttributes(element, [...common, "implementation"], issues, [
     ...(user || rule
       ? []
-      : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
+      : ["handler", ...connectorAttributes].map((local) => ({
+          namespace: EXTENSION_NAMESPACE,
+          local,
+        }))),
   ]);
   checkChildren(
     element,
@@ -624,6 +631,16 @@ function readNode(
         ...(recipientField === undefined ? {} : { recipientField }),
       },
     };
+  }
+  if (
+    connectorAttributes.some((key) =>
+      element.hasAttributeNS(EXTENSION_NAMESPACE, key),
+    )
+  ) {
+    const connector = readConnectorBinding(element, issues);
+    return connector === undefined
+      ? undefined
+      : { element, node: { ...base, kind: "serviceTask", connector } };
   }
   const handler = element.getAttributeNS(EXTENSION_NAMESPACE, "handler");
   if (handler === null || handler.trim() === "" || handler.trim() !== handler) {

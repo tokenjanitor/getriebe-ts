@@ -3,6 +3,7 @@ import { StartupConfigurationError } from "./auth/bootstrap.ts";
 import type { MessageSenderGrants } from "./messages/inbox.ts";
 import { MessageIdentity } from "./messages/receipts.ts";
 import type { StorageOptions } from "./server.ts";
+import type { HttpConnectionOptions } from "./services/http-connector.ts";
 
 function text(name: string, fallback: string) {
   return Config.String(name).pipe(Config.withDefault(fallback));
@@ -88,6 +89,60 @@ const senderGrants = Effect.gen(function* () {
   return byAccount;
 });
 
+const httpConnectionConfig = Schema.Array(
+  Schema.Struct({
+    name: Schema.String,
+    baseUrl: Schema.String,
+    auth: Schema.optionalKey(
+      Schema.Struct({
+        header: Schema.String,
+        secretEnv: Schema.String.check(
+          Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+        ),
+        format: Schema.optionalKey(Schema.Literals(["raw", "bearer"])),
+      }),
+    ),
+  }),
+);
+
+const httpConnections = Effect.gen(function* () {
+  const name = "GETRIEBE_HTTP_CONNECTIONS";
+  const raw = yield* text(name, "[]");
+  const connections = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(httpConnectionConfig),
+  )(raw).pipe(
+    Effect.mapError(
+      () =>
+        new StartupConfigurationError(
+          `${name} must contain named base URLs and optional authentication references`,
+        ),
+    ),
+  );
+  return yield* Effect.forEach(connections, ({ name, baseUrl, auth }) =>
+    auth === undefined
+      ? Effect.succeed({ name, baseUrl } satisfies HttpConnectionOptions)
+      : Config.Redacted(auth.secretEnv).pipe(
+          Effect.mapError(
+            () =>
+              new StartupConfigurationError(
+                "An HTTP connector authentication secret is unavailable",
+              ),
+          ),
+          Effect.map(
+            (value): HttpConnectionOptions => ({
+              name,
+              baseUrl,
+              auth: {
+                header: auth.header,
+                value,
+                ...(auth.format === undefined ? {} : { format: auth.format }),
+              },
+            }),
+          ),
+        ),
+  );
+});
+
 const loopbackHosts = new Set(["127.0.0.1", "::1", "localhost"]);
 
 export const loadServerConfiguration = Effect.gen(function* () {
@@ -122,6 +177,7 @@ export const loadServerConfiguration = Effect.gen(function* () {
     Config.option,
   );
   const messageSenderGrants = yield* senderGrants;
+  const connectorConnections = yield* httpConnections;
   return {
     address: { host, port: Number(port) },
     options: {
@@ -135,6 +191,9 @@ export const loadServerConfiguration = Effect.gen(function* () {
       storage: yield* storage,
       examples: yield* flag("GETRIEBE_EXAMPLES", demo),
       secureCookies,
+      ...(connectorConnections.length === 0
+        ? {}
+        : { httpConnections: connectorConnections }),
       ...(messageSenderGrants.size === 0 ? {} : { messageSenderGrants }),
       ...(javascriptScripts === undefined ? {} : { javascriptScripts }),
     },

@@ -41,6 +41,7 @@ import type {
   StorageTransaction,
   TransactionService,
 } from "../persistence/transactions.ts";
+import { connectorMetadata } from "../services/connectors.ts";
 import {
   apiIdentifier,
   BrowserGuard,
@@ -347,6 +348,7 @@ export function modelHandlers(
   const {
     availableCapabilities,
     serviceHandlerContracts,
+    connectors,
     behaviorLimits,
     javascriptEvaluator,
     messageAdapters,
@@ -429,7 +431,12 @@ export function modelHandlers(
     const result = yield* asModelManager(request, (tx, actor) =>
       Effect.gen(function* () {
         const { validation: roleValidation, roleBindings } =
-          yield* bindModelRoles(tx, inspection, serviceHandlerContracts);
+          yield* bindModelRoles(
+            tx,
+            inspection,
+            serviceHandlerContracts,
+            connectors,
+          );
         const messageDiagnostics = [
           ...checkMessageAdapters(inspection.model, messageAdapters),
           ...(yield* checkMessageContracts(tx, inspection.model)),
@@ -732,6 +739,9 @@ export function modelHandlers(
             Effect.succeed({
               implementation: { name: "getriebe-ts", version: "0.0.0" },
               catalog: { id: "getriebe-bpmn-profile", version: "1" },
+              connectors: availableCapabilities.has("service-task")
+                ? [...connectors.values()].map(connectorMetadata)
+                : [],
               features: capabilityIds.map(
                 (id) =>
                   ({

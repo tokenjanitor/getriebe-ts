@@ -1,0 +1,11 @@
+[
+  {
+    "name": "inventory",
+    "baseUrl": "http://127.0.0.1:4102/api/",
+    "auth": {
+      "header": "Authorization",
+      "secretEnv": "INVENTORY_DEMO_SECRET",
+      "format": "bearer"
+    }
+  }
+]

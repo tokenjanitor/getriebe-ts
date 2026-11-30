@@ -12,6 +12,7 @@
     "dev:worklist": "pnpm -r --filter @getriebe/worklist... build && pnpm --filter @getriebe/worklist-lab dev",
     "example:engine": "pnpm -r --filter @getriebe/workflow... build && node examples/embedded-engine.ts",
     "example:http": "node examples/order-http.ts",
+    "example:http-connector": "node apps/server/examples/http-connector/inventory.ts",
     "example:purchase-order-messages": "pnpm -r --filter @getriebe/server... build && node apps/server/examples/purchase-order/demo.ts",
     "example:order-revision": "pnpm -r --filter @getriebe/server... build && node apps/server/test-support/order-revision-demo.ts",
     "format": "biome format --write .",

@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
+import { connectorValueKinds } from "../services/connectors.ts";
 
 const diagnostic = Schema.Struct({
   severity: Schema.Literals(["error", "warning", "info"]),
@@ -218,7 +219,26 @@ export const capabilityIds = [
   "service-task",
 ] as const;
 
+const connectorMetadataBody = Schema.Struct({
+  id: Schema.String,
+  version: Schema.String,
+  label: Schema.String,
+  connections: Schema.Array(Schema.String),
+  settings: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      choices: Schema.optionalKey(Schema.Array(Schema.String)),
+      pattern: Schema.optionalKey(Schema.String),
+      hint: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  inputs: Schema.Array(Schema.Literals(connectorValueKinds)),
+  outputs: Schema.Array(Schema.Literals(connectorValueKinds)),
+});
+
 export const capabilitiesBody = Schema.Struct({
+  connectors: Schema.Array(connectorMetadataBody),
   implementation: Schema.Struct({
     name: Schema.String,
     version: Schema.String,
