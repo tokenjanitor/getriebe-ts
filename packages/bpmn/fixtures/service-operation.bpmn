@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+  xmlns:tns="urn:example:reservation"
+  xmlns:payload="urn:example:reservation:payload"
+  xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"
+  targetNamespace="urn:example:reservation">
+  <bpmn:import namespace="urn:example:reservation:payload" location="reservation.xsd"
+    importType="http://www.w3.org/2001/XMLSchema" />
+  <bpmn:itemDefinition id="Text" structureRef="xs:string" />
+  <bpmn:itemDefinition id="RequestPayload" structureRef="payload:ReservationRequest" />
+  <bpmn:itemDefinition id="ResponsePayload" structureRef="payload:ReservationResponse" />
+  <bpmn:message id="ReservationRequest.V1" itemRef="tns:RequestPayload" />
+  <bpmn:message id="ReservationResponse.V1" itemRef="tns:ResponsePayload" />
+  <bpmn:error id="WindowClosed" name="Delivery window closed" errorCode="DELIVERY_WINDOW_CLOSED" />
+  <bpmn:interface id="Warehouse" name="Warehouse">
+    <bpmn:operation id="ReserveSlot" name="Reserve slot">
+      <bpmn:inMessageRef>tns:ReservationRequest.V1</bpmn:inMessageRef>
+      <bpmn:outMessageRef>tns:ReservationResponse.V1</bpmn:outMessageRef>
+      <bpmn:errorRef>tns:WindowClosed</bpmn:errorRef>
+    </bpmn:operation>
+  </bpmn:interface>
+  <bpmn:resource id="reviewer" name="Reviewer" />
+  <bpmn:process id="Reservation" isExecutable="true">
+    <bpmn:property id="requestedSlot" itemSubjectRef="tns:Text" />
+    <bpmn:property id="warehouse" itemSubjectRef="tns:Text" />
+    <bpmn:property id="confirmedReservation" itemSubjectRef="tns:Text" />
+    <bpmn:startEvent id="Start" />
+    <bpmn:serviceTask id="Reserve" implementation="##unspecified"
+      operationRef="tns:ReserveSlot" getriebe:handler="reserve-slot">
+      <bpmn:ioSpecification>
+        <bpmn:dataInput id="Request" itemSubjectRef="tns:RequestPayload" />
+        <bpmn:dataOutput id="Response" itemSubjectRef="tns:ResponsePayload" />
+        <bpmn:inputSet><bpmn:dataInputRefs>Request</bpmn:dataInputRefs></bpmn:inputSet>
+        <bpmn:outputSet><bpmn:dataOutputRefs>Response</bpmn:dataOutputRefs></bpmn:outputSet>
+      </bpmn:ioSpecification>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>requestedSlot</bpmn:sourceRef>
+        <bpmn:targetRef>Request</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$requestedSlot</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$Request/slotId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataInputAssociation>
+        <bpmn:sourceRef>warehouse</bpmn:sourceRef>
+        <bpmn:targetRef>Request</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$warehouse</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$Request/warehouseId</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataInputAssociation>
+      <bpmn:dataOutputAssociation>
+        <bpmn:sourceRef>Response</bpmn:sourceRef>
+        <bpmn:targetRef>confirmedReservation</bpmn:targetRef>
+        <bpmn:assignment>
+          <bpmn:from xsi:type="bpmn:tFormalExpression">$Response/reservationId</bpmn:from>
+          <bpmn:to xsi:type="bpmn:tFormalExpression">$confirmedReservation</bpmn:to>
+        </bpmn:assignment>
+      </bpmn:dataOutputAssociation>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="CatchWindowClosed" attachedToRef="tns:Reserve">
+      <bpmn:errorEventDefinition errorRef="tns:WindowClosed" />
+    </bpmn:boundaryEvent>
+    <bpmn:userTask id="ChooseAnotherSlot" name="Choose another delivery slot">
+      <bpmn:potentialOwner><bpmn:resourceRef>tns:reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="Reserved" />
+    <bpmn:endEvent id="Replanned" />
+    <bpmn:sequenceFlow id="RequestReservation" sourceRef="Start" targetRef="Reserve" />
+    <bpmn:sequenceFlow id="SlotReserved" sourceRef="Reserve" targetRef="Reserved" />
+    <bpmn:sequenceFlow id="PickSlot" sourceRef="CatchWindowClosed" targetRef="ChooseAnotherSlot" />
+    <bpmn:sequenceFlow id="SlotChanged" sourceRef="ChooseAnotherSlot" targetRef="Replanned" />
+  </bpmn:process>
+</bpmn:definitions>

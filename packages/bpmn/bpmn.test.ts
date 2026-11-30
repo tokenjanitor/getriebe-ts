@@ -676,7 +676,7 @@ test("imports typed direct I/O and a namespaced service handler", () => {
   );
   assertInvalid(
     xml.replace('getriebe:handler="approval-policy"', 'operationRef="remote"'),
-    "unsupported-attribute",
+    "invalid-operation-reference",
     "evaluate",
   );
   assertInvalid(

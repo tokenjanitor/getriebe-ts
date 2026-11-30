@@ -1,7 +1,6 @@
 import {
   decodeProcessData,
   encodeProcessValue,
-  type ProcessData,
 } from "@getriebe/process-values";
 import {
   Cause,
@@ -35,7 +34,7 @@ import type {
   TransactionService,
 } from "../persistence/transactions.ts";
 import { RecipientResolutionError } from "../worklist/recipient.ts";
-import { matchesPorts, type ServiceHandler } from "./handlers.ts";
+import { matchesPorts, ServiceFault, type ServiceHandler } from "./handlers.ts";
 import {
   conflict,
   currentAttempt,
@@ -56,6 +55,7 @@ interface Work {
 
 type Outcome =
   | { readonly status: "succeeded"; readonly result: InstanceData }
+  | { readonly status: "faulted"; readonly code: string }
   | { readonly status: "failed"; readonly diagnostic: ServiceDiagnostic };
 
 const handlerFailure = {
@@ -67,6 +67,11 @@ const invalidResult = {
   severity: "error",
   code: "invalid-service-result",
   message: "Service handler result does not match the declared output ports",
+} satisfies ServiceDiagnostic;
+const undeclaredFault = {
+  severity: "error",
+  code: "undeclared-service-fault",
+  message: "The Service Task Operation does not declare the reported fault",
 } satisfies ServiceDiagnostic;
 const missingHandler = {
   severity: "error",
@@ -287,8 +292,10 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
           })
           .pipe(Effect.mapError(() => handlerFailure)),
       ),
-      Effect.flatMap((output: ProcessData) =>
-        Effect.try({
+      Effect.flatMap((output): Effect.Effect<Outcome, ServiceDiagnostic> => {
+        if (output instanceof ServiceFault)
+          return Effect.succeed({ status: "faulted", code: output.code });
+        return Effect.try({
           try: () => {
             const wire = Object.fromEntries(
               Object.entries(output).map(([key, value]) => {
@@ -312,8 +319,8 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             } satisfies Outcome;
           },
           catch: () => invalidResult,
-        }),
-      ),
+        });
+      }),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
@@ -391,23 +398,57 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
               );
               return;
             }
-            const next = workflow.completeActivity(before, active.id);
-            if (next.executedNodeId !== active.nodeId)
+            const { node } = findElement(active.nodeId);
+            if (
+              outcome.status === "faulted" &&
+              (node?.kind !== "serviceTask" ||
+                !node.operation?.errorCodes.includes(outcome.code))
+            ) {
+              yield* endAttempt(
+                tx,
+                execution,
+                attempt,
+                "failed",
+                undeclaredFault,
+              );
+              return;
+            }
+            const next =
+              outcome.status === "faulted"
+                ? workflow.faultServiceActivity(before, active.id, outcome.code)
+                : workflow.completeActivity(before, active.id);
+            if (
+              outcome.status === "faulted"
+                ? next.modeledError === undefined
+                : next.executedNodeId !== active.nodeId
+            )
               return yield* Effect.die(
                 new Error("Workflow did not accept the service result"),
               );
 
             const progressed = yield* driveInstance(
               tx,
-              applyResult(
-                process,
-                execution.outputs,
-                outcome.result,
-                workflow,
-                next.instance,
-                active.scopeExecutionId,
-              ),
+              outcome.status === "faulted"
+                ? { ...process, workflowSnapshot: next.instance.snapshot() }
+                : applyResult(
+                    process,
+                    execution.outputs,
+                    outcome.result,
+                    workflow,
+                    next.instance,
+                    active.scopeExecutionId,
+                  ),
               version,
+              next.termination,
+              undefined,
+              next.modeledError === undefined
+                ? undefined
+                : {
+                    error: next.modeledError,
+                    executionId: execution.id,
+                    attemptId: attempt.id,
+                    scopePath: execution.scopePath,
+                  },
             ).pipe(
               Effect.catchIf(
                 (error) => error instanceof RecipientResolutionError,
@@ -434,11 +475,23 @@ export const makeServiceRunner = Effect.fn("ServiceWorker.make")(function* ({
             if (progressed === undefined) return;
             yield* saveProcessInstance(tx, progressed);
             const endedAt = yield* timestamp;
+            const boundaryNodeId = next.modeledError?.handlerNodeId;
+            const boundaryEventId =
+              boundaryNodeId === undefined
+                ? undefined
+                : findElement(boundaryNodeId).node?.id;
             yield* replaceCurrentAttempt(tx, execution, {
               ...attempt,
-              state: "completed",
-              result: outcome.result,
               endedAt,
+              ...(outcome.status === "faulted"
+                ? {
+                    state: "faulted",
+                    faultCode: outcome.code,
+                    ...(boundaryEventId === undefined
+                      ? {}
+                      : { boundaryEventId }),
+                  }
+                : { state: "completed", result: outcome.result }),
             });
             yield* clearAssignmentIssue(tx, process.id, {
               kind: "service-task",

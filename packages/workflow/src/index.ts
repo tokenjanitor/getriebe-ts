@@ -335,6 +335,7 @@ export interface WorkflowModeledError {
   readonly scopeExecutionId?: string;
   readonly handlerNodeId?: string;
   readonly handlerExecutionId?: string;
+  readonly handlerActivityId?: string;
 }
 
 export interface WorkflowAdvance {
@@ -591,8 +592,19 @@ export class Workflow {
 
     const enabled = new Set(this.#net.enabledTransitions(state.marking));
     for (const step of this.#steps) {
-      if (step.kind === "throw-error" && enabled.has(step.transitionId))
-        return this.#throwError(instance, state, step);
+      if (step.kind === "throw-error" && enabled.has(step.transitionId)) {
+        const owner = this.#scopeByNode.get(step.nodeId);
+        const origin = instance.scopeExecutions.find(
+          ({ nodeId }) => nodeId === owner,
+        );
+        return this.#throwError(
+          instance,
+          state,
+          step.nodeId,
+          step.errorCode,
+          origin,
+        );
+      }
       if (step.kind === "terminate" && enabled.has(step.transitionId))
         return this.#withdrawScope(instance, state, {
           scopeId: step.scopeId,
@@ -825,15 +837,10 @@ export class Workflow {
   #throwError(
     instance: WorkflowInstance,
     state: State,
-    {
-      nodeId,
-      errorCode,
-    }: Extract<CompiledDefinition["steps"][number], { kind: "throw-error" }>,
+    nodeId: string,
+    errorCode: string,
+    origin: WorkflowScopeExecution | undefined,
   ): WorkflowAdvance {
-    const owner = this.#scopeByNode.get(nodeId);
-    const origin = instance.scopeExecutions.find(
-      (scope) => scope.nodeId === owner,
-    );
     const modeledError: WorkflowModeledError = {
       errorCode,
       throwNodeId: nodeId,
@@ -1169,6 +1176,63 @@ export class Workflow {
     const data = Object.freeze({ ...scope.data, ...validated });
     const scopeData = new Map(state.scopeData).set(executionId, data);
     return this.#newInstance({ ...state, scopeData });
+  }
+
+  faultServiceActivity(
+    instance: WorkflowInstance,
+    id: string,
+    errorCode: string,
+  ): WorkflowAdvance {
+    const waiting = this.#waitingActivity(instance, id);
+    if (waiting === undefined) throw new WorkflowActivityError(id);
+    const { state, activity, plan, token } = waiting;
+    if (!plan.serviceErrors?.codes.has(errorCode))
+      throw new WorkflowActivityResultError(
+        "Service Task did not declare this BPMN Error code",
+      );
+    const handler = plan.serviceErrors.handlers.get(errorCode);
+    if (handler === undefined) {
+      const origin = instance.scopeExecutions.find(
+        ({ id }) => id === activity.scopeExecutionId,
+      );
+      return this.#throwError(instance, state, plan.nodeId, errorCode, origin);
+    }
+
+    let iterations = state.loopIterations;
+    if (iterations.has(plan.nodeId)) {
+      const remaining = new Map(iterations);
+      remaining.delete(plan.nodeId);
+      iterations = remaining;
+    }
+    const fired = this.#fire(
+      state,
+      handler.eventId,
+      handler.transitionId,
+      iterations,
+      true,
+      [{ place: plan.place, tokens: [token] }],
+      { activityId: id },
+    );
+    if (fired.instance.status === "failed") return fired;
+    return {
+      ...fired,
+      modeledError: {
+        errorCode,
+        throwNodeId: activity.nodeId,
+        ...(activity.scopeExecutionId === undefined
+          ? {}
+          : { scopeExecutionId: activity.scopeExecutionId }),
+        handlerNodeId: handler.eventId,
+        handlerActivityId: id,
+      },
+      termination: {
+        eventId: handler.eventId,
+        errorThrowNodeId: activity.nodeId,
+        withdrawnActivities: [activity],
+        withdrawnTimers: [],
+        withdrawnScopeTimers: [],
+      },
+    };
   }
 
   completeActivity(

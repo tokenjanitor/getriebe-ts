@@ -8,6 +8,8 @@ import {
 const safeDiagnostics: Readonly<Record<string, string>> = {
   "service-handler-failed": "The service handler reported a technical failure",
   "invalid-service-result": "The service returned an invalid result",
+  "undeclared-service-fault":
+    "The Service Task Operation does not declare the reported fault",
   "service-handler-unavailable": "The service handler is unavailable",
   "service-not-active": "The service task is no longer active",
   "service-storage-conflict": "The service result could not be saved",
@@ -40,6 +42,7 @@ export function serviceExecutionView(execution: ServiceExecution) {
         terminateEventId,
         errorEventId,
         boundaryEventId,
+        faultCode,
       }) => ({
         id,
         state,
@@ -49,6 +52,7 @@ export function serviceExecutionView(execution: ServiceExecution) {
         ...(errorEventId === undefined ? {} : { errorEventId }),
         ...(terminateEventId === undefined ? {} : { terminateEventId }),
         ...(boundaryEventId === undefined ? {} : { boundaryEventId }),
+        ...(faultCode === undefined ? {} : { faultCode }),
       }),
     ),
   };

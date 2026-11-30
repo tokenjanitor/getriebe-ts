@@ -189,6 +189,18 @@ export const bindModelRoles = Effect.fn("Models.bindRoles")(function* (
           message: `Declared ports do not match registered handler ${node.handler}`,
           elementId: node.id,
         });
+      } else if (
+        handler.faultCodes?.some(
+          (code) => !node.operation?.errorCodes.includes(code),
+        )
+      ) {
+        diagnostics.push({
+          severity: "error",
+          code: "service-handler-fault-mismatch",
+          message:
+            "The BPMN Operation must declare every fault code advertised by the handler",
+          elementId: node.id,
+        });
       }
     }
   }

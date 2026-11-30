@@ -9,14 +9,15 @@ import {
   named,
 } from "./xml.js";
 
-interface ErrorContext extends ReadContext {
+export interface ErrorContext extends ReadContext {
   readonly errors: ReadonlyMap<string, Element>;
 }
 
 export function readErrorCode(
   event: Element,
-  { errors, namespace, issues }: ErrorContext,
+  context: ErrorContext,
 ): string | undefined {
+  const { issues } = context;
   if (
     [
       "dataInput",
@@ -58,7 +59,20 @@ export function readErrorCode(
     );
     return;
   }
-  const id = localRef(reference, definition, namespace);
+  return readDeclaredErrorCode(reference, definition, context, event);
+}
+
+export function readDeclaredErrorCode(
+  reference: string,
+  referenceElement: Element,
+  {
+    errors,
+    namespace,
+    issues,
+  }: Pick<ErrorContext, "errors" | "namespace" | "issues">,
+  event = referenceElement,
+): string | undefined {
+  const id = localRef(reference, referenceElement, namespace);
   const declaration = id === undefined ? undefined : errors.get(id);
   if (declaration === undefined) {
     error(
@@ -114,7 +128,7 @@ export function readBoundaryError(
     error(
       issues,
       "invalid-error-attachment",
-      "Expected a local Call Activity reference",
+      "Expected a local activity reference",
       event,
     );
   const interrupting = attr(event, "cancelActivity")?.trim();

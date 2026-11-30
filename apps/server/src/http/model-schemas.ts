@@ -216,6 +216,7 @@ export const capabilityIds = [
   "script-task-javascript",
   "personal-assignment",
   "service-task",
+  "service-operation",
 ] as const;
 
 export const capabilitiesBody = Schema.Struct({

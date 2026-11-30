@@ -28,6 +28,7 @@ export type ServiceAttemptState =
   | "pending"
   | "running"
   | "completed"
+  | "faulted"
   | "failed"
   | "conflict"
   | "unknown"
@@ -55,6 +56,7 @@ export interface ServiceAttempt {
   readonly requestedBy?: { readonly id: string; readonly displayName: string };
   readonly diagnostics: readonly ServiceDiagnostic[];
   readonly result?: InstanceData;
+  readonly faultCode?: string;
 }
 
 export interface ServiceExecution {
@@ -236,7 +238,12 @@ export const withdrawServiceActivity = Effect.fn("ServiceTask.withdraw")(
     if (execution === undefined)
       throw new TypeError("Missing Service Task execution");
     const attempt = currentAttempt(execution);
-    if (attempt.state === "completed" || attempt.state === "withdrawn") return;
+    if (
+      attempt.state === "completed" ||
+      attempt.state === "faulted" ||
+      attempt.state === "withdrawn"
+    )
+      return;
     yield* replaceCurrentAttempt(tx, execution, {
       ...attempt,
       state: "withdrawn",
@@ -270,7 +277,7 @@ export const retryServiceTask = Effect.fn("ServiceTask.retryAttempt")(
       return yield* new ServiceRetryRejected({
         reason: "attempt-already-running",
       });
-    if (latest.state === "completed")
+    if (latest.state === "completed" || latest.state === "faulted")
       return yield* new ServiceRetryRejected({
         reason: "service-already-complete",
       });

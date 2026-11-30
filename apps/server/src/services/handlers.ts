@@ -10,6 +10,22 @@ export type ServiceFields = Readonly<Record<string, ValueKind>>;
 export interface ServiceContract {
   readonly inputs: ServiceFields;
   readonly outputs: ServiceFields;
+  readonly faultCodes?: readonly string[];
+}
+
+const serviceFaultBrand = Symbol("ServiceFault");
+
+export class ServiceFault {
+  readonly [serviceFaultBrand] = true;
+  readonly code: string;
+
+  constructor(code: string) {
+    this.code = code;
+  }
+}
+
+export function fault(code: string): ServiceFault {
+  return new ServiceFault(code);
 }
 
 export interface ServiceContext {
@@ -29,7 +45,7 @@ export interface ServiceHandler extends ServiceContract {
   readonly invoke: (
     inputs: ProcessData,
     context: ServiceContext,
-  ) => Effect.Effect<ProcessData, ServiceInvocationError>;
+  ) => Effect.Effect<ProcessData | ServiceFault, ServiceInvocationError>;
 }
 
 type Values<Fields extends ServiceFields> = {
@@ -43,8 +59,12 @@ export function defineServiceHandler<
   const I extends ServiceFields,
   const O extends ServiceFields,
 >(
-  contract: { readonly inputs: I; readonly outputs: O },
-  run: (input: Values<I>, context: ServiceContext) => Values<O>,
+  contract: {
+    readonly inputs: I;
+    readonly outputs: O;
+    readonly faultCodes?: readonly string[];
+  },
+  run: (input: Values<I>, context: ServiceContext) => Values<O> | ServiceFault,
 ): ServiceHandler {
   return defineEffectServiceHandler(contract, (input, context) =>
     Effect.try({
@@ -59,15 +79,22 @@ export function defineEffectServiceHandler<
   const O extends ServiceFields,
   E,
 >(
-  contract: { readonly inputs: I; readonly outputs: O },
+  contract: {
+    readonly inputs: I;
+    readonly outputs: O;
+    readonly faultCodes?: readonly string[];
+  },
   run: (
     input: Values<I>,
     context: ServiceContext,
-  ) => Effect.Effect<Values<O>, E>,
+  ) => Effect.Effect<Values<O> | ServiceFault, E>,
 ): ServiceHandler {
   return {
     inputs: Object.freeze({ ...contract.inputs }),
     outputs: Object.freeze({ ...contract.outputs }),
+    ...(contract.faultCodes === undefined
+      ? {}
+      : { faultCodes: Object.freeze([...contract.faultCodes]) }),
     invoke: (input, context) =>
       Effect.suspend(() => run(input as Values<I>, context)).pipe(
         Effect.mapError((cause) => new ServiceInvocationError({ cause })),

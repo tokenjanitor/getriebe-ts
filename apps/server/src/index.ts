@@ -35,7 +35,9 @@ export { makeServer } from "./server.ts";
 export {
   defineEffectServiceHandler,
   defineServiceHandler,
+  fault,
   type ServiceContext,
+  ServiceFault,
   type ServiceHandler,
   ServiceInvocationError,
 } from "./services/handlers.ts";

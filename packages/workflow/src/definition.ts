@@ -105,7 +105,11 @@ export type WorkflowNode = FlowNode &
           | "end"
           | "xor"
           | "and"
-          | WorkflowActivityKind;
+          | Exclude<WorkflowActivityKind, "serviceTask">;
+      }
+    | {
+        readonly kind: "serviceTask";
+        readonly errorCodes?: readonly string[];
       }
     | {
         readonly kind: "businessRuleTask";
@@ -210,6 +214,15 @@ interface ActivityPlan {
   readonly requiredInputs: readonly string[];
   readonly multiInstance?: ParallelMultiInstance;
   readonly timer?: TimerPlan;
+  readonly serviceErrors?: {
+    readonly codes: ReadonlySet<string>;
+    readonly handlers: ReadonlyMap<string, ErrorHandlerPlan>;
+  };
+}
+
+interface ErrorHandlerPlan {
+  readonly eventId: string;
+  readonly transitionId: string;
 }
 
 export function isActivityKind(
@@ -626,6 +639,19 @@ function compileScope(
         "Expected an explicit nonempty BPMN Error code",
         id,
       );
+    if (
+      node.kind === "serviceTask" &&
+      node.errorCodes !== undefined &&
+      (node.errorCodes.some(
+        (code) => typeof code !== "string" || code.trim() === "",
+      ) ||
+        new Set(node.errorCodes).size !== node.errorCodes.length)
+    )
+      throw new WorkflowDefinitionError(
+        "invalid-bpmn-error",
+        "Service Task error codes must be distinct and nonempty",
+        id,
+      );
     if (kind === "end" || kind === "terminateEnd" || kind === "errorEnd") {
       hasEnd = true;
       if (kind === "end" && owner === undefined) endIds.add(id);
@@ -755,13 +781,15 @@ function compileScope(
     if (node.kind === "boundaryError") {
       const codes = handlers.get(node.attachedTo) ?? new Map();
       if (
-        attached?.node.kind !== "callActivity" ||
+        (attached?.node.kind !== "callActivity" &&
+          (attached?.node.kind !== "serviceTask" ||
+            !attached.node.errorCodes?.includes(node.errorCode))) ||
         flow === undefined ||
         codes.has(node.errorCode)
       )
         throw new WorkflowDefinitionError(
           "invalid-bpmn-error",
-          "Expected a distinct BPMN Error code on a local Call Activity",
+          "Expected a distinct BPMN Error code on a local Call Activity or declared by a local Service Task",
           node.id,
         );
       codes.set(node.errorCode, { id: node.id, flow });
@@ -828,6 +856,21 @@ function compileScope(
 
   const loopPlaces: string[] = [];
   const activityPlaces: string[] = [];
+  function errorHandlerTransitions(
+    nodeId: string,
+    place: string,
+  ): ReadonlyMap<string, ErrorHandlerPlan> {
+    return new Map(
+      [...(handlers.get(nodeId) ?? [])].map(([code, { id, flow }]) => [
+        code,
+        {
+          eventId: id,
+          transitionId: addTransition([place], [flowPlace(flow)]),
+        },
+      ]),
+    );
+  }
+
   function activityPlan(
     node: WorkflowNode,
     continuation: readonly string[],
@@ -843,6 +886,14 @@ function compileScope(
       place,
       completeTransitionId,
       requiredInputs: Array.from(new Set(node.requiredInputs)),
+      ...(node.kind !== "serviceTask" || node.errorCodes === undefined
+        ? {}
+        : {
+            serviceErrors: {
+              codes: new Set(node.errorCodes),
+              handlers: errorHandlerTransitions(node.id, place),
+            },
+          }),
       ...(node.multiInstance === undefined
         ? {}
         : {
@@ -973,20 +1024,7 @@ function compileScope(
                 inputs: node.inputs,
                 outputs: node.outputs,
                 targetVersionId: node.target.id,
-                errorHandlers: new Map(
-                  [...(handlers.get(nodeId) ?? [])].map(
-                    ([code, { id, flow }]) => [
-                      code,
-                      {
-                        eventId: id,
-                        transitionId: addTransition(
-                          [waiting],
-                          [flowPlace(flow)],
-                        ),
-                      },
-                    ],
-                  ),
-                ),
+                errorHandlers: errorHandlerTransitions(nodeId, waiting),
               },
             }
           : {}),

@@ -45,6 +45,14 @@ export interface BpmnMessageExchange {
   readonly incomingField: string;
 }
 
+export interface BpmnOperation {
+  readonly id: string;
+  readonly interfaceId: string;
+  readonly input: MessageContract;
+  readonly output?: MessageContract;
+  readonly errorCodes: readonly string[];
+}
+
 export interface BpmnErrorEnd {
   readonly id: string;
   readonly kind: "errorEnd";
@@ -172,7 +180,11 @@ export type BpmnNode =
       readonly recipientField?: string;
       readonly multiInstance?: BpmnParallelMultiInstance;
     })
-  | (BpmnTask & { readonly kind: "serviceTask"; readonly handler: string })
+  | (BpmnTask & {
+      readonly kind: "serviceTask";
+      readonly handler: string;
+      readonly operation?: BpmnOperation;
+    })
   | {
       readonly kind: "businessRuleTask";
       readonly id: string;
@@ -217,6 +229,7 @@ export type BpmnCapability =
   | "parallel-multi-instance"
   | "personal-assignment"
   | "service-task"
+  | "service-operation"
   | "business-rule-task"
   | "script-task-expression"
   | "script-task-javascript"

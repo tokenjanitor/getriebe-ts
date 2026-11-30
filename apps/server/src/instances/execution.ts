@@ -17,6 +17,7 @@ import {
   type WorkflowAdvance,
   type WorkflowCallExecution,
   type WorkflowFailure,
+  type WorkflowModeledError,
   type WorkflowNode,
   type WorkflowScope,
   WorkflowTimeError,
@@ -49,6 +50,7 @@ import type {
   InstanceIssue,
   ModeledErrorEvent,
   ProcessInstance,
+  SubProcessPath,
 } from "./repository.ts";
 
 function compileScope(
@@ -143,6 +145,9 @@ function compileScope(
         id: node.id,
         kind: node.kind,
         requiredInputs: node.inputs.map(({ source }) => source),
+        ...(node.kind !== "serviceTask" || node.operation === undefined
+          ? {}
+          : { errorCodes: node.operation.errorCodes }),
         ...(node.loop === undefined ? {} : { loop: node.loop }),
         ...(node.kind === "userTask" && node.multiInstance !== undefined
           ? {
@@ -458,6 +463,12 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
   version: StoredModelVersion,
   initialTermination?: NonNullable<WorkflowAdvance["termination"]>,
   timedOutMessage?: WorkflowActivity,
+  initialServiceFault?: {
+    readonly error: WorkflowModeledError;
+    readonly executionId: string;
+    readonly attemptId: string;
+    readonly scopePath: SubProcessPath | undefined;
+  },
 ) {
   if (record.versionId !== version.id || record.modelId !== version.modelId) {
     throw new TypeError(
@@ -492,6 +503,67 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
         : { parentExecutionId: call.scopeExecutionId }),
     });
   }
+  function recordError(
+    event: WorkflowModeledError,
+    scopePath: SubProcessPath | undefined,
+    service?: { readonly executionId: string; readonly attemptId: string },
+  ) {
+    const {
+      throwNodeId,
+      errorCode,
+      handlerNodeId,
+      handlerExecutionId,
+      handlerActivityId,
+    } = event;
+    const source = findElement(throwNodeId);
+    if (
+      source.node?.kind !== (service === undefined ? "errorEnd" : "serviceTask")
+    )
+      throw new TypeError("Missing BPMN Error source for history");
+    const catcher =
+      handlerNodeId === undefined ? undefined : findElement(handlerNodeId);
+    if (
+      catcher !== undefined &&
+      (catcher.node?.kind !== "boundaryError" ||
+        (handlerExecutionId === undefined && handlerActivityId === undefined))
+    )
+      throw new TypeError("Missing Error Boundary Event for history");
+    modeledErrors.push({
+      at,
+      errorCode,
+      source: {
+        bpmnElementId: source.node.id,
+        versionId: source.version.id,
+        ...(service === undefined
+          ? {}
+          : {
+              serviceExecutionId: service.executionId,
+              serviceAttemptId: service.attemptId,
+            }),
+      },
+      ...(scopePath === undefined ? {} : { scopePath }),
+      ...(catcher?.node === undefined
+        ? {}
+        : {
+            handler: {
+              bpmnElementId: catcher.node.id,
+              versionId: catcher.version.id,
+              ...(handlerExecutionId === undefined
+                ? {}
+                : { callExecutionId: handlerExecutionId }),
+              ...(handlerActivityId === undefined
+                ? {}
+                : { serviceActivityId: handlerActivityId }),
+            },
+          }),
+    });
+  }
+  if (initialServiceFault !== undefined)
+    recordError(
+      initialServiceFault.error,
+      initialServiceFault.scopePath,
+      initialServiceFault,
+    );
   for (const call of initialTermination?.withdrawnCalls ?? [])
     recordCall("withdrawn", call);
   while (instance.status === "running") {
@@ -525,42 +597,11 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       },
     });
     if (next.instance === instance) break;
-    if (next.modeledError !== undefined) {
-      const {
-        throwNodeId,
-        errorCode,
-        scopeExecutionId,
-        handlerNodeId,
-        handlerExecutionId,
-      } = next.modeledError;
-      const source = findElement(throwNodeId);
-      if (source.node?.kind !== "errorEnd")
-        throw new TypeError("Missing Error End Event for history");
-      const scopePath = subProcessPath(instance, scopeExecutionId);
-      const catcher =
-        handlerNodeId === undefined ? undefined : findElement(handlerNodeId);
-      if (
-        catcher !== undefined &&
-        (catcher.node?.kind !== "boundaryError" ||
-          handlerExecutionId === undefined)
-      )
-        throw new TypeError("Missing Error Boundary Event for history");
-      modeledErrors.push({
-        at,
-        errorCode,
-        source: { bpmnElementId: source.node.id, versionId: source.version.id },
-        ...(scopePath === undefined ? {} : { scopePath }),
-        ...(catcher?.node === undefined || handlerExecutionId === undefined
-          ? {}
-          : {
-              handler: {
-                bpmnElementId: catcher.node.id,
-                versionId: catcher.version.id,
-                callExecutionId: handlerExecutionId,
-              },
-            }),
-      });
-    }
+    if (next.modeledError !== undefined)
+      recordError(
+        next.modeledError,
+        subProcessPath(instance, next.modeledError.scopeExecutionId),
+      );
     instance = next.instance;
     if (next.termination !== undefined) {
       terminations.push(next.termination);

@@ -133,6 +133,7 @@ const serviceAttemptFields = {
     "pending",
     "running",
     "completed",
+    "faulted",
     "failed",
     "conflict",
     "unknown",
@@ -144,6 +145,7 @@ const serviceAttemptFields = {
   terminateEventId: Schema.optionalKey(Schema.String),
   errorEventId: Schema.optionalKey(Schema.String),
   boundaryEventId: Schema.optionalKey(Schema.String),
+  faultCode: Schema.optionalKey(Schema.String),
 };
 
 export const ServiceExecutionBody = Schema.Struct({
@@ -157,6 +159,7 @@ export const ServiceExecutionBody = Schema.Struct({
     "waiting",
     "running",
     "completed",
+    "faulted",
     "failed",
     "conflict",
     "unknown",

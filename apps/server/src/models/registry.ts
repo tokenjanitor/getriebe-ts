@@ -85,8 +85,10 @@ export function configureModelRegistry(
     availableCapabilities.add("message-or-timer");
   if (serviceHandlerContracts.size === 0) {
     availableCapabilities.delete("service-task");
+    availableCapabilities.delete("service-operation");
   } else if (options.availableCapabilities === undefined) {
     availableCapabilities.add("service-task");
+    availableCapabilities.add("service-operation");
   }
   const extraVisibility = options.authorizedVersionIds;
   const authorizedVersionIds: VersionVisibility = combineVisibility(

@@ -58,12 +58,15 @@ export interface ModeledErrorEvent {
   readonly source: {
     readonly bpmnElementId: string;
     readonly versionId: string;
+    readonly serviceExecutionId?: string;
+    readonly serviceAttemptId?: string;
   };
   readonly scopePath?: SubProcessPath;
   readonly handler?: {
     readonly bpmnElementId: string;
     readonly versionId: string;
-    readonly callExecutionId: string;
+    readonly callExecutionId?: string;
+    readonly serviceActivityId?: string;
   };
 }
 
@@ -204,11 +207,16 @@ function readModeledError(value: JsonValue): ModeledErrorEvent {
     !isRecord(source) ||
     typeof source.bpmnElementId !== "string" ||
     typeof source.versionId !== "string" ||
+    (source.serviceExecutionId !== undefined &&
+      typeof source.serviceExecutionId !== "string") ||
+    (source.serviceAttemptId !== undefined &&
+      typeof source.serviceAttemptId !== "string") ||
     (handler !== undefined &&
       (!isRecord(handler) ||
         typeof handler.bpmnElementId !== "string" ||
         typeof handler.versionId !== "string" ||
-        typeof handler.callExecutionId !== "string"))
+        (typeof handler.callExecutionId !== "string" &&
+          typeof handler.serviceActivityId !== "string")))
   )
     throw new TypeError("Invalid stored BPMN Error");
   return {
@@ -217,6 +225,12 @@ function readModeledError(value: JsonValue): ModeledErrorEvent {
     source: {
       bpmnElementId: source.bpmnElementId,
       versionId: source.versionId,
+      ...(source.serviceExecutionId === undefined
+        ? {}
+        : { serviceExecutionId: source.serviceExecutionId }),
+      ...(source.serviceAttemptId === undefined
+        ? {}
+        : { serviceAttemptId: source.serviceAttemptId }),
     },
     ...(scopePath === undefined ? {} : { scopePath: readScopePath(scopePath) }),
     ...(handler === undefined
@@ -225,7 +239,12 @@ function readModeledError(value: JsonValue): ModeledErrorEvent {
           handler: {
             bpmnElementId: handler.bpmnElementId as string,
             versionId: handler.versionId as string,
-            callExecutionId: handler.callExecutionId as string,
+            ...(typeof handler.callExecutionId === "string"
+              ? { callExecutionId: handler.callExecutionId }
+              : {}),
+            ...(typeof handler.serviceActivityId === "string"
+              ? { serviceActivityId: handler.serviceActivityId }
+              : {}),
           },
         }),
   };

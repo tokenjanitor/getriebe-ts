@@ -25,6 +25,7 @@ import type {
   BpmnScope,
 } from "./model.js";
 import { readMultiInstance } from "./multi-instance.js";
+import { readOperationBinding, readOperations } from "./operation.js";
 import {
   localRef,
   type ReadContext,
@@ -104,6 +105,7 @@ interface ReadNodeContext extends ReadContext {
   readonly imports: readonly Element[];
   readonly errors: ReadonlyMap<string, Element>;
   readonly messages: ReadonlyMap<string, MessageDeclaration>;
+  readonly operations: ReturnType<typeof readOperations>;
   readonly capabilities: Set<BpmnCapability>;
 }
 
@@ -127,6 +129,9 @@ export function nodeUsesCapability(
     (capability === "message-or-timer" && node.kind === "eventBasedGateway") ||
     (capability === "correlated-messages" &&
       (node.kind === "sendTask" || node.kind === "messageCatch")) ||
+    (capability === "service-operation" &&
+      node.kind === "serviceTask" &&
+      node.operation !== undefined) ||
     (capability === "bpmn-error" &&
       (node.kind === "errorEnd" || node.kind === "boundaryError")) ||
     (node.kind === "scriptTask" &&
@@ -541,11 +546,17 @@ function readNode(
   }
   const user = bpmn(element, "userTask");
   const rule = bpmn(element, "businessRuleTask");
-  checkAttributes(element, [...common, "implementation"], issues, [
-    ...(user || rule
-      ? []
-      : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
-  ]);
+  const service = !user && !rule;
+  checkAttributes(
+    element,
+    [...common, "implementation", ...(service ? ["operationRef"] : [])],
+    issues,
+    [
+      ...(user || rule
+        ? []
+        : [{ namespace: EXTENSION_NAMESPACE, local: "handler" }]),
+    ],
+  );
   checkChildren(
     element,
     [
@@ -572,6 +583,47 @@ function readNode(
       element,
     );
   }
+  if (service) {
+    const operationRef = attr(element, "operationRef");
+    const binding =
+      operationRef === undefined
+        ? undefined
+        : readOperationBinding(
+            element,
+            operationRef,
+            context.operations,
+            context,
+          );
+    if (operationRef !== undefined && binding === undefined) return;
+    const data = binding ?? readTaskData(element, context);
+    const loop = readActivityLoop(element, context);
+    const handler = element.getAttributeNS(EXTENSION_NAMESPACE, "handler");
+    if (
+      handler === null ||
+      handler.trim() === "" ||
+      handler.trim() !== handler
+    ) {
+      error(
+        issues,
+        "missing-handler",
+        "Expected a Getriebe handler name",
+        element,
+      );
+      return;
+    }
+    return {
+      element,
+      node: {
+        id,
+        inputs: data.inputs,
+        outputs: data.outputs,
+        ...(loop === undefined ? {} : { loop }),
+        kind: "serviceTask",
+        handler,
+        ...(binding === undefined ? {} : { operation: binding.operation }),
+      },
+    };
+  }
   const data = readTaskData(element, context);
   if (rule) {
     const decision = readDecisionTable(element, data, context);
@@ -597,45 +649,32 @@ function readNode(
     outputs: data.outputs,
     ...(loop === undefined ? {} : { loop }),
   };
-  if (user) {
-    if (named(element, "multiInstanceLoopCharacteristics").length > 0) {
-      const multiInstance = readMultiInstance(element, data, context);
-      return multiInstance === undefined
-        ? undefined
-        : { element, node: { ...base, kind: "userTask", multiInstance } };
-    }
-    const resourceId = readResource(element, context);
-    const recipientField = readRecipientField(element, context);
-    if (resourceId === undefined && recipientField === undefined) {
-      error(
-        issues,
-        "missing-task-assignment",
-        "A User Task requires a role or a personal recipient",
-        element,
-      );
-      return;
-    }
-    return {
-      element,
-      node: {
-        ...base,
-        kind: "userTask",
-        ...(resourceId === undefined ? {} : { resourceId }),
-        ...(recipientField === undefined ? {} : { recipientField }),
-      },
-    };
+  if (named(element, "multiInstanceLoopCharacteristics").length > 0) {
+    const multiInstance = readMultiInstance(element, data, context);
+    return multiInstance === undefined
+      ? undefined
+      : { element, node: { ...base, kind: "userTask", multiInstance } };
   }
-  const handler = element.getAttributeNS(EXTENSION_NAMESPACE, "handler");
-  if (handler === null || handler.trim() === "" || handler.trim() !== handler) {
+  const resourceId = readResource(element, context);
+  const recipientField = readRecipientField(element, context);
+  if (resourceId === undefined && recipientField === undefined) {
     error(
       issues,
-      "missing-handler",
-      "Expected a Getriebe handler name",
+      "missing-task-assignment",
+      "A User Task requires a role or a personal recipient",
       element,
     );
     return;
   }
-  return { element, node: { ...base, kind: "serviceTask", handler } };
+  return {
+    element,
+    node: {
+      ...base,
+      kind: "userTask",
+      ...(resourceId === undefined ? {} : { resourceId }),
+      ...(recipientField === undefined ? {} : { recipientField }),
+    },
+  };
 }
 
 function readFlow(
@@ -984,11 +1023,21 @@ function inspectGraph(
       const { attachedTo, errorCode } = entry.node;
       const activity = ids.get(attachedTo)?.node;
       const codes = errorHandlers.get(attachedTo) ?? new Set<string>();
-      if (activity?.kind !== "callActivity")
+      if (activity?.kind !== "callActivity" && activity?.kind !== "serviceTask")
         error(
           issues,
           "invalid-error-attachment",
-          "An Error Boundary Event must attach to a Call Activity in the same scope",
+          "An Error Boundary Event must attach to a Call Activity or Service Task in the same scope",
+          entry.element,
+        );
+      else if (
+        activity.kind === "serviceTask" &&
+        !activity.operation?.errorCodes.includes(errorCode)
+      )
+        error(
+          issues,
+          "undeclared-service-error",
+          `Service Task Operation must declare the Error code ${errorCode}`,
           entry.element,
         );
       else if (codes.has(errorCode))
@@ -1062,7 +1111,10 @@ function collectCapabilities(
       if (node.recipientField !== undefined)
         required.add("personal-assignment");
     }
-    if (node.kind === "serviceTask") required.add("service-task");
+    if (node.kind === "serviceTask") {
+      required.add("service-task");
+      if (node.operation !== undefined) required.add("service-operation");
+    }
     if (node.kind === "messageStart") required.add("message-start");
     if (node.kind === "eventBasedGateway") required.add("message-or-timer");
     if (node.kind === "sendTask" || node.kind === "messageCatch")
@@ -1183,6 +1235,7 @@ function readDefinition(
         "documentation",
         "category",
         "error",
+        "interface",
       ].includes(element.localName ?? "")
     )
       continue;
@@ -1310,24 +1363,31 @@ export function importBpmn(
   const contextBase = { issues, namespace: targetNamespace, itemTypes };
   const { resources, resourceParameters } = readResources(root, contextBase);
   const required = new Set<BpmnCapability>(["sequence"]);
+  const errors = new Map(
+    named(root, "error").flatMap((element) => {
+      checkAttributes(
+        element,
+        ["id", "name", "errorCode", "structureRef"],
+        issues,
+      );
+      checkChildren(element, ["documentation"], issues);
+      const id = attr(element, "id");
+      return id === undefined ? [] : [[id, element]];
+    }),
+  );
   const context: ReadNodeContext = {
     ...contextBase,
     fields: {},
     locations,
     imports: named(root, "import"),
     messages,
-    errors: new Map(
-      named(root, "error").flatMap((element) => {
-        checkAttributes(
-          element,
-          ["id", "name", "errorCode", "structureRef"],
-          issues,
-        );
-        checkChildren(element, ["documentation"], issues);
-        const id = attr(element, "id");
-        return id === undefined ? [] : [[id, element]];
-      }),
-    ),
+    errors,
+    operations: readOperations(root, {
+      issues,
+      namespace: targetNamespace,
+      messages,
+      errors,
+    }),
     capabilities: required,
     scriptEvaluators: options.scriptEvaluators ?? [],
     resourceIds: new Set(resources.map(({ id }) => id)),

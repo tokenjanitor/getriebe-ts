@@ -27,13 +27,16 @@ export const modeledErrorBody = Schema.Struct({
   source: Schema.Struct({
     bpmnElementId: Schema.String,
     versionId: Schema.String,
+    serviceExecutionId: Schema.optionalKey(Schema.String),
+    serviceAttemptId: Schema.optionalKey(Schema.String),
   }),
   scopePath,
   handler: Schema.optionalKey(
     Schema.Struct({
       bpmnElementId: Schema.String,
       versionId: Schema.String,
-      callExecutionId: Schema.String,
+      callExecutionId: Schema.optionalKey(Schema.String),
+      serviceActivityId: Schema.optionalKey(Schema.String),
     }),
   ),
 });

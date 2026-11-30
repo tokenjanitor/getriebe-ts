@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   Workflow,
   WorkflowActivityError,
+  WorkflowActivityResultError,
   type WorkflowDefinition,
 } from "@getriebe/workflow";
 import { test } from "vitest";
@@ -172,4 +173,59 @@ test("a false pre-test can skip the underlying activity before its inputs are av
   assert.equal(skipped.activatedActivity, undefined);
   assert.deepEqual(skipped.instance.activities, []);
   assert.equal(workflow.advance(skipped.instance).instance.status, "completed");
+});
+
+test("a declared service fault consumes only the active occurrence and selects its exact boundary", () => {
+  const workflow = new Workflow({
+    id: "service-fault",
+    nodes: [
+      { id: "start", kind: "start" },
+      { id: "reserve", kind: "serviceTask", errorCodes: ["WINDOW_CLOSED"] },
+      {
+        id: "caught",
+        kind: "boundaryError",
+        attachedTo: "reserve",
+        errorCode: "WINDOW_CLOSED",
+      },
+      { id: "reserved", kind: "end" },
+      { id: "replan", kind: "end" },
+    ],
+    flows: [
+      { id: "begin", source: "start", target: "reserve" },
+      { id: "success", source: "reserve", target: "reserved" },
+      { id: "fallback", source: "caught", target: "replan" },
+    ],
+  });
+  const waiting = workflow.advance(workflow.advance(workflow.start()).instance);
+  assert.ok(waiting.activatedActivity);
+  const id = waiting.activatedActivity.id;
+  assert.throws(
+    () => workflow.faultServiceActivity(waiting.instance, id, "window_closed"),
+    WorkflowActivityResultError,
+  );
+  const completed = workflow.completeActivity(waiting.instance, id);
+  assert.deepEqual(workflow.advance(completed.instance).instance.reachedEnds, [
+    "reserved",
+  ]);
+  const fault = workflow.faultServiceActivity(
+    waiting.instance,
+    id,
+    "WINDOW_CLOSED",
+  );
+  assert.deepEqual(fault.modeledError, {
+    errorCode: "WINDOW_CLOSED",
+    throwNodeId: "reserve",
+    handlerNodeId: "caught",
+    handlerActivityId: id,
+  });
+  assert.deepEqual(fault.instance.activities, []);
+  assert.throws(
+    () => workflow.faultServiceActivity(fault.instance, id, "WINDOW_CLOSED"),
+    WorkflowActivityError,
+  );
+  assert.deepEqual(
+    workflow.advance(workflow.restore(fault.instance.snapshot())).instance
+      .reachedEnds,
+    ["replan"],
+  );
 });

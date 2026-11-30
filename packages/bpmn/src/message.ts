@@ -422,7 +422,7 @@ export function readMessageEvent<K extends "messageStart" | "messageCatch">(
   return { kind, id, message: message.contract, bindings };
 }
 
-function messageAssignments(
+export function messageAssignments(
   element: Element,
   context: ReadContext,
   message: MessageDeclaration,

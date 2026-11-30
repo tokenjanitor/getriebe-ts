@@ -138,7 +138,8 @@ function openActivities(
   return readActivities(tx, running).pipe(
     Effect.map((items) =>
       items.filter(
-        ({ state }) => state !== "completed" && state !== "withdrawn",
+        ({ state }) =>
+          state !== "completed" && state !== "faulted" && state !== "withdrawn",
       ),
     ),
   );
