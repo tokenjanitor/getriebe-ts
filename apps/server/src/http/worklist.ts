@@ -6,6 +6,7 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import {
@@ -87,28 +88,34 @@ export const worklistGroup = HttpApiGroup.make("worklist")
       },
       success: jsonSuccess(pageOf(TaskSummaryBody)),
       error: [problem(401), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "List available User Tasks"),
     HttpApiEndpoint.get("get", taskPath, {
       params: taskParams,
       success: jsonSuccess(TaskDetailBody),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "Get a User Task and its available actions"),
     HttpApiEndpoint.get("history", `${taskPath}/history`, {
       params: taskParams,
       query: pageQuery,
       success: jsonSuccess(pageOf(TaskEventBody)),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "List audit events for a User Task"),
     HttpApiEndpoint.post("claim", `${taskPath}/claim`, {
       params: taskParams,
       success: jsonSuccess(TaskDetailBody),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Claim an unassigned role-pool task",
+        description:
+          "Only a current eligible member of the task’s role can claim it. If a competing claim wins, read the task again before offering an action.",
+      }),
+    ),
     HttpApiEndpoint.post("release", `${taskPath}/release`, {
       params: taskParams,
       success: jsonSuccess(TaskDetailBody),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "Release a claimed role-pool task"),
     HttpApiEndpoint.post("complete", `${taskPath}/complete`, {
       params: taskParams,
       payload: TaskCompletionBody,
@@ -125,17 +132,23 @@ export const worklistGroup = HttpApiGroup.make("worklist")
         problem(422),
         problem(503),
       ],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Complete a User Task with the current attempt",
+        description:
+          "Only the eligible assignee can complete the task. Submit the current `attemptId` and a result that matches its output schema. On `commit-unknown`, read that exact attempt before resubmitting. On `data-conflict`, create a fresh attempt and show its inputs before asking for a new result.",
+      }),
+    ),
     HttpApiEndpoint.post("startAttempt", `${taskPath}/attempts`, {
       params: taskParams,
       success: taskAttemptCreated,
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "Open a fresh attempt for a User Task"),
     HttpApiEndpoint.get("getAttempt", `${taskPath}/attempts/:attemptId`, {
       params: taskAttemptParams,
       success: jsonSuccess(TaskAttemptBody),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "Get an exact attempt for a User Task"),
   )
   .middleware(BrowserGuard);
 

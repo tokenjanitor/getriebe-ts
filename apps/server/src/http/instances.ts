@@ -5,6 +5,7 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import { canReadProcessInstance } from "../instances/access.ts";
 import { assignmentIssues } from "../instances/assignment-issues.ts";
@@ -78,17 +79,32 @@ export const instanceGroup = HttpApiGroup.make("instances")
         },
       ),
       error: [...errors, problem(404), problem(422)],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Start a process instance",
+        description:
+          "Requires `process_start`. Supply `versionId` to bind the instance to a particular startable version. Validate `data` against that version’s start data schema. The 201 response and its Location identify the new instance. Each successful start creates an instance. If the outcome is uncertain, reconcile the start before sending another request.",
+      }),
+    ),
     HttpApiEndpoint.get("list", "/api/v1/instances", {
       query: { ...pageQuery, modelId: queryParameter, status: queryParameter },
       success: jsonSuccess(pageOf(instanceSummaryBody)),
       error: errors,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "List visible process instances",
+        description:
+          "Filter by model ID or by status (active, completed, or failed). Results include only instances visible to the current account.",
+      }),
+    ),
     HttpApiEndpoint.get("get", "/api/v1/instances/:instanceId", {
       params: { instanceId: Schema.String },
       success: jsonSuccess(instanceDetailBody),
       error: [...errors, problem(404)],
-    }),
+    }).annotate(
+      OpenApi.Summary,
+      "Get a process instance and its execution history",
+    ),
   )
   .middleware(BrowserGuard);
 

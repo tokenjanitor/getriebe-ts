@@ -7,6 +7,7 @@ import {
   HttpApiGroup,
   HttpApiMiddleware,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import { profileOf } from "../auth/accounts.ts";
 import { maxPasswordLength, maxUsernameLength } from "../auth/bootstrap.ts";
@@ -132,7 +133,13 @@ export const browserSessionGroup = HttpApiGroup.make("session")
           ),
         },
       ),
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Get a CSRF token",
+        description:
+          "Use the token with its session cookie. A request without a valid session establishes an anonymous session. Fetch a fresh token after login rotates the session.",
+      }),
+    ),
     HttpApiEndpoint.post("login", "/api/v1/login", {
       payload: credentials,
       success: HttpApiSchema.WithHeaders(profile, {
@@ -143,10 +150,16 @@ export const browserSessionGroup = HttpApiGroup.make("session")
           }),
         ),
       }),
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Sign in and rotate the session",
+        description:
+          "Send the anonymous session cookie and its CSRF token with the credentials. Save the new cookie from the response, then fetch its CSRF token before another write.",
+      }),
+    ),
     HttpApiEndpoint.get("profile", "/api/v1/profile", {
       success: HttpApiSchema.WithHeaders(profile, cacheControl),
-    }),
+    }).annotate(OpenApi.Summary, "Get the current account profile"),
     HttpApiEndpoint.post("logout", "/api/v1/logout", {
       success: HttpApiSchema.WithHeaders(HttpApiSchema.NoContent, {
         ...cacheControl,
@@ -156,7 +169,7 @@ export const browserSessionGroup = HttpApiGroup.make("session")
           }),
         ),
       }),
-    }),
+    }).annotate(OpenApi.Summary, "Sign out and revoke the current session"),
   )
   .middleware(BrowserGuard);
 

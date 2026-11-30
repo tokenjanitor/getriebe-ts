@@ -48,7 +48,14 @@ test("OpenAPI describes the server surface and its browser requirements", () => 
   const routes = Object.entries(spec.paths).flatMap(([path, item]) =>
     methods
       .filter((method) => item[method] !== undefined)
-      .map((method) => `${method.toUpperCase()} ${path}`),
+      .map((method) => {
+        const route = `${method.toUpperCase()} ${path}`;
+        assert.ok(
+          item[method]?.summary?.trim(),
+          `Missing summary for ${route}`,
+        );
+        return route;
+      }),
   );
   assert.deepEqual(
     routes.sort(),

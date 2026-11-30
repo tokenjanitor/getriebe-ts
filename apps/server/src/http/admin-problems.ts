@@ -4,6 +4,7 @@ import {
   HttpApiBuilder,
   HttpApiEndpoint,
   HttpApiGroup,
+  OpenApi,
 } from "effect/http-api";
 import type { TransactionService } from "../persistence/transactions.ts";
 import { listProblems } from "../services/problem-query.ts";
@@ -37,7 +38,13 @@ export const adminProblemGroup = HttpApiGroup.make("adminProblems")
       query: pageQuery,
       success: jsonSuccess(pageOf(summary)),
       error: [problem(401), problem(409), problem(503)],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "List open workflow problems",
+        description:
+          "Requires `admin`. Returns operational problem summaries without private process values.",
+      }),
+    ),
   )
   .middleware(BrowserGuard);
 

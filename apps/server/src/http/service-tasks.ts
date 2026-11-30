@@ -5,6 +5,7 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import type {
@@ -49,19 +50,25 @@ export const serviceTaskGroup = HttpApiGroup.make("serviceTasks")
       params: executionParams,
       success: jsonSuccess(ServiceExecutionBody),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "Get a Service Task execution"),
     HttpApiEndpoint.get("getAttempt", `${path}/attempts/:attemptId`, {
       params: attemptParams,
       success: jsonSuccess(ServiceAttemptBody),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotate(OpenApi.Summary, "Get an exact attempt for a Service Task"),
     HttpApiEndpoint.post("retry", `${path}/attempts`, {
       params: executionParams,
       success: HttpApiSchema.WithHeaders(jsonSuccess(ServiceAttemptBody, 201), {
         location: Schema.String,
       }),
       error: [problem(401), problem(404), problem(409), problem(503)],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Create another attempt for a Service Task",
+        description:
+          "Requires `admin`. Acts on the current execution and returns the new attempt’s Location. Completed and faulted attempts are final. If a prior attempt is unknown, check its external outcome before retrying. After a timeout, read the execution and attempt history before sending another request.",
+      }),
+    ),
   )
   .middleware(BrowserGuard);
 

@@ -41,8 +41,18 @@ export function problem<const Status extends number>(status: Status) {
 export const queryParameter = Schema.optional(Schema.String);
 
 export const pageQuery = {
-  limit: queryParameter,
-  cursor: queryParameter,
+  limit: Schema.optional(
+    Schema.String.annotate({
+      description:
+        "Maximum items per page. An integer from 1 to 100. Defaults to 25.",
+    }),
+  ),
+  cursor: Schema.optional(
+    Schema.String.annotate({
+      description:
+        "Opaque nextCursor from the previous page. Keep the same filters when continuing the list.",
+    }),
+  ),
 };
 
 export function pageOf<S extends Schema.Top>(item: S) {

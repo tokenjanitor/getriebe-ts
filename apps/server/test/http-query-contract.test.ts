@@ -45,7 +45,16 @@ test("public query parameters have scalar OpenAPI schemas and client types", () 
     "versionId",
   ]);
   for (const parameter of parameters) {
-    assert.deepEqual(parameter.schema, { type: "string" }, parameter.name);
+    const { description, ...schema } = parameter.schema as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(schema, { type: "string" }, parameter.name);
+    if (["limit", "cursor", "includeArchived"].includes(parameter.name))
+      assert.ok(
+        typeof description === "string" && description.trim(),
+        `Missing description for ${parameter.name}`,
+      );
   }
 });
 

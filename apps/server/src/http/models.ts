@@ -6,6 +6,7 @@ import {
   HttpApiEndpoint,
   HttpApiGroup,
   HttpApiSchema,
+  OpenApi,
 } from "effect/http-api";
 import type { Account } from "../auth/accounts.ts";
 import { checkMessageAdapters } from "../messages/adapter.ts";
@@ -51,7 +52,6 @@ import {
   pageQuery,
   problem,
   problemWith,
-  queryParameter,
 } from "./api-support.ts";
 import { requireActorEffect } from "./auth.ts";
 import {
@@ -101,14 +101,26 @@ export const modelGroup = HttpApiGroup.make("models")
       payload: bpmnSubmission,
       success: jsonSuccess(modelValidationBody),
       error: [...storageErrors, invalidXml],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Check whether a model can be deployed",
+        description:
+          "Requires `model_manage`. Send BPMN XML or a JSON bundle containing `bpmn` and the local `schemaFiles`. The check creates no deployment. A report with `deployable: false` can return 200. Malformed XML returns 400.",
+      }),
+    ),
     HttpApiEndpoint.post("deployModel", `${prefix}/deployments`, {
       payload: bpmnSubmission,
       success: HttpApiSchema.WithHeaders(jsonSuccess(deploymentBody, 201), {
         location: Schema.String,
       }),
       error: [...storageErrors, invalidXml, invalidModel],
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "Deploy a new version of a BPMN model",
+        description:
+          "Requires `model_manage`. A model that fails deployment checks returns 422 with a validation report. On success, keep the deployment, model, and version IDs. Each successful request creates a new version. After a timeout or `commit-unknown`, inspect the model’s history before sending another request.",
+      }),
+    ),
     HttpApiEndpoint.get(
       "getDeployment",
       `${prefix}/deployments/:deploymentId`,
@@ -117,39 +129,52 @@ export const modelGroup = HttpApiGroup.make("models")
         success: jsonSuccess(deploymentBody),
         error: itemErrors,
       },
-    ),
+    ).annotate(OpenApi.Summary, "Get a deployment and its validation report"),
     HttpApiEndpoint.get("listModels", `${prefix}/models`, {
       query: pageQuery,
       success: jsonSuccess(pageOf(modelBody)),
       error: storageErrors,
-    }),
+    }).annotate(OpenApi.Summary, "List visible BPMN models"),
     HttpApiEndpoint.get("getModel", `${prefix}/models/:modelId`, {
       params: modelParams,
       success: jsonSuccess(modelBody),
       error: itemErrors,
-    }),
+    }).annotate(OpenApi.Summary, "Get a BPMN model and its default version"),
     HttpApiEndpoint.get("listVersions", `${prefix}/models/:modelId/versions`, {
       params: modelParams,
-      query: { ...pageQuery, includeArchived: queryParameter },
+      query: {
+        ...pageQuery,
+        includeArchived: Schema.optional(
+          Schema.String.annotate({
+            description:
+              "Set to true to include archived versions. Defaults to false.",
+          }),
+        ),
+      },
       success: jsonSuccess(pageOf(versionSummaryBody)),
       error: itemErrors,
-    }),
+    }).annotate(OpenApi.Summary, "List visible versions of a model"),
     HttpApiEndpoint.get("getHistory", `${prefix}/models/:modelId/history`, {
       params: modelParams,
       query: pageQuery,
       success: jsonSuccess(pageOf(modelHistoryBody)),
       error: itemErrors,
-    }),
+    }).annotateMerge(
+      OpenApi.annotations({
+        summary: "List a model’s deployment and version history",
+        description: "Requires `admin` or `model_manage`.",
+      }),
+    ),
     HttpApiEndpoint.get("getVersion", `${prefix}/model-versions/:versionId`, {
       params: versionParams,
       success: jsonSuccess(versionBody),
       error: itemErrors,
-    }),
+    }).annotate(OpenApi.Summary, "Get a published model version"),
     HttpApiEndpoint.get("getBpmn", `${prefix}/model-versions/:versionId/bpmn`, {
       params: versionParams,
       success: bpmnResponse,
       error: itemErrors,
-    }),
+    }).annotate(OpenApi.Summary, "Download a version’s BPMN XML"),
     HttpApiEndpoint.get(
       "getSchemaFiles",
       `${prefix}/model-versions/:versionId/schema-files`,
@@ -158,7 +183,7 @@ export const modelGroup = HttpApiGroup.make("models")
         success: jsonSuccess(Schema.Record(Schema.String, Schema.String)),
         error: itemErrors,
       },
-    ),
+    ).annotate(OpenApi.Summary, "Get the XSD files stored with a version"),
     HttpApiEndpoint.get(
       "getStartSchema",
       `${prefix}/model-versions/:versionId/start-data-schema`,
@@ -167,7 +192,7 @@ export const modelGroup = HttpApiGroup.make("models")
         success: jsonSuccess(startSchemaBody),
         error: itemErrors,
       },
-    ),
+    ).annotate(OpenApi.Summary, "Get the input schema for starting a version"),
     HttpApiEndpoint.post(
       "archive",
       `${prefix}/model-versions/:versionId/archive`,
@@ -176,6 +201,12 @@ export const modelGroup = HttpApiGroup.make("models")
         success: HttpApiSchema.NoContent,
         error: itemErrors,
       },
+    ).annotateMerge(
+      OpenApi.annotations({
+        summary: "Archive a model version",
+        description:
+          "Requires `model_manage`. Archiving prevents direct starts and new Call Activity bindings to this version. Existing callers keep their recorded target versions.",
+      }),
     ),
     HttpApiEndpoint.post(
       "reactivate",
@@ -185,11 +216,17 @@ export const modelGroup = HttpApiGroup.make("models")
         success: HttpApiSchema.NoContent,
         error: itemErrors,
       },
+    ).annotateMerge(
+      OpenApi.annotations({
+        summary: "Reactivate an archived model version",
+        description:
+          "Requires `model_manage`. The version can be selected again when its runtime capabilities are available.",
+      }),
     ),
     HttpApiEndpoint.get("getCapabilities", `${prefix}/capabilities`, {
       success: jsonSuccess(capabilitiesBody),
       error: storageErrors,
-    }),
+    }).annotate(OpenApi.Summary, "Get effective BPMN capabilities and limits"),
   )
   .middleware(BrowserGuard);
 
