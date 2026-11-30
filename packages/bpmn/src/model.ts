@@ -10,7 +10,15 @@ export interface BpmnExpression {
   readonly language: string;
 }
 
+export interface BpmnHttpFaultRule {
+  readonly status: number;
+  readonly field: string;
+  readonly equals: string;
+  readonly errorCode: string;
+}
+
 export interface BpmnConnectorBinding {
+  readonly httpFaultRules?: readonly BpmnHttpFaultRule[];
   readonly id: string;
   readonly version: string;
   readonly connection: string;
@@ -187,17 +195,12 @@ export type BpmnNode =
       readonly recipientField?: string;
       readonly multiInstance?: BpmnParallelMultiInstance;
     })
-  | (BpmnTask & { readonly kind: "serviceTask" } & (
-        | {
-            readonly handler: string;
-            readonly operation?: BpmnOperation;
-            readonly connector?: never;
-          }
-        | {
-            readonly connector: BpmnConnectorBinding;
-            readonly handler?: never;
-            readonly operation?: never;
-          }
+  | (BpmnTask & {
+      readonly kind: "serviceTask";
+      readonly operation?: BpmnOperation;
+    } & (
+        | { readonly handler: string; readonly connector?: never }
+        | { readonly connector: BpmnConnectorBinding; readonly handler?: never }
       ))
   | {
       readonly kind: "businessRuleTask";
@@ -244,6 +247,7 @@ export type BpmnCapability =
   | "personal-assignment"
   | "service-task"
   | "service-operation"
+  | "http-service-fault"
   | "business-rule-task"
   | "script-task-expression"
   | "script-task-javascript"

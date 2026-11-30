@@ -218,6 +218,7 @@ export const capabilityIds = [
   "personal-assignment",
   "service-task",
   "service-operation",
+  "http-service-fault",
 ] as const;
 
 const connectorMetadataBody = Schema.Struct({

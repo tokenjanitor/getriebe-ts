@@ -121,7 +121,7 @@ durableStorageSuite("HTTP Connector", (storage) => {
       assert.equal(
         capabilities.features.find(({ id }) => id === "service-operation")
           ?.status,
-        "unsupported",
+        "supported",
       );
       assert.equal(capabilities.connectors.length, 1);
       assert.equal(capabilities.connectors[0]?.id, "http-rest");
@@ -213,7 +213,7 @@ durableStorageSuite("HTTP Connector", (storage) => {
         assert.ok(
           (await diagnostics(connectorOperation)).some(
             ({ code, elementId }) =>
-              code === "unsupported-connector-operation" &&
+              code === "invalid-operation-reference" &&
               elementId === "readStock",
           ),
         );

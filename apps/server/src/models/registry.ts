@@ -90,10 +90,14 @@ export function configureModelRegistry(
     availableCapabilities.delete("service-task");
   else if (options.availableCapabilities === undefined)
     availableCapabilities.add("service-task");
-  if (serviceHandlerContracts.size === 0)
+  if (serviceHandlerContracts.size === 0 && connectors.size === 0)
     availableCapabilities.delete("service-operation");
   else if (options.availableCapabilities === undefined)
     availableCapabilities.add("service-operation");
+  if (!connectors.has("http-rest@1"))
+    availableCapabilities.delete("http-service-fault");
+  else if (options.availableCapabilities === undefined)
+    availableCapabilities.add("http-service-fault");
   const extraVisibility = options.authorizedVersionIds;
   const authorizedVersionIds: VersionVisibility = combineVisibility(
     builtInVisibility,

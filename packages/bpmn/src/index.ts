@@ -133,6 +133,9 @@ export function nodeUsesCapability(
     (capability === "message-or-timer" && node.kind === "eventBasedGateway") ||
     (capability === "correlated-messages" &&
       (node.kind === "sendTask" || node.kind === "messageCatch")) ||
+    (capability === "http-service-fault" &&
+      node.kind === "serviceTask" &&
+      node.connector?.httpFaultRules !== undefined) ||
     (capability === "service-operation" &&
       node.kind === "serviceTask" &&
       node.operation !== undefined) ||
@@ -595,19 +598,6 @@ function readNode(
     const connectorBound = connectorAttributes.some((key) =>
       element.hasAttributeNS(EXTENSION_NAMESPACE, key),
     );
-    if (connectorBound && operationRef !== undefined) {
-      error(
-        issues,
-        "unsupported-connector-operation",
-        "BPMN Operations require a registered Service Task handler",
-        element,
-      );
-      return;
-    }
-    const connector = connectorBound
-      ? readConnectorBinding(element, issues)
-      : undefined;
-    if (connectorBound && connector === undefined) return;
     const binding =
       operationRef === undefined
         ? undefined
@@ -618,6 +608,10 @@ function readNode(
             context,
           );
     if (operationRef !== undefined && binding === undefined) return;
+    const connector = connectorBound
+      ? readConnectorBinding(element, issues, binding?.operation)
+      : undefined;
+    if (connectorBound && connector === undefined) return;
     const data = binding ?? readTaskData(element, context);
     const loop = readActivityLoop(element, context);
     const base = {
@@ -626,6 +620,7 @@ function readNode(
       outputs: data.outputs,
       ...(loop === undefined ? {} : { loop }),
       kind: "serviceTask",
+      ...(binding === undefined ? {} : { operation: binding.operation }),
     } as const;
     if (connector !== undefined)
       return { element, node: { ...base, connector } };
@@ -648,7 +643,6 @@ function readNode(
       node: {
         ...base,
         handler,
-        ...(binding === undefined ? {} : { operation: binding.operation }),
       },
     };
   }
@@ -1142,6 +1136,8 @@ function collectCapabilities(
     if (node.kind === "serviceTask") {
       required.add("service-task");
       if (node.operation !== undefined) required.add("service-operation");
+      if (node.connector?.httpFaultRules !== undefined)
+        required.add("http-service-fault");
     }
     if (node.kind === "messageStart") required.add("message-start");
     if (node.kind === "eventBasedGateway") required.add("message-or-timer");

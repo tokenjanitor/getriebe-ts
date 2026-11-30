@@ -5,6 +5,7 @@ import { StartupConfigurationError } from "../auth/bootstrap.ts";
 import type {
   ServiceContext,
   ServiceContract,
+  ServiceFault,
   ServiceFields,
 } from "./handlers.ts";
 
@@ -52,7 +53,7 @@ export interface ServiceConnector {
     readonly contract: ServiceContract;
     readonly inputs: ProcessData;
     readonly context: ServiceContext;
-  }) => Effect.Effect<ProcessData, ConnectorFailure>;
+  }) => Effect.Effect<ProcessData | ServiceFault, ConnectorFailure>;
 }
 
 export function configureConnectors(connectors: readonly ServiceConnector[]) {

@@ -4,6 +4,7 @@ import {
   validateHeaderValue,
 } from "node:http";
 import { request as requestHttps } from "node:https";
+import type { BpmnHttpFaultRule } from "@getriebe/bpmn";
 import {
   decodeProcessValue,
   type EncodedProcessValue,
@@ -18,7 +19,7 @@ import {
   connectorValueKinds,
   type ServiceConnector,
 } from "./connectors.ts";
-import type { ServiceFields } from "./handlers.ts";
+import { fault, type ServiceFields } from "./handlers.ts";
 
 export interface HttpConnectionOptions {
   readonly name: string;
@@ -100,9 +101,15 @@ function exchange(
   headers: Readonly<Record<string, string>>,
   body: string | undefined,
   signal: AbortSignal,
+  rules: readonly BpmnHttpFaultRule[],
 ): Promise<{ status: number; body?: string }> {
   const request = target.protocol === "https:" ? requestHttps : requestHttp;
   return new Promise((resolve, reject) => {
+    let rejectedStatus: number | undefined;
+    const incomplete = (cause: unknown) =>
+      rejectedStatus === undefined
+        ? reject(cause)
+        : resolve({ status: rejectedStatus });
     const call = request(
       target,
       {
@@ -113,18 +120,21 @@ function exchange(
       },
       (response) => {
         const status = response.statusCode ?? 0;
-        response.on("error", reject);
+        response.on("error", incomplete);
         if (status < 200 || status >= 300) {
-          resolve({ status });
-          response.destroy();
-          return;
+          rejectedStatus = status;
+          if (!rules.some((rule) => rule.status === status)) {
+            resolve({ status });
+            response.destroy();
+            return;
+          }
         }
         const chunks: Buffer[] = [];
         let bytes = 0;
         response.on("data", (chunk: Buffer) => {
           bytes += chunk.byteLength;
           if (bytes > maxResponseBytes) {
-            reject(
+            incomplete(
               new ConnectorFailure({
                 reason: "response",
                 unknownOutcome: method === "POST",
@@ -140,9 +150,32 @@ function exchange(
         );
       },
     );
-    call.on("error", reject);
+    call.on("error", incomplete);
     call.end(body);
   });
+}
+
+function matchFault(
+  rules: readonly BpmnHttpFaultRule[],
+  status: number,
+  body: string | undefined,
+): string | undefined {
+  if (body === undefined) return undefined;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded))
+    return undefined;
+  const payload = decoded as Record<string, unknown>;
+  return rules.find(
+    (rule) =>
+      rule.status === status &&
+      Object.hasOwn(payload, rule.field) &&
+      payload[rule.field] === rule.equals,
+  )?.errorCode;
 }
 
 function includesSecret(value: EncodedProcessValue, secret: string): boolean {
@@ -234,14 +267,18 @@ export function createHttpConnector(
               enumerable: true,
             });
 
+          const rules = binding.httpFaultRules ?? [];
           const response = await exchange(
             target,
             method,
             headers,
             body,
             AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+            rules,
           );
-          if (response.status < 200 || response.status >= 300)
+          if (response.status < 200 || response.status >= 300) {
+            const code = matchFault(rules, response.status, response.body);
+            if (code !== undefined) return fault(code);
             throw new ConnectorFailure({
               reason: "http",
               httpStatus: response.status,
@@ -249,6 +286,7 @@ export function createHttpConnector(
                 method === "POST" &&
                 (response.status < 400 || response.status >= 500),
             });
+          }
           try {
             return outputData(response.body, contract.outputs, secret);
           } catch {
