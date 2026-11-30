@@ -250,7 +250,7 @@ export const openDispatch = Effect.fn("Messages.openDispatch")(function* (
   yield* tx.put("message-catch-exchange", catchIndex, dispatch.id);
 });
 
-export const consumeBufferedReply = Effect.fn("Messages.consumeBufferedReply")(
+export const prepareBufferedReply = Effect.fn("Messages.prepareBufferedReply")(
   function* (
     tx: StorageTransaction,
     record: ProcessInstance,
@@ -258,6 +258,7 @@ export const consumeBufferedReply = Effect.fn("Messages.consumeBufferedReply")(
     instance: WorkflowInstance,
     activity: WorkflowActivity,
     node: BpmnMessageCatch,
+    preparedDispatches: ReadonlyMap<string, unknown>,
   ) {
     const dispatch = yield* lookupDispatch(
       tx,
@@ -267,6 +268,7 @@ export const consumeBufferedReply = Effect.fn("Messages.consumeBufferedReply")(
     if (
       dispatch === undefined ||
       dispatch.closed ||
+      preparedDispatches.has(dispatch.id) ||
       dispatch.receiptId === undefined ||
       dispatch.replyPayload === undefined
     )
@@ -291,7 +293,7 @@ export const consumeBufferedReply = Effect.fn("Messages.consumeBufferedReply")(
       activity.scopeExecutionId,
     );
     const { replyPayload: _, ...completed } = dispatch;
-    yield* saveDispatch(tx, {
+    const resolved = {
       ...completed,
       closed: true,
       resolution: {
@@ -299,14 +301,17 @@ export const consumeBufferedReply = Effect.fn("Messages.consumeBufferedReply")(
         at: new Date(yield* Clock.currentTimeMillis).toISOString(),
         activityId: activity.id,
       },
+    } satisfies Dispatch;
+    const persist = Effect.gen(function* () {
+      yield* saveDispatch(tx, resolved);
+      if (activity.dueAt !== undefined)
+        yield* tx.timers?.removeWorkflow(record.id, activity.id) ?? Effect.void;
+      yield* tx.put("message-receipts", stored.receipt.receiptId, {
+        ...stored,
+        receipt: { ...stored.receipt, status: "consumed" },
+      });
     });
-    if (activity.dueAt !== undefined)
-      yield* tx.timers?.removeWorkflow(record.id, activity.id) ?? Effect.void;
-    yield* tx.put("message-receipts", stored.receipt.receiptId, {
-      ...stored,
-      receipt: { ...stored.receipt, status: "consumed" },
-    });
-    return progressed;
+    return { dispatchId: dispatch.id, progressed, persist };
   },
 );
 

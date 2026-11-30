@@ -25,9 +25,9 @@ import {
 import { Clock, Context, Data, Effect } from "effect";
 import {
   closeExpiredExchanges,
-  consumeBufferedReply,
   MessageDispatchRejected,
   openDispatch,
+  prepareBufferedReply,
   selectMessageTimeout,
 } from "../messages/dispatch.ts";
 import {
@@ -36,7 +36,10 @@ import {
   loadBoundVersions,
 } from "../models/calls.ts";
 import { type StoredModelVersion, startFields } from "../models/versions.ts";
-import type { StorageTransaction } from "../persistence/transactions.ts";
+import type {
+  StorageFailure,
+  StorageTransaction,
+} from "../persistence/transactions.ts";
 import {
   openServiceTask,
   withdrawServiceActivity,
@@ -491,6 +494,10 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
     initialTermination === undefined ? [] : [initialTermination];
   const callHistory = [...(record.callHistory ?? [])];
   const modeledErrors: ModeledErrorEvent[] = [...(record.modeledErrors ?? [])];
+  const preparedReplies = new Map<
+    string,
+    Effect.Effect<void, StorageFailure>
+  >();
   const at = new Date(now).toISOString();
   function recordCall(event: CallEvent["event"], call: WorkflowCallExecution) {
     const { node, version: caller } = findElement(call.nodeId);
@@ -578,16 +585,18 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       const { node } = findElement(activity.nodeId);
       if (node?.kind !== "messageCatch")
         throw new TypeError("Published Message Catch Event is missing");
-      const received = yield* consumeBufferedReply(
+      const received = yield* prepareBufferedReply(
         tx,
         current,
         workflow,
         instance,
         activity,
         node,
+        preparedReplies,
       );
       if (received === undefined) continue;
-      current = received;
+      preparedReplies.set(received.dispatchId, received.persist);
+      current = received.progressed;
       instance = workflow.restore(current.workflowSnapshot);
       data = decodeProcessData(version.definition.fields, current.data);
       consumed = true;
@@ -702,6 +711,10 @@ export const driveInstance = Effect.fn("Instances.drive")(function* (
       userTasks.set(activity.id, activate);
     }
   }
+  // Callers can commit an assignment diagnostic after preparation fails.
+  // Persist receipts, dispatch resolutions and timer changes only after every
+  // new User Task has a valid recipient.
+  for (const persist of preparedReplies.values()) yield* persist;
   for (const termination of terminations)
     yield* withdrawScopeWork(
       tx,

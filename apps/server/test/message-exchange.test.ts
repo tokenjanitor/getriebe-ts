@@ -79,6 +79,169 @@ interface Inspection {
 }
 
 durableStorageSuite("correlated message exchanges", (storage) => {
+  test("preserves the buffered reply when task completion cannot resolve the next recipient", async (t) => {
+    const database = await storage(t);
+    const bootstrap = await createServer({ storage: database });
+    t.onTestFinished(bootstrap.close);
+    const bootstrapOrigin = await bootstrap.listen({
+      host: "127.0.0.1",
+      port: 0,
+    });
+    const reviewerProfile = await json<{ user: { id: string } }>(
+      await (await signIn(bootstrapOrigin, "reviewer"))("GET", "/profile"),
+    );
+    const reviewerId = reviewerProfile.user.id;
+    await bootstrap.close();
+
+    const app = await createServer({
+      storage: database,
+      messageAdapters: [
+        defineMessageAdapter(
+          {
+            message: { type: issued, fields },
+            recipientField: "supplierId",
+            recipientAccounts: new Map([["Supplier-1", reviewerId]]),
+          },
+          () => Effect.succeed({ status: "accepted", reference: "submitted" }),
+        ),
+      ],
+      messageSenderGrants: new Map([[reviewerId, [confirmation]]]),
+    });
+    t.onTestFinished(app.close);
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    const admin = await signIn(origin, "admin");
+    const reviewer = await signIn(origin, "reviewer");
+    const process = xml
+      .replace(
+        "<bpmn:process ",
+        '<bpmn:resource id="reviewer" /><bpmn:process ',
+      )
+      .replace(
+        '<bpmn:startEvent id="OrderReady" />',
+        `<bpmn:property id="recipientId" itemSubjectRef="procurement:Text" />
+        <bpmn:startEvent id="OrderReady" />`,
+      )
+      .replace(
+        '<bpmn:endEvent id="Confirmed" />',
+        `<bpmn:userTask id="ChooseRecipient">
+          <bpmn:potentialOwner><bpmn:resourceRef>procurement:reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+          <bpmn:ioSpecification>
+            <bpmn:dataOutput id="RecipientOutput" name="recipient" itemSubjectRef="procurement:Text" />
+            <bpmn:inputSet />
+            <bpmn:outputSet><bpmn:dataOutputRefs>RecipientOutput</bpmn:dataOutputRefs></bpmn:outputSet>
+          </bpmn:ioSpecification>
+          <bpmn:dataOutputAssociation>
+            <bpmn:sourceRef>RecipientOutput</bpmn:sourceRef>
+            <bpmn:targetRef>recipientId</bpmn:targetRef>
+          </bpmn:dataOutputAssociation>
+        </bpmn:userTask>
+        <bpmn:userTask id="PersonalReview">
+          <bpmn:humanPerformer>
+            <bpmn:resourceAssignmentExpression>
+              <bpmn:formalExpression language="https://tokenjanitor.github.io/getriebe/languages/expression/v1">recipientId</bpmn:formalExpression>
+            </bpmn:resourceAssignmentExpression>
+          </bpmn:humanPerformer>
+        </bpmn:userTask>
+        <bpmn:endEvent id="Confirmed" />`,
+      )
+      .replace(
+        'sourceRef="SendOrder" targetRef="WaitForConfirmation"',
+        `sourceRef="SendOrder" targetRef="ChooseRecipient" />
+        <bpmn:sequenceFlow id="RecipientChosen" sourceRef="ChooseRecipient" targetRef="WaitForConfirmation"`,
+      )
+      .replace(
+        'sourceRef="WaitForConfirmation" targetRef="Confirmed"',
+        `sourceRef="WaitForConfirmation" targetRef="PersonalReview" />
+        <bpmn:sequenceFlow id="Reviewed" sourceRef="PersonalReview" targetRef="Confirmed"`,
+      );
+    const { modelId } = await json<{ modelId: string }>(
+      await admin("POST", "/deployments", { bpmn: process, schemaFiles }),
+      201,
+    );
+    const purchaseOrderId = "RECIPIENT-REVIEW";
+    const { id: instanceId } = await json<{ id: string }>(
+      await admin("POST", `/models/${modelId}/instances`, {
+        data: { purchaseOrderId, supplierId: "Supplier-1", amount: "12.25" },
+      }),
+      201,
+    );
+    const worklist = () =>
+      reviewer("GET", `/worklist?instanceId=${instanceId}`).then((response) =>
+        json<{ items: readonly { id: string; bpmnElementId: string }[] }>(
+          response,
+        ),
+      );
+    const task = await vi.waitFor(async () => {
+      const [entry] = (await worklist()).items;
+      assert.equal(entry?.bpmnElementId, "ChooseRecipient");
+      return entry;
+    });
+    const taskPath = `/tasks/${task.id}`;
+    const { currentAttempt } = await json<{ currentAttempt: { id: string } }>(
+      await reviewer("POST", `${taskPath}/claim`),
+    );
+    const reply = {
+      message: confirmation,
+      messageId: "confirmation",
+      payload: { purchaseOrderId },
+    };
+    const receipt = await json<Receipt>(
+      await reviewer("POST", "/messages", reply),
+    );
+    assert.equal(receipt.status, "buffered");
+    const receiptPath = `/messages/${receipt.receiptId}`;
+    const dispatchPath = `/message-dispatches/${receipt.dispatchId}`;
+    const details = () =>
+      admin("GET", `/instances/${instanceId}`).then((response) =>
+        json<Inspection>(response),
+      );
+    const complete = (recipient: string) =>
+      reviewer("POST", `${taskPath}/complete`, {
+        attemptId: currentAttempt.id,
+        result: { recipient },
+      });
+
+    await problem(
+      await complete("unknown-account"),
+      422,
+      "invalid-task-recipient",
+    );
+    assert.deepEqual(await json(await reviewer("GET", receiptPath)), receipt);
+    const dispatch = await json<{ closed: boolean; resolution?: unknown }>(
+      await admin("GET", dispatchPath),
+    );
+    assert.equal(dispatch.closed, false);
+    assert.equal(dispatch.resolution, undefined);
+    const blocked = await details();
+    assert.equal(blocked.data.confirmedOrderId, undefined);
+    assert.equal(blocked.data.recipientId, undefined);
+    assert.ok(
+      blocked.issues.some(({ type }) =>
+        type.endsWith("/invalid-task-recipient"),
+      ),
+    );
+    const stillOpen = await json<{
+      state: string;
+      currentAttempt: { id: string };
+    }>(await reviewer("GET", taskPath));
+    assert.equal(stillOpen.state, "open");
+    assert.equal(stillOpen.currentAttempt.id, currentAttempt.id);
+
+    await json(await complete(reviewerId));
+    assert.deepEqual(await json(await reviewer("GET", receiptPath)), {
+      ...receipt,
+      status: "consumed",
+    });
+    const resumed = await details();
+    assert.equal(resumed.data.confirmedOrderId, purchaseOrderId);
+    assert.equal(resumed.data.recipientId, reviewerId);
+    assert.deepEqual(resumed.issues, []);
+    assert.deepEqual(
+      (await worklist()).items.map(({ bpmnElementId }) => bpmnElementId),
+      ["PersonalReview"],
+    );
+  });
+
   test("persists correlation before submit, consumes replies once and reconciles transport outcomes", async (t) => {
     const database = await storage(t);
     const bootstrap = await createServer({ storage: database });
