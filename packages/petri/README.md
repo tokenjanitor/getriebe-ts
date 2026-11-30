@@ -40,7 +40,9 @@ This evidence is sampled simulation and conformance testing for the modeled net.
 
 ### Checked token allocation
 
-Run `pnpm --filter @getriebe/petri verify:lemma` with Dafny 4.11.0 on `PATH`. The driver uses LemmaScript 0.6.12 and checks a temporary copy of the actual runtime `token-allocation.ts`. Dafny verifies that the counter advances exactly by the produced count if the operation fits the limit, stays unchanged on rejection, and remains inside the permitted range. The precondition requires a valid nonnegative incoming counter and output count. The firing code uses this helper's result. The guarantee depends on the LemmaScript translation and verifier. Token placement, runtime validation before this call and numeric encoding remain covered by tests.
+Run `pnpm install --frozen-lockfile` from the workspace root, put Dafny 4.11.0 on `PATH`, and run `pnpm --filter @getriebe/petri verify:lemma`. The check uses the LemmaScript version pinned in this package and verifies the runtime `src/token-allocation.ts` in place, with generated Dafny files in a fresh temporary directory.
+
+Dafny verifies that the counter advances exactly by the produced count if the operation fits the limit, stays unchanged on rejection, and remains inside the permitted range. The precondition requires a valid nonnegative incoming counter and output count. The firing code uses this helper's result. The guarantee depends on the LemmaScript translation and verifier. Token placement, runtime validation before this call and numeric encoding remain covered by tests.
 
 ### Veil firing and retirement model
 

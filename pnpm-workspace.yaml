@@ -3,3 +3,6 @@ packages:
   - "apps/*"
   - "client/packages/*"
   - "client/apps/*"
+minimumReleaseAgeExclude:
+  # The exact release clears the default age cutoff on 2026-12-01 at 02:03 UTC.
+  - lemmascript@0.6.16
